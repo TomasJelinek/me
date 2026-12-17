@@ -1,0 +1,6 @@
+[build]
+target-dir = "../_build/api"
+
+# Offline release identity; packaging maps this to the local artifact bundle.
+[registries.midnight]
+index = "https://midnight-explorer.invalid/api-index"

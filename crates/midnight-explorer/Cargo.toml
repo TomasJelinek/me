@@ -1,0 +1,49 @@
+[package]
+name = "midnight-explorer"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "midnight-explorer"
+path = "src/main.rs"
+
+[dependencies]
+midnight-core.workspace = true
+midnight-engine.workspace = true
+midnight-elevation = { path = "../midnight-elevation" }
+midnight-platform.workspace = true
+midnight-native-filesystem-host = { path = "../midnight-native-filesystem-host" }
+midnight-ui.workspace = true
+midnight-ui-input = { path = "../midnight-ui-input" }
+midnight-viewer-engine = { path = "../midnight-viewer-engine" }
+midnight-viewer-ui = { path = "../midnight-viewer-ui" }
+midnight-compare-engine = { path = "../midnight-compare-engine" }
+midnight-compare-ui = { path = "../midnight-compare-ui" }
+midnight-work-budget = { path = "../midnight-work-budget", features = ["resident-workers"] }
+midnight-thumbnail-host = { path = "../midnight-thumbnail-host" }
+midnight-plugin-host = { path = "../midnight-plugin-host" }
+midnight-worker-platform = { path = "../midnight-worker-platform" }
+# Update checks, signed downloads and the installation swap; the only network code.
+midnight-update = { path = "../midnight-update" }
+tokio.workspace = true
+slint = { workspace = true, features = ["unstable-winit-030", "unstable-wgpu-30"] }
+# The renderer Slint already draws with, patched to vendor/femtovg in the
+# workspace manifest, named here only to select its text fitting. The same
+# version and features as Slint's own requirement: nothing else is enabled.
+femtovg = { version = "0.27", default-features = false, features = ["swash"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+
+[dev-dependencies]
+midnight-thumbnail-api = { path = "../../thumbnail-api/midnight-thumbnail-api" }
+midnight-filesystem-host = { path = "../midnight-filesystem-host" }
+
+[build-dependencies]
+# The shipped authorization helper's digest (build.rs).
+sha2 = "=0.10.9"
+
+[target.'cfg(windows)'.build-dependencies]
+find-msvc-tools = "0.1.15"

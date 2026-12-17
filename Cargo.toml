@@ -1,0 +1,206 @@
+[workspace]
+resolver = "2"
+members = ["crates/*"]
+# Public APIs/SDKs retain their own workspace versions when used as path dependencies.
+exclude = ["api", "filesystem-api", "image-viewer-api", "thumbnail-api", "web-viewer-api", "worker-api", "vendor/femtovg",
+    "vendor/i-slint-renderer-femtovg", "vendor/image"]
+
+[workspace.package]
+version = "0.8.6"
+edition = "2024"
+rust-version = "1.99"
+publish = false
+license = "GPL-3.0-or-later"
+
+[workspace.dependencies]
+midnight-core = { path = "crates/midnight-core" }
+midnight-platform = { path = "crates/midnight-platform" }
+midnight-platform-common = { path = "crates/midnight-platform-common" }
+midnight-platform-windows = { path = "crates/midnight-platform-windows" }
+midnight-platform-linux = { path = "crates/midnight-platform-linux" }
+midnight-engine = { path = "crates/midnight-engine" }
+midnight-ui = { path = "crates/midnight-ui" }
+tokio = { version = "1.54.1", features = ["rt-multi-thread", "sync", "time", "macros"] }
+# "unstable-winit-030" and "unstable-wgpu-30" are what the application selects. Named
+# here, every member resolves the same Slint features, so a targeted `cargo test -p
+# midnight-ui` reuses the application build's Slint and generated bindings instead of
+# compiling its own. The other half is in crates/midnight-ui-input/Cargo.toml.
+slint = { version = "=1.18.1", default-features = false, features = ["std", "backend-winit", "renderer-femtovg-wgpu", "renderer-software", "compat-1-2", "unstable-winit-030", "unstable-wgpu-30", "accessibility"] }
+slint-build = "=1.18.1"
+serde_json = "1.0.157"
+tempfile = "3"
+zip = { version = "=9.9.0", default-features = false, features = ["deflate-flate2"] }
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+incremental = false
+debug = false
+strip = "symbols"
+debug-assertions = false
+# Integrity checks and worker panic recovery also apply to optimized builds.
+overflow-checks = true
+panic = "unwind"
+
+# Reduce generated control code while retaining level 3 for runtime services and renderers.
+# Same-source Windows size/resize comparison: docs/verification/2026-11-07-release-optimization.md.
+[profile.release.package.midnight-ui-bindings]
+opt-level = "s"
+
+# Keep backend debugging intact while avoiding unoptimized per-frame UI/renderer
+# work. Native resize measurements are documented in docs/verification.
+[profile.dev.package.i-slint-core]
+opt-level = 2
+
+[profile.dev.package.i-slint-renderer-femtovg]
+opt-level = 2
+
+# Native CPU sampling found unoptimized per-pixel blending dominating fallback
+# viewer redraws. Keep software presentation responsive when no GPU is available.
+[profile.dev.package.i-slint-renderer-software]
+opt-level = 2
+
+[profile.dev.package.i-slint-backend-winit]
+opt-level = 2
+
+[profile.dev.package.rgb]
+opt-level = 2
+
+[profile.dev.package.femtovg]
+opt-level = 2
+
+[profile.dev.package.wgpu-core]
+opt-level = 2
+
+[profile.dev.package.wgpu-hal]
+opt-level = 2
+
+# Scrolling can materialize a WGPU pipeline the first time a state is drawn (FemtoVG
+# keeps up to 64, vendor/README.md). Keep shader translation inside the frame budget
+# in development builds.
+[profile.dev.package.naga]
+opt-level = 2
+
+# Development builds encode screenshots and snapshots as PNG: at level 0 the encoder
+# took 179.5 s for 110 acceptance screenshots, at level 2 6.9 s, with byte-identical
+# files, for about 12 s more compile time (image itself stays at level 0).
+[profile.dev.package.png]
+opt-level = 2
+
+[profile.dev.package.fdeflate]
+opt-level = 2
+
+[profile.dev.package.miniz_oxide]
+opt-level = 2
+
+[profile.dev.package.simd-adler32]
+opt-level = 2
+
+[profile.dev.package.midnight-ui]
+opt-level = 1
+
+[profile.dev.package.midnight-ui-bindings]
+opt-level = 1
+# Generated line tables are not useful when debugging handwritten presenters.
+debug = 0
+# Adding or removing one element renumbers the generated identifiers after it, so
+# little is reused, while the dependency graph costs time, memory and gigabytes of
+# disk on every build. Measurements: docs/verification/2026-11-18-slint-compile-time.md.
+incremental = false
+
+# The acceptance harness compares, hashes and crops whole rendered frames many times a
+# second (scrolling, the UI polish gate); unoptimized, those loops held its polls back.
+# Measurements: docs/verification/2026-11-24-acceptance-time.md.
+[profile.dev.package.midnight-acceptance]
+opt-level = 2
+
+# Copy readback, checksums, plugin trust and the thumbnail cache hash every byte.
+# Unoptimized digest loops dominated hashing-heavy debug runs and tests.
+[profile.dev.package.sha2]
+opt-level = 3
+
+[profile.dev.package.sha1]
+opt-level = 3
+
+[profile.dev.package.md-5]
+opt-level = 3
+
+[profile.dev.package.crc32fast]
+opt-level = 3
+
+[profile.dev.package.blake3]
+opt-level = 3
+
+[profile.dev.package.digest]
+opt-level = 3
+
+[profile.dev.package.block-buffer]
+opt-level = 3
+
+[profile.dev.package.generic-array]
+opt-level = 3
+
+# Panel, tree and Find name filters and comparator and editor rules match with regex.
+# Its unoptimized lazy DFA took 4.4 s for the 10,000-byte match of the comparator
+# budget test, 0.29 s at level 2: docs/verification/2026-11-18-test-speed-pass.md.
+[profile.dev.package.regex-automata]
+opt-level = 2
+
+# Viewer iteration keeps hot pixel/layout loops useful without release LTO.
+[profile.dev.package.midnight-viewer-render]
+opt-level = 2
+
+[profile.dev.package.midnight-viewer-engine]
+opt-level = 1
+
+# A video's first frames of each picture size go into new shared buffers zeroed in place
+# (`FrameBuffers::read`): 31 ms a 1080p frame unoptimized, 1.7 ms at level 1
+# (docs/verification/2026-12-05-code-review.md#measurements).
+[profile.dev.package.midnight-media-host]
+opt-level = 1
+
+[profile.dev.package.midnight-viewer-ui]
+opt-level = 1
+
+# Text shaping and font lookup are part of every resized text layout too.
+[profile.dev.package.parley]
+opt-level = 2
+
+[profile.dev.package.fontique]
+opt-level = 2
+
+[profile.dev.package.harfrust]
+opt-level = 2
+
+[profile.dev.package.skrifa]
+opt-level = 2
+
+[profile.dev.package.swash]
+opt-level = 2
+
+# Native System32 drag sampling found font decoding and trie lookup in these
+# unoptimized leaves. Keep backend services debuggable while optimizing text work.
+[profile.dev.package.read-fonts]
+opt-level = 2
+
+[profile.dev.package.font-types]
+opt-level = 2
+
+[profile.dev.package.zerotrie]
+opt-level = 2
+
+# Text comparison aligns up to 64 MiB per file within a time budget; unoptimized
+# diffing makes large comparisons several times slower in development builds
+# (docs/developer/file-comparison.md).
+[profile.dev.package.similar]
+opt-level = 2
+
+[profile.dev.package.midnight-compare-engine]
+opt-level = 2
+
+# Bounded GPU binding reuse (femtovg) and the application's present-mode hook for Slint's
+# FemtoVG-WGPU adapter; provenance and verification: vendor/README.md.
+[patch.crates-io]
+femtovg = { path = "vendor/femtovg" }
+i-slint-renderer-femtovg = { path = "vendor/i-slint-renderer-femtovg" }

@@ -1,0 +1,124 @@
+import { VScrollView } from "../../midnight-ui/ui/scroll-view.slint";
+import { FluentScrollMetrics } from "../../midnight-ui/ui/fluent-scroll-metrics.slint";
+import { ActionButton } from "../../midnight-ui/ui/action-icons.slint";
+import { ThemedLineEdit } from "../../midnight-ui/ui/content-controls.slint";
+import { Theme } from "../../midnight-ui/ui/theme.slint";
+import { TipBody } from "../../midnight-ui/ui/controls.slint";
+
+component FileField inherits GridLayout {
+    in property <bool> inline-label;
+    in property <string> label;
+    in property <color> foreground;
+    in property <length> font-size: Theme.font-size;
+    in property <length> control-height: Theme.control-height;
+    in property <bool> busy;
+    in property <bool> picker-available;
+    in-out property <string> path;
+    callback browse();
+    callback submit();
+    public function focus-path() { edit.focus(); }
+    spacing: 4px;
+    Text {
+        row: 0; col: 0;
+        text: root.label; color: root.foreground; font-size: root.font-size;
+        min-width: root.inline-label ? root.font-size * 3 : 0px;
+        horizontal-stretch: 0; vertical-alignment: center;
+    }
+    HorizontalLayout {
+        row: root.inline-label ? 0 : 1; col: root.inline-label ? 1 : 0;
+        spacing: 6px;
+        edit := ThemedLineEdit {
+            font-size: root.font-size; control-height: root.control-height;
+            text <=> root.path; enabled: !root.busy; clear-button: true;
+            horizontal-stretch: 1; min-width: 40px;
+            accessible-label: root.label;
+            accepted(value) => { root.submit(); }
+            Tooltip { TipBody { text: root.path; width-limit: 1000px; } }
+        }
+        ActionButton {
+            font-size: root.font-size; control-height: root.control-height;
+            text: "Browse…"; enabled: !root.busy && root.picker-available;
+            accessible-label: "Browse for " + root.label;
+            clicked => { root.browse(); }
+        }
+    }
+}
+
+export component FileChoiceForm inherits Rectangle {
+    private property <bool> short: root.height < 160px + 3 * root.control-height;
+    in property <color> foreground;
+    in property <length> font-size: Theme.font-size;
+    in property <length> control-height: Theme.control-height;
+    in property <string> message;
+    in property <bool> is-error;
+    in property <bool> busy;
+    in property <bool> picker-available;
+    in-out property <string> file-a;
+    in-out property <string> file-b;
+    callback browse(int);
+    callback compare();
+    callback cancel();
+    public function focus-missing() {
+        if root.file-a == "" { a.focus-path(); }
+        else { b.focus-path(); }
+    }
+    function submit() {
+        if !root.busy && root.file-a != "" && root.file-b != "" { root.compare(); }
+    }
+    VerticalLayout {
+        // Mirror the scroll bar's column at the left. Keep Browse and Cancel
+        // aligned even when a long message makes the form scroll.
+        padding-left: FluentScrollMetrics.overlay-size;
+        padding-top: 8px; padding-bottom: 8px; spacing: 8px;
+        VScrollView {
+            VerticalLayout {
+                padding-top: root.short ? 0px : 6px; padding-bottom: 6px; spacing: root.short ? 4px : 12px;
+                Text { text: "Compare files"; font-weight: 600; color: root.foreground; font-size: root.font-size; }
+                a := FileField {
+                    inline-label: root.short;
+                    label: "File A"; foreground: root.foreground;
+                    font-size: root.font-size; control-height: root.control-height;
+                    busy: root.busy; picker-available: root.picker-available;
+                    path <=> root.file-a;
+                    browse => { root.browse(0); }
+                    submit => { root.submit(); }
+                }
+                b := FileField {
+                    inline-label: root.short;
+                    label: "File B"; foreground: root.foreground;
+                    font-size: root.font-size; control-height: root.control-height;
+                    busy: root.busy; picker-available: root.picker-available;
+                    path <=> root.file-b;
+                    browse => { root.browse(1); }
+                    submit => { root.submit(); }
+                }
+                HorizontalLayout {
+                    spacing: 8px;
+                    if root.is-error && root.message != "": Rectangle {
+                        width: 20px; height: 20px; border-radius: 10px; background: Theme.error-background;
+                        border-width: 1px; border-color: Theme.error-text;
+                        Text { text: "!"; color: Theme.error-text; font-weight: 700; horizontal-alignment: center; vertical-alignment: center; }
+                    }
+                    // No minimum width: a word-wrapped text's minimum is its longest word,
+                    // and the path after a refusal is one long word that would widen the
+                    // form past its window and push the Browse… buttons out of view. Drawn,
+                    // an overlong word still breaks anywhere.
+                    Text { text: root.message; wrap: word-wrap; min-width: 0px; color: root.foreground; font-size: root.font-size; horizontal-stretch: 1; }
+                }
+                Rectangle { vertical-stretch: 1; }
+            }
+        }
+        HorizontalLayout {
+            padding-right: FluentScrollMetrics.overlay-size; spacing: 6px;
+            Rectangle { horizontal-stretch: 1; }
+            ActionButton {
+                font-size: root.font-size; control-height: root.control-height;
+                text: root.busy ? "Please wait…" : "Compare";
+                primary: true;
+                enabled: !root.busy && root.file-a != "" && root.file-b != "";
+                clicked => { root.submit(); }
+            }
+            ActionButton { font-size: root.font-size; control-height: root.control-height; text: "Cancel"; clicked => { root.cancel(); } }
+        }
+    }
+}

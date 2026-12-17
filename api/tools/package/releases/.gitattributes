@@ -1,0 +1,5 @@
+# Historical release inputs must retain exact bytes on every checkout platform.
+0.1.0/* -text
+0.2.0/* -text
+0.2.1/* -text
+0.2.2/* -text

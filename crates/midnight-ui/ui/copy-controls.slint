@@ -1,0 +1,421 @@
+import { ScrollView, HScrollView } from "scroll-view.slint";
+import { Theme } from "theme.slint";
+import { HintedActionButton, HintedLineEdit } from "hinted-inputs.slint";
+import { Tip, TipBody, TooltipPlacement } from "controls.slint";
+import { PathText } from "path-text.slint";
+import { NativeActionImage, FallbackIcons } from "action-icons.slint";
+import { DialogHeader, DialogWindowStyle } from "dialog-frame.slint";
+import { DialogText } from "dialog-text.slint";
+
+export struct ConflictDetails {
+    icon: image,
+    preview: image,
+    name: string,
+    name-tail: string,
+    directory: string,
+    directory-tail: string,
+    full-path: string,
+    kind: string,
+    size: string,
+    modified-date: string,
+    modified-time: string,
+    newer: bool,
+}
+
+// Measure exactly the label that draws the omission, including its weight.
+component ConflictLabel inherits Rectangle {
+    in property <string> text;
+    in property <string> tail;
+    in property <string> hint: root.text;
+    in property <bool> different;
+    in property <bool> filename;
+    min-width: 0px; preferred-width: 0px;
+    height: label.preferred-height;
+    label := PathText {
+        text: root.text; tail: root.tail;
+        font-size: root.filename ? Theme.font-size * 1.1 : Theme.font-size;
+        font-weight: root.different ? 700 : 400;
+        foreground: root.filename ? Theme.strong-text : Theme.text;
+    }
+    Tip {
+        text: label.preferred-width > root.width ? root.hint : "";
+        width-limit: TooltipPlacement.surface-width;
+        use-surface: true;
+    }
+}
+
+// Point from the incoming item toward the existing one in either layout.
+component TransferArrow inherits Rectangle {
+    in property <bool> down;
+    in property <bool> can-compare;
+    callback compare();
+    private property <length> button-size: max(34px, Theme.control-height, Theme.icon-size + 12px);
+    min-width: root.can-compare ? root.button-size : 30px;
+    min-height: root.can-compare ? root.button-size + 36px : 30px;
+    horizontal-stretch: root.down ? 1 : 0;
+    vertical-stretch: root.down ? 0 : 1;
+    if root.can-compare : HintedActionButton {
+        x: (parent.width - self.width) / 2;
+        y: arrow.y - self.height - 8px;
+        width: root.button-size; height: self.width;
+        text: "Compare files"; glyph-only: true; compact: true;
+        fallback-icon: FallbackIcons.compare-files;
+        hint: "Compare the source and existing destination without answering this question.";
+        clicked => { root.compare(); }
+    }
+    arrow := Path {
+        width: 28px; height: self.width;
+        x: (parent.width - self.width) / 2;
+        y: max(root.can-compare ? root.button-size + 8px : 0px, (parent.height - self.height) / 2);
+        viewbox-width: 24; viewbox-height: 24;
+        commands: root.down
+            ? "M 12 3 V 21 M 4 13 L 12 21 L 20 13"
+            : "M 3 12 H 21 M 13 4 L 21 12 L 13 20";
+        stroke: Theme.accent; stroke-width: 3px;
+        stroke-line-cap: round; stroke-line-join: round;
+        accessible-role: none;
+    }
+}
+
+// Show the decoded pixels at their native size, scaling down only to fit the window.
+component PreviewTip inherits Rectangle {
+    in property <image> preview;
+    private property <length> natural-width: max(1, root.preview.width) * 1phx;
+    private property <length> natural-height: max(1, root.preview.height) * 1phx;
+    private property <float> factor: min(1,
+        max(1px, TooltipPlacement.surface-width - 28px) / root.natural-width,
+        max(1px, TooltipPlacement.surface-height - 28px) / root.natural-height);
+    if root.preview.width > 0 : Tooltip {
+        TipBody {
+            width: TooltipPlacement.snap-up(root.natural-width * root.factor + 12px);
+            height: TooltipPlacement.snap-up(root.natural-height * root.factor + 12px);
+            Image {
+                x: 6px; y: 6px; width: parent.width - 12px; height: parent.height - 12px;
+                source: root.preview; image-fit: contain;
+            }
+        }
+    }
+}
+
+component ConflictItem inherits Rectangle {
+    in property <string> heading;
+    in property <ConflictDetails> details;
+    in property <ConflictDetails> other;
+    in property <bool> incoming;
+    min-width: 0px;
+    background: Theme.secondary-surface;
+    border-radius: 5px;
+    border-width: 1px; border-color: Theme.frame;
+    VerticalLayout {
+        padding: 10px; spacing: 4px;
+        HorizontalLayout {
+            spacing: 6px; cross-axis-alignment: center;
+            Image {
+                private property <bool> ready: root.details.preview.width > 0;
+                width: 64px; height: self.width; image-fit: contain;
+                source: self.ready ? root.details.preview : root.details.icon.width > 0 ? root.details.icon
+                    : root.details.kind == "Folder" ? FallbackIcons.browse : FallbackIcons.documents;
+                colorize: self.ready || root.details.icon.width > 0 ? transparent : Theme.text;
+                PreviewTip { preview: root.details.preview; }
+            }
+            Text {
+                text: root.heading; font-size: Theme.font-size; font-weight: 700;
+                color: Theme.strong-text; horizontal-stretch: 1; min-width: 0px; wrap: word-wrap;
+            }
+            if root.details.newer : Text {
+                text: "Newer"; font-weight: 700; font-size: Theme.font-size; color: Theme.strong-text;
+            }
+        }
+        Rectangle { height: 2px; background: root.incoming ? Theme.accent : Theme.frame; }
+        ConflictLabel {
+            filename: true; text: root.details.name; tail: root.details.name-tail;
+            different: root.details.name != root.other.name;
+        }
+        ConflictLabel {
+            text: root.details.directory; tail: root.details.directory-tail;
+            different: root.details.directory != root.other.directory;
+            hint: root.details.full-path;
+        }
+        HorizontalLayout {
+            spacing: 6px; alignment: start;
+            Text {
+                text: root.details.kind; font-weight: root.details.kind != root.other.kind ? 700 : 400;
+                color: Theme.text; font-size: Theme.font-size;
+            }
+            if root.details.size != "" : Text { text: "·"; color: Theme.secondary-text; }
+            if root.details.size != "" : Text {
+                text: root.details.size; font-weight: root.details.size != root.other.size ? 700 : 400;
+                color: Theme.text; font-size: Theme.font-size; min-width: 0px; wrap: word-wrap;
+            }
+        }
+        HorizontalLayout {
+            spacing: 8px; alignment: start;
+            Text { text: "Modified"; color: Theme.text; font-size: Theme.font-size; }
+            Text {
+                text: root.details.modified-date; color: Theme.text; font-size: Theme.font-size;
+                font-weight: root.details.modified-date != root.other.modified-date ? 700 : 400;
+                min-width: 0px; wrap: word-wrap;
+            }
+            Text {
+                text: root.details.modified-time; color: Theme.text; font-size: Theme.font-size;
+                font-weight: root.details.modified-time != root.other.modified-time ? 700 : 400;
+                min-width: 0px; wrap: word-wrap;
+            }
+        }
+    }
+}
+
+// A narrow rule separates pairs without adding a tab stop or another row.
+component ActionDivider inherits Rectangle {
+    width: 14px;
+    Rectangle {
+        x: (parent.width - self.width) / 2;
+        y: 6px; width: 1px; height: max(0px, parent.height - 12px);
+        background: Theme.frame;
+    }
+}
+
+export component CopyConflictDialog inherits Rectangle {
+    in property <bool> can-compare;
+    callback compare();
+    pure callback shown-name(string) -> string;
+    in property <string> body;
+    in property <string> initial-name;
+    in property <string> token;
+    in property <image> native-icon;
+    in property <bool> allow-alternate-name: true;
+    in property <bool> can-replace;
+    in property <bool> can-merge;
+    in property <bool> failure-mode;
+    in property <bool> can-retry;
+    in property <bool> can-skip;
+    // A Delete failure shares this prompt with its own heading and Skip all scope; a
+    // Copy/Move warning with its own heading and Skip wording.
+    in property <string> failure-title: "Copy/Move needs attention";
+    in property <string> skip-text: "Skip";
+    in property <string> skip-hint: "Skip this failed item and continue this job.";
+    in property <string> skip-all-text: "Skip all errors of this kind";
+    in property <string> skip-all-hint: "Skip later failures of this kind at this step in this job only. Name conflicts still need a separate decision.";
+    // A Copy/Move question about data its copy would leave behind (alternate data
+    // streams, extended attributes): continue without it, for this file or for all.
+    in property <bool> can-accept;
+    in property <string> accept-text: "Without them";
+    in property <string> accept-all-text: "All without them";
+    in property <ConflictDetails> source-details;
+    in property <ConflictDetails> target-details;
+    in property <bool> moving;
+    private property <bool> comparing: root.source-details.kind != "";
+    private property <bool> transfer: root.allow-alternate-name && !root.failure-mode;
+    // Keep every transfer choice on one line, including at the user's chosen font size.
+    out property <length> transfer-width: root.transfer ? actions.min-width + later-button.min-width + 40px : 0px;
+    // Fit the comparison, alternate name and footer with 12px insets and 6px gaps.
+    // Before the native window gets its width, reserve room for the two-column layout.
+    out property <length> transfer-height: !root.side-by-side ? max(335px, Theme.font-size * 28)
+        : header.regular-height + decision-content.preferred-height
+            + max(Theme.text-line, Theme.font-size * 1.4) + Theme.dialog-field-height
+            + max(32px, Theme.control-height, actions.min-height) + 50px;
+    private property <bool> side-by-side: root.width >= max(560px, Theme.font-size * 43);
+    private property <image> action-icon: root.moving ? FallbackIcons.move-item : FallbackIcons.copy;
+    callback decide(int, string);
+    callback later();
+    // Hosted only by the native DecisionWindow: the system title bar moves it.
+    private property <bool> compact: root.height < 280px;
+    private property <string> alternate-name;
+    background: Theme.surface; border-color: Theme.active-frame; border-width: 1px; border-radius: 6px;
+    forward-focus: scope;
+    init => { root.alternate-name = root.initial-name; later-button.focus(); }
+    changed token => { root.alternate-name = root.initial-name; }
+    scope := FocusScope {
+        forward-focus: later-button;
+        // A key router, not a Tab stop.
+        focus-on-tab-navigation: false;
+        capture-key-pressed(event) => {
+            if event.text == Key.Escape { root.later(); return accept; }
+            reject
+        }
+        VerticalLayout {
+            // Width determines wrapping and therefore the preferred window height.
+            // Keep the side insets independent of the current window height.
+            padding: root.failure-mode ? 8px : root.comparing ? 12px : 16px;
+            spacing: root.compact ? 4px : root.failure-mode || root.comparing ? 6px : 10px;
+            header := DialogHeader {
+                title: root.failure-mode ? root.failure-title
+                    : root.comparing ? root.target-details.kind + " already exists"
+                    : "Item already exists";
+                error: root.failure-mode; native-icon: root.native-icon; fallback-icon: root.action-icon;
+                compact: root.compact || root.failure-mode;
+                available-height: root.failure-mode ? 0px : root.height;
+                text-size: Theme.font-size * (root.failure-mode ? 1.0 : 1.2);
+                // The native title bar's X, Escape and Decide later defer; no second X.
+                closable: false;
+            }
+            Rectangle {
+                min-height: 0px; min-width: 0px; vertical-stretch: 1;
+                content := ScrollView {
+                    x: 0px; y: 0px; width: parent.width;
+                    height: root.failure-mode && decision-content.preferred-height > parent.height
+                        ? Theme.whole-lines(parent.height) : parent.height;
+                    horizontal-scrollbar-policy: as-needed;
+                    scrollbar-room: root.comparing ? 12px : 0px;
+                    content-width: root.failure-mode || root.comparing ? self.visible-width
+                        : max(self.visible-width, Theme.font-size * (root.can-replace ? 34 : 22));
+                    content-height: max(self.visible-height, decision-content.preferred-height);
+                    decision-content := VerticalLayout {
+                        // Start directly below the heading even when the message is short.
+                        x: 0px; y: 0px; width: content.content-width;
+                        height: self.preferred-height;
+                        padding-right: root.failure-mode || root.comparing ? 12px : 0px;
+                        spacing: root.comparing ? 6px : root.failure-mode ? 4px : 10px; alignment: start;
+                        if root.comparing && root.side-by-side : HorizontalLayout {
+                            spacing: 6px;
+                            ConflictItem { heading: "Source"; incoming: true; details: root.source-details; other: root.target-details; horizontal-stretch: 1; }
+                            TransferArrow {
+                                can-compare: root.can-compare;
+                                compare => { root.compare(); }
+                            }
+                            ConflictItem { heading: "Existing destination"; details: root.target-details; other: root.source-details; horizontal-stretch: 1; }
+                        }
+                        if root.comparing && !root.side-by-side : VerticalLayout {
+                            spacing: 4px;
+                            ConflictItem { heading: "Source"; incoming: true; details: root.source-details; other: root.target-details; }
+                            TransferArrow {
+                                down: true; can-compare: root.can-compare;
+                                compare => { root.compare(); }
+                            }
+                            ConflictItem { heading: "Existing destination"; details: root.target-details; other: root.source-details; }
+                        }
+                        if root.failure-mode : Text {
+                            text: root.body; color: Theme.text; font-size: Theme.font-size;
+                            min-width: 0px; wrap: char-wrap;
+                        }
+                        if root.comparing : Text {
+                            text: root.body; color: Theme.text; font-size: Theme.font-size;
+                            min-width: 0px; wrap: word-wrap;
+                        }
+                        if !root.failure-mode && !root.comparing : HorizontalLayout {
+                            spacing: 8px;
+                            height: max(50px, Theme.font-size * 4);
+                            if DialogWindowStyle.native-titlebar : NativeActionImage {
+                                native-icon: root.native-icon; fallback-icon: FallbackIcons.copy;
+                                width: round(24px / 1phx) * 1phx; height: self.width;
+                            }
+                            DialogText { text: root.body; min-width: 0px; horizontal-stretch: 1; }
+                        }
+                    }
+                }
+            }
+            // Only the comparison scrolls. The field and its action use the full footer width.
+            if root.transfer && (root.height >= 240px || Theme.font-size <= 15px) : Text {
+                text: "Alternate name"; font-size: Theme.font-size; color: Theme.text;
+            }
+            if root.transfer : HorizontalLayout {
+                height: Theme.dialog-field-height; spacing: 8px;
+                name := HintedLineEdit {
+                    horizontal-stretch: 1; min-width: 0px;
+                    text <=> root.alternate-name;
+                    accessible-label: root.moving ? "Move under a different name" : "Copy under a different name";
+                    hint: !self.has-focus && self.text-overflows ? root.shown-name(self.text) : "";
+                    accepted => { if self.text != "" { root.decide(2, self.text); } }
+                }
+                HintedActionButton {
+                    text: root.moving ? "Move as" : "Copy as";
+                    hint: (root.moving ? "Move" : "Copy") + " using the entered name. Existing items are never replaced.";
+                    enabled: name.text != ""; clicked => { root.decide(2, name.text); }
+                }
+            }
+            // Error actions stay beside the footer even when diagnostics exceed the viewport.
+            if root.failure-mode && (root.can-retry || root.can-skip || root.can-accept) : HScrollView {
+                min-width: 0px;
+                height: max(32px, Theme.control-height);
+                // Actions that do not fit pan with the wheel; a bar would cover them.
+                horizontal-scrollbar-policy: always-off;
+                failure-actions := HorizontalLayout {
+                    alignment: start; spacing: 8px; height: max(32px, Theme.control-height);
+                    if root.can-retry : HintedActionButton { text: "Retry"; hint: "Retry the failed step after resolving the problem."; clicked => { root.decide(8, ""); } }
+                    if root.can-accept : HorizontalLayout {
+                        spacing: 8px;
+                        HintedActionButton { text: root.accept-text; hint: "Copy this file without what is listed; a Move then removes the source, and that data with it."; clicked => { root.decide(10, ""); } }
+                        HintedActionButton { text: root.accept-all-text; hint: "Copy this and every later file of this job without such data, without asking again."; clicked => { root.decide(11, ""); } }
+                    }
+                    // One conditional, with the row's spacing, instead of one per button.
+                    if root.can-skip : HorizontalLayout {
+                        spacing: 8px;
+                        HintedActionButton { text: root.skip-text; hint: root.skip-hint; clicked => { root.decide(0, ""); } }
+                        HintedActionButton { text: root.skip-all-text; hint: root.skip-all-hint; clicked => { root.decide(9, ""); } }
+                    }
+                }
+            }
+            HorizontalLayout {
+                spacing: root.transfer ? 4px : 8px;
+                strip := HScrollView {
+                    horizontal-stretch: 1; min-width: 0px;
+                    height: max(32px, Theme.control-height + (root.compact && !root.transfer ? 12px : 0px), actions.min-height);
+                    horizontal-scrollbar-policy: always-off;
+                    content-width: max(self.visible-width, actions.min-width);
+                    actions := HorizontalLayout {
+                        width: strip.content-width; height: strip.visible-height;
+                        alignment: root.transfer ? stretch : end;
+                        spacing: root.transfer ? 4px : 8px;
+                        if !root.failure-mode : HintedActionButton {
+                            text: "Skip"; hint: "Keep the existing item and skip this source.";
+                            // The default action, as in Salamander's Confirm File Overwrite
+                            // (Yes) and its folder question (Yes): replace this file, else
+                            // merge this folder, else skip it. It has the focus, so Enter
+                            // presses it.
+                            primary: root.transfer && !root.can-replace && !root.can-merge; compact: root.transfer; text-only: root.transfer;
+                            init => { if self.primary { self.focus(); } }
+                            changed primary => { if self.primary { self.focus(); } }
+                            clicked => { root.decide(0, ""); }
+                        }
+                        if !root.failure-mode : HintedActionButton {
+                            text: "Skip all"; hint: "Skip all name conflicts in this job only.";
+                            compact: root.transfer; text-only: root.transfer;
+                            clicked => { root.decide(1, ""); }
+                        }
+                        if root.transfer && root.can-replace : ActionDivider {}
+                        if root.can-replace : HintedActionButton {
+                            text: "Replace";
+                            primary: root.transfer;
+                            init => { if self.primary { self.focus(); } }
+                            changed primary => { if self.primary { self.focus(); } }
+                            compact: root.transfer; text-only: root.transfer;
+                            hint: "Replace the existing destination file.";
+                            clicked => { root.decide(4, ""); }
+                        }
+                        if root.can-replace : HintedActionButton {
+                            text: "Replace all";
+                            compact: root.transfer; text-only: root.transfer;
+                            hint: "Replace the remaining conflicting files in this job where supported. Changed targets require a new decision.";
+                            clicked => { root.decide(5, ""); }
+                        }
+                        if root.transfer && root.can-merge : ActionDivider {}
+                        if root.can-merge : HintedActionButton {
+                            text: "Merge folders"; compact: true; text-only: true;
+                            primary: root.transfer && !root.can-replace;
+                            init => { if self.primary { self.focus(); } }
+                            changed primary => { if self.primary { self.focus(); } }
+                            hint: "Merge into this existing folder. Conflicting files require a separate decision.";
+                            clicked => { root.decide(6, ""); }
+                        }
+                        if root.can-merge : HintedActionButton {
+                            text: "Merge all folders"; compact: true; text-only: true;
+                            hint: "Merge remaining compatible folder conflicts in this job. This does not authorize replacing files.";
+                            clicked => { root.decide(7, ""); }
+                        }
+                        if root.transfer : ActionDivider {}
+                        HintedActionButton {
+                            text: "Cancel job"; compact: root.transfer; text-only: root.transfer;
+                            hint: "Stop this job. Completed changes are retained."; clicked => { root.decide(3, ""); }
+                        }
+                    }
+                }
+                later-button := HintedActionButton {
+                    text: "Decide later"; primary: !root.transfer;
+                    text-only: root.transfer;
+                    hint: "Continue browsing; resolve this decision from Jobs.";
+                    clicked => { root.later(); }
+                }
+            }
+        }
+    }
+}

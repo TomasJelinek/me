@@ -1,0 +1,552 @@
+import { ListView } from "vlist-view.slint";
+import { Theme } from "theme.slint";
+import { NavigationChoiceRow, LocationRole } from "navigation-models.slint";
+import { LocationImage } from "action-icons.slint";
+import { PreviewFit } from "preview-fit.slint";
+import { TooltipPlacement } from "tooltip-placement.slint";
+import { PopupList } from "popup-list.slint";
+import { PathText } from "path-text.slint";
+export { TooltipPlacement }
+
+// A right click starts and ends inside the same control. The callback takes
+// window coordinates so adjacent controls can open a shared popup.
+export component RightClickArea inherits TouchArea {
+    callback right-clicked(length, length);
+    callback left-pressed(length);
+    private property <bool> right-pressed;
+    pointer-event(event) => {
+        if event.kind == PointerEventKind.down {
+            root.right-pressed = event.button == PointerEventButton.right;
+            if event.button == PointerEventButton.left { root.left-pressed(self.absolute-position.x + self.mouse-x); }
+        } else if event.kind == PointerEventKind.up && event.button == PointerEventButton.right {
+            if root.right-pressed && self.mouse-x >= 0px && self.mouse-x < self.width
+                && self.mouse-y >= 0px && self.mouse-y < self.height {
+                root.right-clicked(self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
+            }
+            root.right-pressed = false;
+        } else if event.kind == PointerEventKind.cancel {
+            root.right-pressed = false;
+        }
+    }
+}
+
+// Dynamic paths and volume labels remain plain text, including Markdown punctuation.
+export component TipBody inherits Rectangle {
+    in property <string> text;
+    in property <length> width-limit: 560px;
+    in property <bool> use-surface;
+    x: 0px; y: 0px;
+    // Whole device pixels keep the frame crisp. The width rounds up: rounding down
+    // would take a fraction of a pixel from the text and wrap its last word.
+    width: TooltipPlacement.snap-up(min(root.width-limit, max(120px, content.preferred-width + 20px),
+        root.use-surface ? max(1px, TooltipPlacement.surface-width - 16px)
+            : TooltipPlacement.max-room(TooltipPlacement.cursor-x, TooltipPlacement.surface-width, 14px)));
+    height: TooltipPlacement.snap-up(min(content.preferred-height + 16px,
+        root.use-surface ? max(1px, TooltipPlacement.surface-height - 16px)
+            : TooltipPlacement.max-room(TooltipPlacement.cursor-y, TooltipPlacement.surface-height, 18px)));
+    clip: true;
+    background: Theme.surface;
+    border-color: Theme.active-frame;
+    // One device pixel at every scale: 1px is 1.25-1.75 device pixels at fractional scales.
+    border-width: 1phx;
+    border-radius: 4px;
+    content := Text {
+        x: 10px; y: 8px; width: max(1px, parent.width - 20px);
+        text: root.text; color: Theme.text; font-size: Theme.small-font;
+        // Lines break between words. A token wider than the line, such as a long
+        // path, still breaks where it must instead of running out of the frame.
+        wrap: word-wrap;
+        accessible-label: root.text;
+    }
+}
+
+// A Tooltip written in a control compiles to its own popup component, again for
+// every component that inherits or inlines that control. This child-free area
+// covers its parent like the hover area of a direct Tooltip, ignores input and
+// is generated once for all of them.
+export component Tip inherits Rectangle {
+    in property <string> text;
+    in property <length> width-limit: 560px;
+    in property <bool> use-surface;
+    // Pinned Slint 1.18.1 fixes a popup declared directly in a component to the
+    // stock frame's own size. Under a conditional that frame follows TipBody, as
+    // it did for the conditional and per-row hints this replaces. The condition
+    // is the hosts' own: they place Tip without one, and an empty text gets no
+    // hover area. Inside a popup, a text that can become empty while its tooltip
+    // shows needs tooltip::dismiss first: Slint 1.18.1 panics when the shown
+    // tooltip is destroyed there.
+    if root.text != "": Tooltip {
+        TipBody { text: root.text; width-limit: root.width-limit; use-surface: root.use-surface; }
+    }
+}
+
+// Keep the closed control compact while giving full labels a readable popup.
+// Only selected() commits: keyboard browsing never overwrites the host's index.
+export component CompactPicker inherits Rectangle {
+    in property <[string]> model;
+    in property <length> font-size: Theme.font-size;
+    in property <length> control-height: Theme.control-height;
+    private property <length> small-font-size: root.font-size == Theme.font-size
+        ? Theme.small-font : max(10px, root.font-size - 1px);
+    in property <[string]> shortcuts;
+    in property <[string]> row-hints;
+    in property <[NavigationChoiceRow]> choices;
+    in property <[image]> icons;
+    in property <int> model-revision;
+    // An owning panel/session may change while its numeric model revision stays equal.
+    in property <string> context;
+    in property <string> press-context: root.context;
+    in property <bool> press-cancelled;
+    in property <int> current-index: -1;
+    in property <int> shortcut-index: -1;
+    in property <string> label;
+    in property <string> hint;
+    in property <string> accessible-name;
+    in property <image> icon;
+    // A themed action glyph beside the caption, independent of the popup's row icons.
+    in property <image> caption-glyph;
+    in property <image> native-icon;
+    in property <bool> icon-only;
+    in property <bool> path-labels;
+    in property <bool> arrow-trigger-only;
+    in property <bool> show-row-icons: true;
+    in property <bool> popup-align-right;
+    in property <bool> group-separators;
+    in property <string> separator-before-key;
+    in property <int> separator-before-index: -1;
+    in property <bool> enabled: true;
+    in property <bool> network-discovery-available: true;
+    in property <bool> framed: true;
+    in property <bool> popup-above;
+    in property <bool> fill-available-height;
+    in property <length> minimum-control-width: 40px;
+    in property <length> popup-width: 360px;
+    in property <bool> fit-popup-to-content;
+    out property <length> compact-width: caption-metrics.preferred-width + 29px
+        + (root.has-leading-icon ? Theme.picker-location-icon-size + 4px : 0px);
+    private property <int> pending-index: -1;
+    private property <bool> expanded;
+    out property <bool> popup-open: root.expanded;
+    // Set while `cancel()` or `commit()` closes the list.
+    private property <bool> closing;
+    // Slint closed the list for a press outside it (`popup-focus`).
+    private property <bool> closed-outside;
+    private property <bool> has-leading-icon: !root.icon-only && !root.arrow-trigger-only
+        && (root.caption-glyph.width > 0 || (root.show-row-icons && root.current-index >= 0
+            && (root.choices.length > 0 || root.current-index < root.icons.length)));
+    private property <bool> arrow-only: !root.icon-only && root.label == "" && !root.has-leading-icon;
+    private property <int> item-count: root.choices.length > 0 ? root.choices.length : root.model.length;
+    private property <[NavigationChoiceRow]> opened-choices;
+    private property <int> opened-revision;
+    private property <string> opened-context;
+    callback selected(int);
+    callback selected-key(string);
+    callback shortcut-event(KeyEvent) -> int;
+    callback context-menu(string, float, float, bool, bool);
+    callback dismissed();
+    callback opening();
+    height: root.control-height;
+    caption-metrics := Text { visible: false; text: root.label; font-size: root.font-size; }
+    // The height of a menu row's text; a row with an icon needs at least the icon's.
+    line-metrics := Text { visible: false; text: "Ag"; font-size: root.font-size; }
+    // Menu rows are as tall as the control, or as their content where that is taller (a
+    // large desktop font): the text or icon, and 4 px above it in a row with a separator.
+    // Slint moves a popup back into its window but never shrinks it, so a menu is at
+    // most the window's height less 16 px. A menu too tall for that lowers its rows, down
+    // to their text or icon and 4 px, when every row then shows; otherwise its rows keep
+    // their height and it scrolls.
+    private property <length> popup-room: max(1px, TooltipPlacement.surface-height - 16px);
+    private property <bool> row-icons: root.show-row-icons
+        && (root.choices.length > 0 || root.icons.length > 0);
+    private property <bool> separators: root.separator-before-index > 0
+        || root.separator-before-key != "" || root.group-separators;
+    private property <length> row-content: max(line-metrics.preferred-height,
+        root.row-icons ? Theme.picker-location-icon-size : 0px);
+    private property <length> least-row: root.row-content + 4px;
+    private property <length> full-row: max(root.control-height,
+        root.separators ? root.least-row : root.row-content);
+    private property <length> row-height: root.fill-available-height
+        || root.item-count * root.full-row + 10px <= root.popup-room
+        || root.item-count * root.least-row + 10px > root.popup-room
+        ? root.full-row
+        : max(root.least-row, floor((root.popup-room - 10px) / root.item-count / 1px) * 1px);
+    popup-metrics := Rectangle {
+        visible: false;
+        preferred-width: measured-labels.preferred-width;
+        measured-labels := VerticalLayout {
+            for index in (root.fit-popup-to-content ? root.item-count : 0): Text {
+                text: root.row-label(index) + (root.row-shortcut(index) == "" ? "" : "    " + root.row-shortcut(index));
+                font-size: root.font-size;
+            }
+        }
+    }
+    min-width: root.minimum-control-width;
+    border-width: 1px;
+    border-radius: 4px;
+    border-color: focus.has-focus ? Theme.active-frame : root.framed ? Theme.frame : transparent;
+    background: area.has-hover && root.enabled ? Theme.hover : root.framed ? Theme.surface : transparent;
+    forward-focus: focus;
+    accessible-role: combobox;
+    accessible-label: root.accessible-name;
+    accessible-value: root.current-index >= 0 ? root.row-label(root.current-index) : "";
+    accessible-enabled: root.enabled;
+    accessible-expandable: true;
+    accessible-expanded: root.expanded;
+    accessible-action-expand => { root.open(); }
+    changed model => { if root.expanded && root.choices.length == 0 { root.cancel(); } }
+    changed model-revision => { if root.expanded { root.cancel(); } }
+    changed context => { if root.expanded { root.cancel(); } }
+    changed current-index => { if root.expanded { root.cancel(); } }
+    changed enabled => { if !root.enabled && root.expanded { root.cancel(); } }
+    // The press does not reach what it hit, and Slint gives the keyboard back to this
+    // picker. Unless something else took it meanwhile, that is a dismissal as by
+    // Escape: the owner returns the keyboard to the file list or the command line.
+    // Change handlers run once the close has finished.
+    changed closed-outside => {
+        if root.closed-outside {
+            root.closed-outside = false;
+            if focus.has-focus { root.dismissed(); }
+        }
+    }
+    pure function row-label(index: int) -> string {
+        if index < 0 || index >= root.item-count { return ""; }
+        return root.choices.length > 0 ? root.choices[index].label : root.model[index];
+    }
+    pure function row-shortcut(index: int) -> string {
+        return index >= 0 && index < root.shortcuts.length ? root.shortcuts[index] : "";
+    }
+    public function activate-shortcut() { root.commit(root.shortcut-index); }
+    // Return only an identity captured when this popup opened, then close it
+    // before the host dispatches the shortcut to either panel.
+    public function take-choice(index: int) -> string {
+        let key = root.row-key(index);
+        if !root.expanded || !root.row-enabled(index) || key == "" || root.opened-revision != root.model-revision
+            || root.opened-context != root.context
+            || index < 0 || index >= root.opened-choices.length
+            || root.opened-choices[index].identity != key {
+            return "";
+        }
+        root.cancel();
+        return key;
+    }
+    pure function row-key(index: int) -> string {
+        return index >= 0 && index < root.choices.length ? root.choices[index].identity : "";
+    }
+    pure function row-hint(index: int) -> string {
+        if root.choices.length > 0 { return root.choices[index].tooltip; }
+        let keys = root.row-shortcut(index);
+        let description = root.row-description(index);
+        return root.row-label(index) + (keys == "" ? "" : " (" + keys + ")")
+            + (description == "" ? "" : "\n" + description);
+    }
+    // What a choice's tooltip adds to its label (a drive's whole path), for the keyboard
+    // and screen readers: a tooltip follows only the pointer.
+    pure function row-description(index: int) -> string {
+        if index < 0 || index >= root.item-count { return ""; }
+        if root.choices.length == 0 {
+            return index < root.row-hints.length ? root.row-hints[index] : "";
+        }
+        return root.choices[index].tooltip == root.choices[index].label ? "" : root.choices[index].tooltip;
+    }
+    pure function row-icon(index: int) -> image {
+        return root.choices.length > 0 ? root.choices[index].icon : root.icons[index];
+    }
+    pure function row-enabled(index: int) -> bool {
+        return root.enabled && index >= 0 && index < root.item-count
+            && (root.choices.length == 0 || root.choices[index].kind != LocationRole.network
+                || root.network-discovery-available);
+    }
+    pure function choice-group(index: int) -> int {
+        if root.row-key(index) == "other-panel" { return 3; }
+        let kind = root.choices[index].kind;
+        if kind == LocationRole.drive { return 0; }
+        if kind == LocationRole.hot-path { return 2; }
+        return 1;
+    }
+    pure function has-separator(index: int) -> bool {
+        if index <= 0 || index >= root.item-count { return false; }
+        if index == root.separator-before-index { return true; }
+        if index >= root.choices.length { return false; }
+        return (root.separator-before-key != "" && root.row-key(index) == root.separator-before-key)
+            || (root.group-separators && root.choice-group(index) != root.choice-group(index - 1));
+    }
+
+    public function open() {
+        if root.enabled && root.item-count > 0 {
+            root.opening();
+            root.pending-index = min(root.item-count - 1, max(0, root.current-index));
+            root.opened-choices = root.choices;
+            root.opened-revision = root.model-revision;
+            root.opened-context = root.context;
+            root.expanded = true;
+            popup.show();
+        }
+    }
+    function cancel() {
+        root.closing = true;
+        popup.close();
+        root.closing = false;
+        root.expanded = false;
+        focus.focus();
+        root.dismissed();
+    }
+    function commit(index: int) {
+        if !root.row-enabled(index) { root.cancel(); return; }
+        let key = root.row-key(index);
+        if root.opened-revision != root.model-revision || root.opened-context != root.context
+            || (key != "" && (index >= root.opened-choices.length || root.opened-choices[index].identity != key)) {
+            root.cancel(); return;
+        }
+        root.closing = true;
+        popup.close();
+        root.closing = false;
+        root.expanded = false;
+        focus.focus();
+        if root.enabled && index >= 0 && index < root.item-count {
+            if key != "" { root.selected-key(key); } else { root.selected(index); }
+        }
+    }
+    HorizontalLayout {
+        opacity: root.enabled ? 1 : Theme.disabled-toolbar-opacity;
+        padding-left: root.arrow-only ? 0px : root.has-leading-icon ? 5px : 6px;
+        padding-right: root.arrow-only ? 0px : root.has-leading-icon ? 5px : 6px;
+        spacing: root.arrow-only ? 0px : 4px;
+        alignment: root.arrow-only ? center : stretch;
+        cross-axis-alignment: center;
+        if root.has-leading-icon: Rectangle {
+            width: root.caption-glyph.width > 0 ? Theme.icon-size : Theme.picker-location-icon-size;
+            height: root.height;
+            Rectangle {
+                width: round(parent.width / 1phx) * 1phx; height: self.width;
+                x: Theme.snap-icon-offset(parent.absolute-position.x, (parent.width - self.width) / 2, 1phx);
+                y: Theme.snap-icon-offset(parent.absolute-position.y, (parent.height - self.height) / 2, 1phx);
+                if root.caption-glyph.width > 0: Image {
+                    width: parent.width; height: parent.height;
+                    source: root.caption-glyph; colorize: root.enabled ? Theme.text : Theme.muted-text;
+                    image-fit: contain;
+                }
+                if root.caption-glyph.width == 0: LocationImage {
+                    width: parent.width; height: parent.height;
+                    native-icon: root.row-icon(root.current-index);
+                    kind: root.choices.length > 0 ? root.choices[root.current-index].kind : LocationRole.drive;
+                }
+            }
+        }
+        if !root.arrow-only : Rectangle {
+            horizontal-stretch: 1; height: root.height;
+            Image {
+                visible: root.icon-only;
+                // Host artwork is made for the largest action box: a copy fitted to this
+                // box's device pixels is drawn one to one (`NativeActionImage` does the same).
+                source: root.native-icon.width > 0
+                    ? PreviewFit.icon(root.native-icon, round(self.width / 1phx), round(self.height / 1phx))
+                    : root.icon;
+                colorize: root.native-icon.width > 0 ? transparent : Theme.accent;
+                width: round(18px / 1phx) * 1phx; height: self.width; image-fit: contain;
+                x: Theme.snap-icon-offset(parent.absolute-position.x, (parent.width - self.width) / 2, 1phx);
+                y: Theme.snap-icon-offset(parent.absolute-position.y, (parent.height - self.height) / 2, 1phx);
+            }
+            if !root.path-labels: Text {
+                visible: !root.icon-only; text: root.label;
+                width: parent.width; height: parent.height;
+                color: Theme.text; font-size: root.font-size;
+                vertical-alignment: center; overflow: elide;
+            }
+            if root.path-labels: PathText {
+                visible: !root.icon-only; text: root.label;
+                width: parent.width; height: parent.height;
+                foreground: Theme.text; font-size: root.font-size;
+            }
+        }
+        Rectangle {
+            width: 9px; height: root.height;
+            Image {
+                source: @image-url("icons/chevron-down.svg");
+                colorize: root.enabled ? Theme.secondary-text : Theme.muted-text;
+                width: round(9px / 1phx) * 1phx; height: round(6px / 1phx) * 1phx; image-fit: contain;
+                x: Theme.snap-icon-offset(parent.absolute-position.x, (parent.width - self.width) / 2, 1phx);
+                y: Theme.snap-icon-offset(parent.absolute-position.y, (parent.height - self.height) / 2, 1phx);
+            }
+        }
+    }
+    focus := FocusScope {
+        enabled: root.enabled;
+        key-pressed(event) => {
+            if event.text == Key.Return || event.text == " "
+                || event.text == Key.DownArrow || event.text == Key.UpArrow {
+                root.open();
+                return accept;
+            }
+            reject
+        }
+        area := TouchArea {
+            enabled: root.enabled;
+            private property <string> pressed-key;
+            private property <int> pressed-revision;
+            private property <string> pressed-context;
+            private property <bool> right-pressed;
+            private property <bool> control-pressed;
+            private property <bool> shift-pressed;
+            pointer-event(event) => {
+                if event.kind == PointerEventKind.down {
+                    self.pressed-key = root.row-key(root.current-index);
+                    self.pressed-revision = root.model-revision;
+                    self.pressed-context = root.press-context;
+                    self.right-pressed = event.button == PointerEventButton.right;
+                    self.control-pressed = event.modifiers.control;
+                    self.shift-pressed = event.modifiers.shift;
+                } else if event.kind == PointerEventKind.up && event.button == PointerEventButton.right {
+                    if !root.press-cancelled && self.right-pressed && self.pressed-key != ""
+                        && self.pressed-key == root.row-key(root.current-index)
+                        && self.pressed-revision == root.model-revision
+                        && self.pressed-context == root.context
+                        && self.mouse-x >= 0px && self.mouse-x < self.width
+                        && self.mouse-y >= 0px && self.mouse-y < self.height {
+                        root.context-menu(self.pressed-key,
+                            (self.absolute-position.x + self.mouse-x) / 1px,
+                            (self.absolute-position.y + self.mouse-y) / 1px,
+                            self.control-pressed, self.shift-pressed);
+                    }
+                    self.right-pressed = false;
+                } else if event.kind == PointerEventKind.cancel {
+                    self.right-pressed = false;
+                }
+            }
+            clicked => { if !root.press-cancelled && self.pressed-context == root.context { focus.focus(); root.open(); } }
+        }
+    }
+    Tip { text: root.hint; }
+    popup := PopupWindow {
+        private property <length> below: PopupList.room-below(root.absolute-position.y, root.height);
+        private property <length> above: PopupList.room-above(root.absolute-position.y);
+        private property <bool> opens-above: root.popup-above
+            || (root.fill-available-height && self.below < root.item-count * root.row-height + 10px && self.above > self.below);
+        x: clamp(root.absolute-position.x + (root.popup-align-right ? root.width - self.width : 0px),
+            8px, max(8px, TooltipPlacement.surface-width - self.width - 8px)) - root.absolute-position.x;
+        y: self.opens-above ? -self.height : root.height;
+        // Include row padding, checkmark, icon gaps, popup inset and scrollbar.
+        width: min(max(root.popup-width, root.width,
+            root.fit-popup-to-content ? popup-metrics.preferred-width + 72px
+                + (root.show-row-icons ? Theme.picker-location-icon-size : 0px) : 0px),
+            max(1px, TooltipPlacement.surface-width - 16px));
+        height: min(root.fill-available-height ? (self.opens-above ? self.above : self.below) : 360px,
+            root.item-count * root.row-height + 10px, root.popup-room);
+        close-policy: close-on-click-outside;
+        forward-focus: popup-focus;
+        popup-focus := FocusScope {
+            focus-changed-event => { root.expanded = self.has-focus; }
+            // A newer popup over the list takes the keyboard for the same reason;
+            // `changed closed-outside` tells the two apart.
+            focus-lost(reason) => {
+                if reason == FocusReason.popup-activation && !root.closing { root.closed-outside = true; }
+            }
+            key-pressed(event) => {
+                let shortcut = root.shortcut-event(event);
+                if shortcut == 1 { root.commit(root.shortcut-index); return accept; }
+                if shortcut == 2 { return accept; }
+                if event.text == Key.DownArrow {
+                    root.pending-index = min(root.item-count - 1, root.pending-index + 1);
+                    return accept;
+                }
+                if event.text == Key.UpArrow {
+                    root.pending-index = max(0, root.pending-index - 1);
+                    return accept;
+                }
+                if event.text == Key.Home { root.pending-index = 0; return accept; }
+                if event.text == Key.End {
+                    root.pending-index = root.item-count - 1;
+                    return accept;
+                }
+                if event.text == Key.Return || event.text == " " {
+                    root.commit(root.pending-index);
+                    return accept;
+                }
+                if event.text == Key.Escape || event.text == Key.Tab {
+                    root.cancel(); return accept;
+                }
+                reject
+            }
+            Rectangle {
+                background: Theme.surface; border-width: 1px;
+                border-color: Theme.active-frame; border-radius: 4px;
+                ListView {
+                    x: 4px; y: 4px; width: parent.width - 8px; height: parent.height - 8px;
+                    // Direct ListView children stay virtualized even for a full
+                    // installed-font catalog. The host keeps the committed index.
+                    content-y: PopupList.reveal(root.pending-index, root.item-count, root.row-height, self.visible-height);
+                    // Wheel and scrollbar input assign content-y, which detaches the
+                    // binding above; keyboard browsing must still reveal its row.
+                    private property <int> browsed-index: root.pending-index;
+                    changed browsed-index => {
+                        self.content-y = PopupList.reveal(self.browsed-index, root.item-count, root.row-height, self.visible-height);
+                    }
+                    for value[index] in root.item-count : Rectangle {
+                        height: root.row-height;
+                        background: index == root.pending-index || row-area.has-hover
+                            ? Theme.hover : transparent;
+                        accessible-role: button;
+                        accessible-label: root.row-label(index);
+                        accessible-description: root.row-description(index);
+                        accessible-enabled: root.row-enabled(index);
+                        accessible-action-default => { root.commit(index); }
+                        // Hidden instead of conditional: an `if` is one more generated component.
+                        Rectangle {
+                            visible: root.has-separator(index);
+                            x: 8px; y: 1px; width: parent.width - 16px; height: 1px;
+                            background: Theme.frame;
+                        }
+                        HorizontalLayout {
+                            padding-left: 8px; padding-right: 8px; spacing: 8px;
+                            padding-top: root.has-separator(index) ? 4px : 0px;
+                            cross-axis-alignment: center;
+                            Text {
+                                text: index == root.current-index ? "✓" : "";
+                                // As wide as the mark at the menu's font: a large font does not cut it.
+                                color: Theme.accent; font-size: root.font-size; width: max(16px, root.font-size);
+                                vertical-alignment: center;
+                            }
+                            if root.show-row-icons && (root.choices.length > 0 || index < root.icons.length) : LocationImage {
+                                native-icon: root.row-icon(index);
+                                kind: root.choices.length > 0 ? root.choices[index].kind : LocationRole.drive;
+                                width: Theme.picker-location-icon-size; height: self.width;
+                            }
+                            if !root.path-labels: Text {
+                                text: root.row-label(index); color: root.row-enabled(index) ? Theme.text : Theme.muted-text; font-size: root.font-size;
+                                vertical-alignment: center; overflow: elide; min-width: 0px; horizontal-stretch: 1;
+                            }
+                            if root.path-labels: PathText {
+                                text: root.row-label(index); foreground: root.row-enabled(index) ? Theme.text : Theme.muted-text; font-size: root.font-size;
+                                horizontal-stretch: 1;
+                            }
+                            if root.row-shortcut(index) != "": Text {
+                                text: root.row-shortcut(index); font-size: root.small-font-size;
+                                color: root.row-enabled(index) ? Theme.secondary-text : Theme.muted-text;
+                                min-width: 0px; max-width: parent.width * 0.55; horizontal-stretch: 0;
+                                vertical-alignment: center; horizontal-alignment: right; overflow: elide;
+                            }
+                        }
+                        row-area := TouchArea {
+                            enabled: root.row-enabled(index);
+                            y: root.has-separator(index) ? 4px : 0px;
+                            height: parent.height - self.y;
+                            private property <string> pressed-key;
+                            private property <int> pressed-revision;
+                            pointer-event(event) => {
+                                if event.kind == PointerEventKind.down {
+                                    self.pressed-key = root.row-key(index);
+                                    self.pressed-revision = root.model-revision;
+                                }
+                            }
+                            clicked => {
+                                if self.pressed-key == root.row-key(index) && self.pressed-revision == root.model-revision {
+                                    root.commit(index);
+                                }
+                            }
+                        }
+                        Tip { text: root.row-hint(index); }
+                    }
+                }
+            }
+        }
+    }
+}

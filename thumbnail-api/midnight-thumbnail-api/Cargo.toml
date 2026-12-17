@@ -1,0 +1,11 @@
+[package]
+name = "midnight-thumbnail-api"
+description = "Versioned bounded process protocol for Midnight Explorer thumbnail providers"
+version.workspace = true
+license = "GPL-3.0-or-later"
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lints.rust]
+unsafe_code = "forbid"

@@ -1,0 +1,165 @@
+import { ActionButton, FallbackIcons } from "action-icons.slint";
+import { ThemedLineEdit } from "content-controls.slint";
+import { HintedActionButton } from "hinted-inputs.slint";
+import { WrappingCheckBox } from "wrapping-check-box.slint";
+import { Theme } from "theme.slint";
+
+// The Find button of the row above the text (the text viewer, the file comparison and
+// a command's output window): it opens the Find bar, or gives its field the keyboard
+// (Ctrl+F does the same).
+export component FindButton inherits HintedActionButton {
+    text: "Find";
+    horizontal-stretch: 0;
+    hint: "Find (Ctrl+F)";
+}
+
+// The Find bar of the text viewer, the file comparison and a command's output window:
+// one row, just above the text, with the query field, the match summary, Aa, Whole
+// words, Previous, Next and the × that closes it. Escape closes it too, whatever has the keyboard: each
+// window's key handler sees the key first. A narrow bar keeps its one row: Previous and
+// Next become arrows and Whole words "Words".
+export component FindBar inherits Rectangle {
+    in property <length> font-size: Theme.font-size;
+    in property <length> control-height: Theme.control-height;
+    in property <bool> compact;
+    in property <string> placeholder: "Find in file";
+    in property <string> field-label: "Find in file";
+    // The match found: the comparison's "Match 1 of 2 · File A · line 76", the output
+    // window's "Line 5 of 41". The viewer reports its matches on its status line instead.
+    in property <string> summary;
+    in property <bool> whole-words-available: true;
+    in property <string> whole-words-tip: "Match complete words.";
+    // Each change gives the field the keyboard with its query selected.
+    in property <int> focus-request;
+    in-out property <string> query;
+    in-out property <bool> case-sensitive;
+    in-out property <bool> whole-words;
+    out property <length> row-height: max(32px, root.control-height, root.font-size + 14px);
+    private property <bool> narrow: root.width < root.font-size * 26 + 230px;
+    private property <length> gap: 4px;
+    // The field keeps this much of the row; the summary takes what is left, elided.
+    private property <length> field-minimum: max(80px, root.font-size * 3);
+    // Narrower still (a large font in a small window), the narrow row would leave the
+    // field less than its minimum: Previous and Next give way to Return, Shift+Return,
+    // F3 and Shift+F3. The arrows are about as wide as the ×.
+    private property <bool> tight: root.narrow
+        && root.width - case-box.preferred-width - words-box.preferred-width
+            - 3 * close-find.preferred-width - 5 * root.gap < root.field-minimum;
+    private property <length> summary-width: root.summary == "" ? 0px
+        : min(summary-metrics.preferred-width,
+            max(0px, options.x - root.field-minimum - 3 * root.gap));
+    // Previous or Next (true for Previous), also Return and Shift+Return in the field.
+    callback search(bool);
+    callback edited(string);
+    callback case-changed(bool);
+    callback whole-words-changed(bool);
+    callback close();
+    public function focus-query() { search-edit.focus-value(); search-edit.select-all(); }
+    changed focus-request => { root.focus-query(); }
+    preferred-height: root.row-height;
+    min-width: 0px; horizontal-stretch: 1; vertical-stretch: 0;
+
+    field := Rectangle {
+        x: 0px; y: 0px;
+        width: max(1px, options.x - root.gap
+            - (root.summary-width > 0px ? root.summary-width + 2 * root.gap : 0px));
+        height: root.row-height;
+        // The bar lies on the window background, so the field rests with `input-border`,
+        // 3:1 against it in every theme (docs/theme-provenance.md#field-borders).
+        background: Theme.surface; border-radius: 4px;
+        border-color: search-edit.has-focus ? Theme.active-frame : Theme.input-border;
+        border-width: search-edit.has-focus ? 2px : 1px;
+        search-edit := ThemedLineEdit {
+            x: 2px; y: 2px;
+            width: max(1px, parent.width - 4px - (root.query != "" ? clear-find.width : 0px));
+            height: max(1px, parent.height - 4px);
+            min-height: 0px; border-width: 0px; background: transparent;
+            font-size: root.font-size; control-height: root.control-height;
+            // A narrow bar's field is short: its placeholder is just "Find".
+            text <=> root.query; placeholder-text: root.narrow ? "Find" : root.placeholder;
+            accessible-label: root.field-label;
+            edited(text) => { root.edited(text); }
+            key-pressed(event) => {
+                if event.text == Key.Return {
+                    root.search(event.modifiers.shift);
+                    return accept;
+                }
+                reject
+            }
+        }
+        // Empties the query: an edit to "" for the window, which drops its matches.
+        clear-find := ActionButton {
+            visible: root.query != "";
+            x: parent.width - self.width - 2px; y: 2px;
+            width: root.row-height - 4px; height: parent.height - 4px;
+            min-height: 0px; minimum-control-height: 0px; vertical-padding: 0px;
+            control-height: 0px; compact: true; border-width: 0px;
+            background: transparent; fallback-icon: FallbackIcons.close;
+            accessible-label: "Clear find text";
+            clicked => {
+                root.query = "";
+                root.edited("");
+                search-edit.focus-value();
+            }
+        }
+    }
+    summary-metrics := Text {
+        visible: false; text: root.summary; font-size: root.font-size;
+        accessible-role: none;
+    }
+    if root.summary-width > 0px: Text {
+        x: options.x - root.gap - self.width; y: 0px;
+        width: root.summary-width; height: root.row-height;
+        text: root.summary; color: Theme.text; font-size: root.font-size;
+        vertical-alignment: center; overflow: elide;
+        accessible-role: text; accessible-label: "Find result"; accessible-value: root.summary;
+    }
+    options := HorizontalLayout {
+        x: root.width - self.preferred-width; y: 0px;
+        width: self.preferred-width; height: root.row-height;
+        spacing: root.gap;
+        // The check boxes take the row's height, which centres their box and caption on
+        // the field and the buttons: one control high they would sit at its top.
+        case-box := WrappingCheckBox {
+            font-size: root.font-size; control-height: root.row-height;
+            text: "Aa"; checked <=> root.case-sensitive; accessible-name: "Case sensitive";
+            // "Aa" alone could be the viewer's font button: the tooltip says what it does.
+            hint: "Match case: find only text in the same upper and lower case.";
+            horizontal-stretch: 0;
+            toggled => { root.case-changed(self.checked); }
+        }
+        words-box := WrappingCheckBox {
+            font-size: root.font-size; control-height: root.row-height;
+            text: root.narrow ? "Words" : "Whole words";
+            checked <=> root.whole-words; enabled: root.whole-words-available;
+            accessible-name: "Find whole words"; hint: root.whole-words-tip;
+            horizontal-stretch: 0;
+            toggled => { root.whole-words-changed(self.checked); }
+        }
+        // The buttons keep the row's height: an arrow's fallback font has a taller line.
+        if !root.tight: HintedActionButton {
+            font-size: root.font-size; control-height: root.control-height;
+            height: root.row-height;
+            compact: root.narrow || root.compact; text: root.narrow ? "↑" : "Previous";
+            horizontal-stretch: 0; enabled: root.query != "";
+            accessible-label: "Previous match"; hint: "Previous match (Shift+F3)";
+            clicked => { root.search(true); }
+        }
+        if !root.tight: HintedActionButton {
+            font-size: root.font-size; control-height: root.control-height;
+            height: root.row-height;
+            compact: root.narrow || root.compact; text: root.narrow ? "↓" : "Next";
+            horizontal-stretch: 0; enabled: root.query != "";
+            accessible-label: "Next match"; hint: "Next match (F3)";
+            clicked => { root.search(false); }
+        }
+        close-find := HintedActionButton {
+            font-size: root.font-size; control-height: root.control-height;
+            height: root.row-height;
+            compact: true; fallback-icon: FallbackIcons.close;
+            horizontal-stretch: 0;
+            accessible-label: "Close Find"; hint: "Close Find (Escape). Ctrl+F opens it again.";
+            clicked => { root.close(); }
+        }
+    }
+}

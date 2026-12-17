@@ -1,0 +1,128 @@
+import { ScrollView } from "scroll-view.slint";
+import { Theme } from "theme.slint";
+import { DialogHeader } from "dialog-frame.slint";
+import { FallbackIcons, ActionButton } from "action-icons.slint";
+import { ColorPickerControls } from "color-picker-controls.slint";
+
+// The scrollable editor and fixed footer are shared by the popup and fixtures.
+export component ColorPicker inherits Rectangle {
+    in property <length> scrollbar-room;
+    in property <color> initial;
+    private property <bool> stacked-footer: root.width < use-color.min-width + cancel-color.min-width + 24px;
+    // The footer stays fixed. When the popup is too short for one whole swatch row
+    // beside it, the spacing tightens and the divider goes first, then the gaps narrow
+    // to 2 px where 4 px ones still leave no whole row; the palette keeps the height
+    // that remains, up to one swatch row.
+    private property <length> regular-footer: root.stacked-footer
+        ? use-color.min-height + cancel-color.min-height + 8px
+        : max(use-color.min-height, cancel-color.min-height);
+    private property <bool> tight: root.height < root.regular-footer + 1px + 2 * 8px + Theme.control-height;
+    private property <bool> snug: root.height < (root.stacked-footer
+        ? use-color.min-height + cancel-color.min-height + 4px
+        : max(use-color.min-height, cancel-color.min-height)) + 4px + Theme.control-height;
+    private property <length> gap: root.snug ? 2px : root.tight ? 4px : 8px;
+    private property <length> footer-height: root.stacked-footer
+        ? use-color.min-height + cancel-color.min-height + root.gap
+        : max(use-color.min-height, cancel-color.min-height);
+    callback accepted(color);
+    callback cancelled();
+    min-width: 0px; min-height: 0px;
+    preferred-width: 0px; preferred-height: 0px;
+    init => { root.reset-color(root.initial); }
+    public function reset-color(value: color) {
+        controls.set-color(value);
+        scroll.content-y = 0px; scroll.content-x = 0px;
+    }
+    public function focus-default() { use-color.focus(); }
+    forward-focus: use-color;
+    VerticalLayout {
+        // The parent allocates this viewport; responsive footer columns must not
+        // feed their width-dependent intrinsic size back into that allocation.
+        x: 0px; y: 0px; width: root.width; height: root.height;
+        spacing: root.gap;
+        scroll := ScrollView {
+            scrollbar-room: root.scrollbar-room;
+            min-width: 0px; vertical-stretch: 1;
+            min-height: clamp(root.height - root.footer-height - (root.tight ? root.gap : 1px + 2 * root.gap),
+                0px, Theme.control-height);
+            horizontal-scrollbar-policy: as-needed;
+            // Flickable measures direct layouts, not reusable layout components.
+            VerticalLayout {
+                padding-right: 14px; padding-bottom: 14px;
+                controls := ColorPickerControls { }
+            }
+        }
+        if !root.tight : Rectangle { height: 1px; background: Theme.frame; }
+        // Keep full captions and real button minima. When they cannot share the
+        // available width, Cancel gets its own row instead of overflowing the popup.
+        GridLayout {
+            spacing: root.gap;
+            Rectangle {
+                row: 0; col: 0; rowspan: root.stacked-footer ? 2 : 1;
+                background: controls.current; border-width: 1px; border-color: Theme.frame;
+                min-width: 0px; max-width: Theme.control-height * 2;
+                horizontal-stretch: 1; height: Theme.control-height;
+            }
+            Rectangle {
+                row: 0; col: 1; rowspan: root.stacked-footer ? 2 : 1;
+                min-width: 0px; horizontal-stretch: 1;
+            }
+            use-color := ActionButton {
+                row: 0; col: 2;
+                text: "Use color"; primary: true; fallback-icon: FallbackIcons.done; min-height: Theme.control-height;
+                clicked => { root.accepted(controls.current); }
+            }
+            cancel-color := ActionButton {
+                row: root.stacked-footer ? 1 : 0; col: root.stacked-footer ? 2 : 3;
+                text: "Cancel"; fallback-icon: FallbackIcons.close; min-height: Theme.control-height;
+                clicked => { root.cancelled(); }
+            }
+        }
+    }
+}
+
+export component ColorPickerDialog inherits Rectangle {
+    in property <string> title;
+    in property <color> initial;
+    in property <int> generation;
+    callback accepted(color);
+    callback cancelled();
+    callback moved(length, length);
+    function reset() { picker.reset-color(root.initial); picker.focus-default(); }
+    init => { root.reset(); }
+    changed generation => { root.reset(); }
+    background: Theme.surface; border-radius: 8px;
+    border-color: Theme.active-frame; border-width: 1px;
+    forward-focus: scope;
+    scope := FocusScope {
+        forward-focus: picker;
+        // A key router, not a Tab stop.
+        focus-on-tab-navigation: false;
+        capture-key-pressed(event) => {
+            if event.text == Key.Escape { root.cancelled(); return accept; }
+            reject
+        }
+        VerticalLayout {
+            // Very short popups give the palette the space of the larger margins.
+            padding: root.height < 240px ? 4px : root.height < 350px ? 6px : 12px;
+            padding-left: root.height < 240px ? 4px : root.height < 350px ? 6px : 16px;
+            padding-right: root.height < 240px ? 4px : root.height < 350px ? 6px : 16px;
+            spacing: root.height < 240px ? 2px : root.height < 350px ? 4px : 10px;
+            DialogHeader {
+                available-height: root.height;
+                title: root.title; compact: root.height < 350px;
+                text-size: root.height < 240px ? Theme.font-size : max(20px, Theme.font-size + 4px);
+                fallback-icon: FallbackIcons.options;
+                close => { root.cancelled(); }
+                dragged(dx, dy) => { root.moved(dx, dy); }
+            }
+            picker := ColorPicker {
+                scrollbar-room: root.height < 240px ? 2px : root.height < 350px ? 4px : 14px;
+                initial: root.initial;
+                vertical-stretch: 1;
+                accepted(value) => { root.accepted(value); }
+                cancelled => { root.cancelled(); }
+            }
+        }
+    }
+}

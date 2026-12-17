@@ -1,0 +1,375 @@
+import { Theme } from "theme.slint";
+import { PreviewFit } from "preview-fit.slint";
+import { LocationRole } from "navigation-models.slint";
+
+// Named fields keep UI meaning independent of the native enum's declaration order.
+export struct ActionIcons {
+    network: image,
+    back: image,
+    forward: image,
+    parent: image,
+    refresh: image,
+    open-path: image,
+    bookmarks: image,
+    terminal: image,
+    options: image,
+    run: image,
+    tab-add: image,
+    close-tab: image,
+    add-bookmark: image,
+    help: image,
+    rename: image,
+    view: image,
+    find: image,
+    edit: image,
+    copy: image,
+    move-item: image,
+    new-folder: image,
+    new-file: image,
+    delete: image,
+    user-menu: image,
+    menu: image,
+    save-again: image,
+    done: image,
+    close: image,
+    properties: image,
+    folder-sizes: image,
+    about: image,
+    exit: image,
+    sort-ascending: image,
+    sort-descending: image,
+}
+
+// Original fallbacks are used only when a semantic host icon is absent.
+// Colored command artwork has separate neutral outlines for light/dark themes.
+export global FallbackIcons {
+    out property <image> checksums: Theme.light ? @image-url("icons/checksums.svg") : @image-url("icons/checksums-dark.svg");
+    out property <image> compare-files: Theme.light ? @image-url("icons/compare-files.svg") : @image-url("icons/compare-files-dark.svg");
+    out property <image> compare-directories: Theme.light ? @image-url("icons/compare-directories.svg") : @image-url("icons/compare-directories-dark.svg");
+    out property <image> filter: Theme.light ? @image-url("icons/filter.svg") : @image-url("icons/filter-dark.svg");
+    out property <image> find: Theme.light ? @image-url("icons/find.svg") : @image-url("icons/find-dark.svg");
+    out property <image> drive: @image-url("icons/drive.svg");
+    out property <image> network: @image-url("icons/network.svg");
+    out property <image> home: @image-url("icons/home.svg");
+    out property <image> desktop: @image-url("icons/desktop.svg");
+    out property <image> documents: @image-url("icons/documents.svg");
+    out property <image> downloads: @image-url("icons/downloads.svg");
+    out property <image> back: @image-url("icons/back.svg");
+    out property <image> forward: @image-url("icons/forward.svg");
+    out property <image> parent: @image-url("icons/parent.svg");
+    out property <image> refresh: @image-url("icons/refresh.svg");
+    out property <image> open-path: @image-url("icons/open-path.svg");
+    // A field's Browse button shows a folder with an ellipsis (FieldButton).
+    out property <image> browse: @image-url("icons/browse.svg");
+    // A field's list button (Find's mask history) and an open disclosure show a down
+    // chevron, a closed disclosure a right chevron: drawn, so no font misses them.
+    out property <image> chevron-down: @image-url("icons/chevron-down.svg");
+    out property <image> chevron-right: @image-url("icons/chevron-right.svg");
+    out property <image> bookmarks: Theme.light ? @image-url("icons/star.svg") : @image-url("icons/star-dark.svg");
+    out property <image> terminal: @image-url("icons/terminal.svg");
+    out property <image> options: Theme.light ? @image-url("icons/settings.svg") : @image-url("icons/settings-dark.svg");
+    out property <image> run: @image-url("icons/run.svg");
+    out property <image> tab-add: @image-url("icons/add.svg");
+    out property <image> close-tab: @image-url("icons/close.svg");
+    out property <image> add-bookmark: Theme.light ? @image-url("icons/bookmark-add.svg") : @image-url("icons/bookmark-add-dark.svg");
+    out property <image> help: Theme.light ? @image-url("icons/help.svg") : @image-url("icons/help-dark.svg");
+    out property <image> rename: @image-url("icons/rename.svg");
+    out property <image> view: Theme.light ? @image-url("icons/view.svg") : @image-url("icons/view-dark.svg");
+    out property <image> edit: @image-url("icons/edit.svg");
+    out property <image> copy: Theme.light ? @image-url("icons/copy.svg") : @image-url("icons/copy-dark.svg");
+    out property <image> move-item: Theme.light ? @image-url("icons/move.svg") : @image-url("icons/move-dark.svg");
+    out property <image> new-folder: @image-url("icons/folder-add.svg");
+    out property <image> new-file: @image-url("icons/file-add.svg");
+    out property <image> make-file-list: @image-url("icons/file-list.svg");
+    out property <image> delete: @image-url("icons/delete.svg");
+    out property <image> user-menu: @image-url("icons/user-menu.svg");
+    out property <image> menu: @image-url("icons/menu.svg");
+    out property <image> save-again: @image-url("icons/save.svg");
+    // The image viewer's Paste: a clipboard with a sheet.
+    out property <image> paste: @image-url("icons/paste.svg");
+    // View image from clipboard: a clipboard holding a picture.
+    out property <image> clipboard-image: Theme.light ? @image-url("icons/clipboard-image.svg") : @image-url("icons/clipboard-image-dark.svg");
+    out property <image> done: @image-url("icons/done.svg");
+    out property <image> close: @image-url("icons/close.svg");
+    // Jobs: Clear all finished sweeps the list, Clear finished without errors sweeps the
+    // done ones (a check), and Cancel job stops a running job; Close keeps the cross.
+    out property <image> clear-all: @image-url("icons/clear-all.svg");
+    out property <image> clear-done: @image-url("icons/clear-done.svg");
+    out property <image> stop: @image-url("icons/stop.svg");
+    out property <image> properties: @image-url("icons/properties.svg");
+    out property <image> attributes: Theme.light ? @image-url("icons/attributes.svg") : @image-url("icons/attributes-dark.svg");
+    out property <image> folder-sizes: Theme.light ? @image-url("icons/folder-sizes.svg") : @image-url("icons/folder-sizes-dark.svg");
+    out property <image> about: @image-url("icons/about.svg");
+    out property <image> exit: @image-url("icons/exit.svg");
+    out property <image> sort-ascending: @image-url("icons/sort-ascending.svg");
+    out property <image> sort-descending: @image-url("icons/sort-descending.svg");
+    out property <image> pause: @image-url("icons/pause.svg");
+    // A video's −10 s and +10 s in a narrow viewer, where they show their glyphs alone.
+    out property <image> skip-back: @image-url("icons/skip-back.svg");
+    out property <image> skip-forward: @image-url("icons/skip-forward.svg");
+    out property <image> sound: @image-url("icons/sound.svg");
+    out property <image> sound-off: @image-url("icons/sound-off.svg");
+    // The viewer's full screen toggle: corners out to enter it, corners in to leave it.
+    out property <image> fullscreen: @image-url("icons/fullscreen.svg");
+    out property <image> fullscreen-exit: @image-url("icons/fullscreen-exit.svg");
+    // The panel's compact view picker shows the shown view's glyph.
+    out property <image> view-detailed: @image-url("icons/view-detailed.svg");
+    out property <image> view-brief: @image-url("icons/view-brief.svg");
+    out property <image> view-thumbnails: @image-url("icons/view-thumbnails.svg");
+    // Every labelled button carries an icon, so a call site that names none gets the
+    // one its label implies. Symbol captions (+, −, ‹, ›, 1:1) are their own icon;
+    // viewer and comparator view toggles have no common glyph and stay without one,
+    // as does Panel filter's Turn off filter, whose smallest footer has no room for it.
+    pure public function for-label(label: string) -> image {
+        return label == "OK" || label == "Apply" || label == "Apply shortcut" || label == "Use color" || label == "Save"
+                || label == "Apply colors" || label == "Assign" || label == "Replace"
+                || label == "Keep shortcuts" || label == "Keep custom shortcuts" ? FallbackIcons.done
+            : label == "Cancel" || label == "Close" || label == "Remove" || label == "Clear" ? FallbackIcons.close
+            : label == "Cancel job" || label == "Cancel operation" ? FallbackIcons.stop
+            : label == "Clear all finished" ? FallbackIcons.clear-all
+            : label == "Clear finished without errors" ? FallbackIcons.clear-done
+            : label == "Browse…" || label == "Browse image…" || label == "Change icon…" || label == "Insert file" ? FallbackIcons.open-path
+            : label == "Open" || label == "Resume" || label == "Play" ? FallbackIcons.run
+            : label == "Pause" ? FallbackIcons.pause
+            : label == "Mute" ? FallbackIcons.sound
+            : label == "Unmute" ? FallbackIcons.sound-off
+            : label == "Copy details" || label == "Copy as" ? FallbackIcons.copy
+            : label == "Move as" ? FallbackIcons.move-item
+            : label == "Add" || label == "Add current" || label == "Insert value" ? FallbackIcons.tab-add
+            : label == "Reset" || label == "Retry" || label == "Retry with authorization" || label == "Refresh"
+                || label == "Discard changes" || label == "Restore command" || label == "Restore defaults"
+                || label == "Restore all defaults" || label == "Reset shortcuts" || label == "Reset all shortcuts"
+                || label == "Reset permissions" ? FallbackIcons.refresh
+            : label == "Skip" || label == "Skip all" || label == "Skip all errors of this kind"
+                || label == "Continue" || label == "Skip all warnings of this kind" ? FallbackIcons.forward
+            : label == "Decide later" ? FallbackIcons.back
+            : label == "Details" || label == "Fewer details" || label == "Resolve"
+                || label == "Show built-in checkbox" ? FallbackIcons.view
+            : label == "Associations…" || label == "Archive associations…" ? FallbackIcons.options
+            : label == "Jobs" ? FallbackIcons.menu
+            : label == "Replace all" ? FallbackIcons.save-again
+            : label == "Merge folders" || label == "Merge all folders" ? FallbackIcons.new-folder
+            : label == "Delete" ? FallbackIcons.delete : @image-url("");
+    }
+    pure public function is-colored(icon: image) -> bool {
+        return icon == FallbackIcons.checksums || icon == FallbackIcons.compare-files || icon == FallbackIcons.compare-directories
+            || icon == FallbackIcons.filter || icon == FallbackIcons.find || icon == FallbackIcons.bookmarks || icon == FallbackIcons.options
+            || icon == FallbackIcons.add-bookmark || icon == FallbackIcons.help || icon == FallbackIcons.view || icon == FallbackIcons.copy
+            || icon == FallbackIcons.clipboard-image
+            || icon == FallbackIcons.move-item || icon == FallbackIcons.attributes || icon == FallbackIcons.folder-sizes || icon == FallbackIcons.make-file-list;
+    }
+}
+
+// The one style of action glyphs (labelled buttons, toolbar and function keys) in every
+// window and on every platform: a monochrome glyph in the theme's dimmed foreground.
+export global ActionGlyph {
+    pure public function tint(enabled: bool) -> color {
+        return enabled ? Theme.secondary-text : Theme.muted-text;
+    }
+}
+
+// Hovered and pressed fills of primary and destructive actions move toward the caption's
+// colour, as a state layer does: every palette keeps its hue, and the caption keeps the
+// palette's text contrast (tests/action_button_states.rs checks every theme).
+export global ActionButtonStyle {
+    out property <color> on-accent: Theme.light ? white : black;
+    pure public function caption-weight(primary: bool) -> int {
+        return primary ? 600 : 400;
+    }
+    pure public function layer(fill: color, caption: color, hovered: bool, pressed: bool) -> color {
+        return fill.mix(caption, pressed ? 0.88 : hovered ? 0.94 : 1);
+    }
+}
+
+export component ActionCaptionMeasure inherits Text {
+    in property <bool> primary;
+    visible: false; accessible-role: none;
+    font-family: Theme.effective-font-family; font-size: Theme.font-size;
+    font-weight: ActionButtonStyle.caption-weight(root.primary);
+}
+
+export component NativeActionImage inherits Image {
+    in property <image> native-icon;
+    in property <image> fallback-icon;
+    in property <bool> action-enabled: true;
+    // An action glyph: the bundled glyph, tinted like every other action glyph. Host
+    // artwork, which differs per platform and icon theme, shows only where no glyph
+    // exists (the application logo) and then keeps its own colors.
+    in property <bool> glyph;
+    private property <bool> native-available: native-icon.width > 0 && native-icon.height > 0;
+    private property <bool> fallback-available: fallback-icon.width > 0 && fallback-icon.height > 0;
+    private property <bool> tinted-glyph: root.glyph && root.fallback-available;
+    // Host artwork is made for the largest action box (32 px, `icon_view.rs`) or the
+    // location row; a smaller box draws a copy fitted to its device pixels, one to one.
+    source: root.tinted-glyph || !root.native-available ? root.fallback-icon
+        : PreviewFit.icon(root.native-icon, round(root.width / 1phx), round(root.height / 1phx));
+    // Transparent is Slint's uncolored-image default; host RGB and alpha survive.
+    colorize: root.tinted-glyph ? ActionGlyph.tint(root.action-enabled)
+        : root.native-available || (root.action-enabled && FallbackIcons.is-colored(root.fallback-icon))
+        ? transparent : root.action-enabled ? Theme.text : Theme.muted-text;
+    opacity: !root.tinted-glyph && root.native-available && !root.action-enabled ? 0.45 : 1;
+    image-fit: contain;
+}
+
+// The icon/caption row is one shared component: every button type that inherits
+// ActionButton gets a copy of its root, and would repeat this content inline.
+component ActionButtonContent inherits HorizontalLayout {
+    in property <string> text;
+    in property <image> native-icon;
+    in property <image> fallback-icon;
+    in property <bool> compact;
+    // The glyph without the caption; the caption still chooses the glyph (see `ActionButton`).
+    in property <bool> glyph-only;
+    in property <length> font-size;
+    in property <length> vertical-padding;
+    in property <bool> removal-icon;
+    in property <bool> destructive;
+    // A hovered or pressed selected action: its glyph takes the caption's colour, which keeps
+    // the text contrast on that state's fill where the dimmed foreground would not.
+    in property <bool> emphasized;
+    in property <bool> primary;
+    in property <bool> text-only;
+    in property <bool> enabled;
+    // The caption is cut short with an ellipsis where the button is narrower than it.
+    in property <bool> elide;
+    // Close dismisses; it is never the red window-close cross, so it ignores native artwork.
+    private property <bool> closing: root.text == "Close";
+    private property <image> glyph: root.closing ? FallbackIcons.exit : root.fallback-icon.width > 0 ? root.fallback-icon : FallbackIcons.for-label(root.text);
+    // The same glyph style on every platform and in every window: the bundled glyph,
+    // tinted with the theme's dimmed foreground. Host artwork (often colored, and
+    // different per platform) stands in only where no glyph exists, tinted the same way.
+    private property <bool> host-artwork: !root.closing && root.glyph.width <= 0;
+    private property <image> artwork: root.host-artwork ? root.native-icon : root.glyph;
+    private property <bool> has-icon: !root.text-only && root.artwork.width > 0 && root.artwork.height > 0;
+    in property <color> foreground: !root.enabled ? Theme.muted-text
+        : root.destructive ? Theme.error-text : root.primary ? ActionButtonStyle.on-accent : Theme.text;
+    padding-left: root.compact ? 4px : 12px;
+    padding-right: root.compact ? 4px : 12px;
+    padding-top: root.vertical-padding; padding-bottom: root.vertical-padding;
+    spacing: 4px; alignment: center; cross-axis-alignment: center;
+    if root.has-icon: Image {
+        // Host artwork (made for the largest action box) as a copy fitted to this box's
+        // device pixels, drawn one to one; a bundled glyph is drawn at the box's size.
+        source: root.host-artwork
+            ? PreviewFit.icon(root.artwork, round(self.width / 1phx), round(self.height / 1phx))
+            : root.artwork;
+        image-fit: contain;
+        width: round(Theme.icon-size / 1phx) * 1phx; height: self.width;
+        // Removal and destructive actions keep the error color of their caption.
+        colorize: root.enabled && (root.removal-icon || root.destructive) ? Theme.error-text
+            : root.enabled && (root.emphasized || root.primary) ? root.foreground
+            : ActionGlyph.tint(root.enabled);
+        accessible-role: none;
+    }
+    if root.text != "" && !root.glyph-only: Text {
+        text: root.text; color: root.foreground;
+        font-weight: ActionButtonStyle.caption-weight(root.primary);
+        font-family: Theme.effective-font-family; font-size: root.font-size;
+        horizontal-alignment: root.elide ? TextHorizontalAlignment.left : TextHorizontalAlignment.center;
+        vertical-alignment: center;
+        overflow: root.elide ? TextOverflow.elide : TextOverflow.clip;
+        accessible-role: none;
+    }
+}
+
+// The stock Button's input/focus behavior, with application-owned paint.
+// Fluent's stock primary brush follows the OS accent rather than our palette.
+export component ActionButton inherits Rectangle {
+    in property <color> caption-color <=> content.foreground;
+    in property <string> text;
+    in property <image> native-icon;
+    in property <image> fallback-icon;
+    in property <bool> primary;
+    in property <bool> selected;
+    in property <bool> text-only;
+    in property <bool> compact;
+    // Only the glyph shows; the caption stays the accessible label and still chooses the
+    // glyph (a fitted footer that does not fit otherwise, see `FooterActions`).
+    in property <bool> glyph-only;
+    in property <length> font-size: Theme.font-size;
+    in property <length> control-height: Theme.control-height;
+    in property <length> minimum-control-height: 32px;
+    in property <length> vertical-padding: 5px;
+    in property <bool> removal-icon;
+    in property <bool> destructive;
+    in property <bool> enabled: true;
+    in property <bool> focusable: true;
+    // A caption that may be longer than the room the button gets (a file name): it is cut
+    // short with an ellipsis instead of widening the button past its container. The full
+    // caption stays the accessible label; the site's tooltip should name it too.
+    in property <bool> elide;
+    out property <bool> has-focus: input.has-focus;
+    out property <bool> pressed: root.enabled && pointer.pressed;
+    out property <bool> hovered: root.enabled && pointer.has-hover;
+    callback clicked();
+    // The keyboard came (true) or went (false), as it happens. A button that is removed
+    // while it has the keyboard reports nothing (see `FooterActions`).
+    callback focus-moved(bool);
+    min-width: max(32px, content.min-width);
+    min-height: max(root.minimum-control-height, root.control-height, content.min-height);
+    horizontal-stretch: 0; vertical-stretch: 0;
+    forward-focus: input;
+    accessible-role: button;
+    accessible-label: root.text;
+    accessible-enabled: root.enabled;
+    accessible-action-default => { if root.enabled { root.activate(); } }
+    function activate() {
+        // A focused scope still receives Enter after it becomes disabled.
+        if !root.enabled { return; }
+        if root.focusable { input.focus(); }
+        root.clicked();
+    }
+    background: !root.enabled ? Theme.secondary-surface
+        : root.destructive ? ActionButtonStyle.layer(Theme.error-background, Theme.error-text, root.hovered, root.pressed)
+        : root.primary ? ActionButtonStyle.layer(Theme.accent, ActionButtonStyle.on-accent, root.hovered, root.pressed)
+        : root.selected ? ActionButtonStyle.layer(Theme.active-header, Theme.text, root.hovered, root.pressed)
+        : root.pressed ? Theme.cursor-background
+        : root.hovered ? Theme.hover : Theme.secondary-surface;
+    border-radius: 4px;
+    border-width: root.has-focus && root.enabled ? 2px : 1px;
+    out property <color> focus-border: root.destructive ? Theme.error-text
+        : root.primary ? ActionButtonStyle.on-accent : Theme.active-frame;
+    border-color: !root.enabled ? Theme.frame
+        : root.has-focus || root.destructive ? root.focus-border
+        : root.primary || root.selected ? Theme.active-frame : Theme.frame;
+    content := ActionButtonContent {
+        text: root.text; native-icon: root.native-icon; fallback-icon: root.fallback-icon;
+        compact: root.compact; glyph-only: root.glyph-only;
+        font-size: root.font-size; vertical-padding: root.vertical-padding;
+        removal-icon: root.removal-icon; destructive: root.destructive; enabled: root.enabled;
+        primary: root.primary; text-only: root.text-only;
+        emphasized: root.selected && (root.hovered || root.pressed);
+        elide: root.elide;
+    }
+    // The focus scope of Fluent's Button (button.slint, i-focus-scope) without the
+    // Button around it, which was instantiated hidden at every use: zero width, so
+    // it never takes a click, and Space or Return activate.
+    input := FocusScope {
+        // Explicit placement keeps the scope out of content sizing.
+        x: 0px; y: 0px;
+        width: 0px; height: root.height;
+        enabled: root.enabled && root.focusable;
+        focus-gained(reason) => { root.focus-moved(true); }
+        focus-lost(reason) => { root.focus-moved(false); }
+        key-pressed(event) => {
+            if event.text == Key.Space || event.text == Key.Return { root.activate(); return accept; }
+            reject
+        }
+    }
+    pointer := TouchArea {
+        enabled: root.enabled;
+        clicked => { root.activate(); }
+    }
+}
+
+export component LocationImage inherits NativeActionImage {
+    in property <LocationRole> kind;
+    fallback-icon: root.kind == LocationRole.home ? FallbackIcons.home
+        : root.kind == LocationRole.desktop ? FallbackIcons.desktop
+        : root.kind == LocationRole.documents ? FallbackIcons.documents
+        : root.kind == LocationRole.downloads ? FallbackIcons.downloads
+        : root.kind == LocationRole.hot-path ? FallbackIcons.bookmarks
+        : root.kind == LocationRole.folder ? FallbackIcons.documents
+        : root.kind == LocationRole.recycle-bin ? FallbackIcons.delete
+        : root.kind == LocationRole.network ? FallbackIcons.network : FallbackIcons.drive;
+}

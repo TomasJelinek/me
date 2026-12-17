@@ -1,0 +1,78 @@
+import { Theme } from "theme.slint";
+import { Tip } from "controls.slint";
+import { ErrorGlyph } from "error-notice.slint";
+
+// A Find error or status line. A click opens the Find Log, the search's messages in a
+// window of their own; the line itself is a summary, never the only copy of a
+// diagnostic.
+export component FindStatusLine inherits Rectangle {
+    in property <string> text;
+    in property <string> count;
+    // Red text; an error line without a count also has the error icon before it.
+    in property <bool> error;
+    // Messages in the Find Log: the log's icon shows beside the count, from the first
+    // message on, while the search runs and after it.
+    in property <int> messages;
+    in property <bool> wrap;
+    in property <length> font-size: Theme.font-size;
+    callback details();
+    private property <length> glyph-size: max(14px, root.font-size + 2px);
+    min-width: 0px;
+    min-height: max(root.glyph-size, label.min-height);
+    preferred-height: max(root.glyph-size, label.preferred-height);
+    accessible-role: button;
+    accessible-label: root.text + (root.messages > 0 ? " · Find Log: " + root.messages + (root.messages == 1 ? " message" : " messages") : "");
+    accessible-description: "Click to open the Find Log";
+    accessible-action-default => { root.details(); }
+    forward-focus: focus;
+    border-radius: 3px;
+    border-width: focus.has-focus ? 1px : 0px;
+    border-color: Theme.active-frame;
+    background: area.has-hover ? Theme.hover : transparent;
+    // Progress includes the count. Keep a separate count only when the full line
+    // cannot fit, or while preparing a panel, whose message has no count.
+    in property <bool> keep-count;
+    in property <length> available-width;
+    HorizontalLayout {
+        spacing: 6px;
+        // The mark first, in front of the search's progress or the error: the error icon
+        // of an error line without a count, or the Find Log's icon once the search has
+        // messages (errors, limits reached).
+        if (root.error && root.count == "") || (root.count != "" && root.messages > 0): VerticalLayout {
+            alignment: root.count == "" ? LayoutAlignment.start : LayoutAlignment.center;
+            ErrorGlyph { width: root.glyph-size; height: root.glyph-size; accessible-role: none; }
+        }
+        label := Text {
+            text: root.text; font-size: root.font-size;
+            color: root.error ? Theme.error-text : Theme.secondary-text;
+            wrap: root.wrap ? word-wrap : no-wrap; overflow: elide;
+            vertical-alignment: center; horizontal-stretch: 1; min-width: 0px;
+            accessible-role: none;
+        }
+        if root.count != "" && (root.keep-count || label.preferred-width +
+            (root.messages > 0 ? root.glyph-size + 6px : 0px) > root.available-width): Text {
+            text: "Found: " + root.count;
+            font-size: root.font-size; font-weight: 600;
+            color: Theme.strong-text; vertical-alignment: center;
+            horizontal-stretch: 0;
+            accessible-role: AccessibleRole.text; accessible-label: self.text;
+        }
+    }
+    focus := FocusScope {
+        key-pressed(event) => {
+            if !event.modifiers.control && !event.modifiers.alt && !event.modifiers.meta
+                && (event.text == Key.Return || event.text == Key.Space) {
+                root.details(); return accept;
+            }
+            reject
+        }
+        area := TouchArea {
+            mouse-cursor: pointer;
+            clicked => { root.details(); }
+        }
+    }
+    Tip {
+        text: root.messages == 0 ? "Click to open the Find Log"
+            : (root.messages == 1 ? "1 message" : root.messages + " messages") + " in the Find Log. Click to open it.";
+    }
+}

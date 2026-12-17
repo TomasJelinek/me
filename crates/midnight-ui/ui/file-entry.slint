@@ -1,0 +1,583 @@
+import { Theme } from "theme.slint";
+import { Tip, TipBody, TooltipPlacement } from "controls.slint";
+import { FilenameColorPresentation } from "filename-colors.slint";
+import { PrefixName } from "panel-search.slint";
+import { NameText } from "path-text.slint";
+import { FileColumnLayout, FileRow, TreePress } from "file-models.slint";
+import { TreeDisclosure } from "tree-disclosure.slint";
+import { PanelWarning } from "panel-warning.slint";
+import { FileArtwork } from "file-artwork.slint";
+import { PreviewFit } from "preview-fit.slint";
+import { PanelChoices } from "select-mask-dialog.slint";
+import { CompareBadge } from "compare-badge.slint";
+import { InlineRename, InlineRenameEditor } from "inline-rename.slint";
+
+// The box a preview fills in a Thumbnails tile: the tile's width less the name's
+// 10px insets, and the height from 6px below the tile's top to the icons' baseline,
+// 6px above the name. Icons keep a square of the thumbnail size. A preview is
+// requested at the box's longest side a preview of at most 2:1 fills.
+export global ThumbnailTile {
+    pure public function preview-width(tile-width: length) -> length {
+        return max(0px, tile-width - 20px);
+    }
+    pure public function preview-height(size: int) -> length {
+        return size * 1px + 6px;
+    }
+    pure public function request-edge(tile-width: length, size: int) -> length {
+        return max(size * 1px + 6px, min(tile-width - 20px, 2 * (size * 1px + 6px)));
+    }
+}
+
+component ThumbnailCaptionLine inherits Rectangle {
+    in property <string> text;
+    in property <int> prefix-end;
+    in property <int> lines: 1;
+    in property <int> weight;
+    in property <color> text-color;
+    in property <color> row-background;
+    if root.prefix-end > 0 : PrefixName {
+        width: parent.width; height: parent.height;
+        text: root.text; prefix-end: root.prefix-end; wrapped: root.lines == 2; centered: true;
+        text-color: root.text-color; row-background: root.row-background; font-weight: root.weight;
+    }
+    if root.prefix-end <= 0 : Text {
+        width: parent.width; height: parent.height;
+        text: NameText.ltr(root.text); color: root.text-color;
+        font-size: Theme.font-size; font-weight: root.weight;
+        wrap: root.lines == 2 ? char-wrap : no-wrap; max-lines: root.lines; overflow: elide;
+        horizontal-alignment: center; vertical-alignment: root.lines == 2 ? top : center;
+        accessible-role: none;
+    }
+}
+
+component OptionalFileValue inherits Text {
+    in property <bool> tips;
+    visible: root.width > 0px && root.text != "";
+    y: 0px;
+    color: Theme.secondary-text; font-size: Theme.small-font;
+    wrap: no-wrap; max-lines: 1; overflow: elide; vertical-alignment: center;
+    accessible-role: text; accessible-label: root.text;
+    Tip { text: root.tips && root.visible && root.preferred-width > root.width ? root.text : ""; }
+}
+
+// Each cell keeps pointer identity across virtualized rebinding and refreshes.
+export component FileEntry inherits Rectangle {
+    in property <FileRow> item;
+    in property <int> source-index;
+    in property <int> view-mode;
+    in property <int> thumbnail-size: 96;
+    in property <int> pane-id: -1;
+    in property <bool> rename-click-enabled;
+    private property <bool> renaming: root.pane-id == InlineRename.pane && InlineRename.row == item.identity
+        && InlineRename.row != "";
+    in property <bool> active;
+    in property <bool> touch-contact;
+    in property <bool> drop-highlight;
+    in property <TreePress> tree-press;
+    in property <string> tree-context;
+    in property <length> size-column-width;
+    in property <length> date-column-width: 86px;
+    in property <length> time-column-width: 80px;
+    in property <length> attributes-column-width;
+    in property <length> creation-column-width;
+    in property <length> type-column-width;
+    in property <length> target-column-width;
+    in property <string> previous-click-identity;
+    callback remember-click(string);
+    callback row-click(bool, bool);
+    callback disclosure(string);
+    callback disclosure-recursive(string);
+    callback warning-details(string, bool);
+    callback context-menu(float, float, bool, bool);
+    callback open();
+    callback begin-drag(string, float, float) -> bool;
+    callback drag-moved(float, float);
+    callback drag-modifiers(bool, bool, bool);
+    callback drag-released(float, float);
+    callback drag-cancelled();
+    callback hover-changed(string, bool);
+    callback read-directory-link-target(string);
+    in property <bool> link-tooltips-enabled;
+    in property <string> link-target-text;
+    private property <string> hover-identity: pointer.has-hover && root.visible ? item.identity : "";
+    private property <string> reported-hover;
+    changed hover-identity => {
+        if root.hover-identity != "" { root.hover-changed(root.hover-identity, true); }
+        else if root.reported-hover != "" { root.hover-changed(root.reported-hover, false); }
+        root.reported-hover = root.hover-identity;
+    }
+    private property <color> name-background: FilenameColorPresentation.background(item.color-rule && item.custom-background, item.background, item.cursor, root.active, item.selected, PanelChoices.striped-rows && mod(root.source-index, 2) != 0);
+    private property <color> text-color: item.color-rule ? FilenameColorPresentation.foreground(item.custom-foreground, item.foreground, root.name-background, item.selected, item.directory)
+        : item.selected ? Theme.selected-text
+        : item.directory ? Theme.directory-text : Theme.text;
+    // The virtualized viewport retains only visible cells. Cache their paint
+    // while scrolling; Slint invalidates it when row data or theme changes.
+    cache-rendering-hint: true;
+    clip: true;
+    private property <color> row-color: item.selected ? Theme.selected-background
+        : item.cursor ? (root.active ? Theme.cursor-background : Theme.inactive-cursor)
+        : (!PanelChoices.striped-rows || mod(root.source-index, 2) == 0 ? Theme.pane-background : Theme.alternate-row);
+    // Reserve one shared gutter even for links/files without a disclosure button.
+    in property <length> brief-tree-slot: Theme.touch ? 26px : 20px;
+    private property <length> tree-slot: root.view-mode == 1 ? root.brief-tree-slot : (Theme.touch ? 26px : 20px);
+    private property <length> leading: root.view-mode == 1 ? 8px : 12px;
+    private property <length> trailing: root.view-mode == 1 ? 4px : 12px;
+    // A narrow panel hides metadata columns (width 0) with the spacing before each.
+    private property <length> date-slot: FileColumnLayout.slot(root.date-column-width);
+    private property <length> time-slot: FileColumnLayout.slot(root.time-column-width);
+    private property <length> attributes-slot: FileColumnLayout.slot(root.attributes-column-width);
+    private property <length> creation-slot: FileColumnLayout.slot(root.creation-column-width);
+    private property <length> type-slot: FileColumnLayout.slot(root.type-column-width);
+    private property <length> optional-metadata-width: root.attributes-slot + root.creation-slot + root.type-slot
+        + FileColumnLayout.slot(root.target-column-width);
+    private property <length> trailing-metadata-width: root.date-slot + root.time-slot + root.optional-metadata-width;
+    private property <length> metadata-width: root.view-mode != 0 ? 0px
+        : (root.size-column-width > 0px ? root.size-column-width + 8px : 0px) + root.trailing-metadata-width;
+    private property <length> name-width: max(0px, root.width - root.leading - root.trailing - root.metadata-width);
+    // Lend unused leading size space to a directory name while preserving
+    // the measured size value, warning and shared metadata column positions.
+    private property <length> directory-name-space: root.view-mode == 0 && item.directory
+        ? max(0px, root.size-column-width - size-measure.preferred-width
+            - (item.size-state == 3 ? max(12px, min(20px, Theme.small-font)) + 4px : 0px))
+        : 0px;
+    size-measure := Text {
+        visible: false; text: item.size; font-size: Theme.small-font;
+        font-weight: item.size-running ? 600 : 400;
+    }
+    // Retain room for the native icon and name even at the deepest backend level.
+    private property <length> tree-indent: min(max(0, item.tree-depth) * 14px,
+        max(0px, (root.view-mode == 2 ? root.width - root.thumbnail-size * 1px - 32px : root.name-width - root.tree-slot - Theme.file-icon-size - 48px)));
+    // Platform artwork sometimes has a smaller native edge than its box.
+    private property <length> thumbnail-icon-box: round(min(root.thumbnail-size * 1px,
+        max(0px, root.width - root.tree-indent - 24px)) / 1phx) * 1phx;
+    private property <length> thumbnail-icon-edge: item.icon.width >= 256
+        && item.icon.width * 1phx < root.thumbnail-icon-box
+        ? item.icon.width * 1phx : root.thumbnail-icon-box;
+    private property <length> thumbnail-icon-top: round((12px
+        + (root.thumbnail-icon-box - root.thumbnail-icon-edge) / 2) / 1phx) * 1phx;
+    private property <length> thumbnail-caption-y: 6px + (item.preview
+        ? round((root.thumbnail-size * 1px + 12px) / 1phx) * 1phx
+        : root.thumbnail-icon-top + root.thumbnail-icon-edge);
+    function name-hit(x: length, y: length) -> bool {
+        if root.view-mode == 2 {
+            let caption-width = min(root.width - root.tree-indent - 20px, rename-measure.preferred-width);
+            let center = (root.width + root.tree-indent) / 2;
+            return x >= center - caption-width / 2 && x < center + caption-width / 2
+                && y >= root.thumbnail-caption-y
+                && y < min(root.height - 8px, root.thumbnail-caption-y + 2 * Theme.text-line);
+        }
+        let left = root.leading + 4px + root.tree-indent + root.tree-slot + Theme.file-icon-size
+            + (item.tree-disclosure == 6 ? 20px : 0px);
+        return x >= left && x < min(root.width - root.trailing - root.metadata-width + root.directory-name-space,
+            left + rename-measure.preferred-width);
+    }
+    rename-measure := Text {
+        visible: false; text: NameText.ltr(item.name);
+        font-size: Theme.font-size; font-weight: item.selected ? 600 : 400;
+    }
+    // A custom background is restricted to the filename cell: size/progress/error
+    // and other metadata keep their established theme colors and contrast.
+    background: root.row-color;
+    accessible-role: list-item;
+    accessible-label: item.name + (item.folder-link ? " · Folder link" : "")
+        + (item.compressed ? " · Filesystem compressed" : "")
+        + (item.encrypted ? " · Encrypted" : "")
+        + (item.browsable-archive ? " · Archive: open as folder" : "")
+        + (item.size-state == 3 ? " · Folder size warning" : "");
+    // What the comparison found, as the badge's tooltip says it.
+    accessible-description: item.compare-detail;
+    pointer := TouchArea {
+        if item.link && root.link-tooltips-enabled && root.visible && !root.touch-contact : Tooltip {
+            TipBody {
+                text: (root.view-mode == 2 ? item.name + "\n" : "")
+                    + (root.link-target-text == "" ? "Link target unavailable" : root.link-target-text);
+                // A path can use all the room on either side of the pointer.
+                width-limit: TooltipPlacement.surface-width;
+                use-surface: root.view-mode == 2;
+                init => {
+                    if root.hover-identity != "" { root.read-directory-link-target(root.hover-identity); }
+                }
+            }
+        }
+        private property <string> pressed-identity;
+        private property <bool> control-pressed;
+        private property <bool> shift-pressed;
+        private property <bool> modified-pressed;
+        private property <bool> same-target-double;
+        private property <bool> right-pressed;
+        private property <bool> left-pressed;
+        private property <bool> click-completed;
+        private property <bool> activation-pending;
+        private property <bool> drag-attempted;
+        private property <bool> rename-candidate;
+        pointer-event(event) => {
+            // Modifiers matter to an active drag only. Hover moves would otherwise
+            // call into Rust (borrowing the presenter) for every pointer event;
+            // the press records them and keyboard changes are forwarded separately.
+            if event.kind != PointerEventKind.move || self.drag-attempted {
+                root.drag-modifiers(event.modifiers.control, event.modifiers.shift, event.modifiers.alt || event.modifiers.meta);
+            }
+            if event.kind == PointerEventKind.down {
+                self.right-pressed = event.button == PointerEventButton.right;
+                self.left-pressed = event.button == PointerEventButton.left;
+                self.click-completed = false;
+                self.activation-pending = false;
+                self.drag-attempted = false;
+                self.pressed-identity = item.identity;
+                self.control-pressed = event.modifiers.control;
+                self.shift-pressed = event.modifiers.shift;
+                self.modified-pressed = event.modifiers.control
+                    || event.modifiers.shift || event.modifiers.alt || event.modifiers.meta;
+                self.rename-candidate = self.left-pressed && !self.modified-pressed && !root.touch-contact
+                    && root.rename-click-enabled && item.cursor && !item.parent-entry
+                    && root.name-hit(self.pressed-x, self.pressed-y);
+            } else if event.kind == PointerEventKind.up && event.button == PointerEventButton.left {
+                if self.drag-attempted {
+                    root.drag-released((self.absolute-position.x + self.mouse-x) / 1px,
+                        (self.absolute-position.y + self.mouse-y) / 1px);
+                }
+                // Slint emits clicked/double-clicked before pointer-up. Wait for
+                // this event so modifiers at either end of the press are checked.
+                let valid = !self.drag-attempted && self.left-pressed && self.click-completed && !self.modified-pressed
+                    && !event.modifiers.control && !event.modifiers.shift
+                    && !event.modifiers.alt && !event.modifiers.meta
+                    && self.pressed-identity == item.identity;
+                let activate = self.activation-pending && valid;
+                root.remember-click(valid ? self.pressed-identity : "");
+                self.left-pressed = false;
+                self.click-completed = false;
+                self.activation-pending = false;
+                if activate { root.open(); }
+                else if valid && self.rename-candidate && root.name-hit(self.mouse-x, self.mouse-y) {
+                    InlineRename.queue(root.pane-id, item.identity);
+                }
+            } else if event.kind == PointerEventKind.up && event.button == PointerEventButton.right {
+                if self.right-pressed && self.pressed-identity == item.identity
+                    && self.mouse-x >= 0px && self.mouse-x < self.width
+                    && self.mouse-y >= 0px && self.mouse-y < self.height {
+                    root.context-menu((self.absolute-position.x + self.mouse-x) / 1px,
+                        (self.absolute-position.y + self.mouse-y) / 1px,
+                        self.control-pressed, self.shift-pressed);
+                }
+                self.right-pressed = false;
+            } else if event.kind == PointerEventKind.cancel {
+                if self.drag-attempted { root.drag-cancelled(); }
+                self.right-pressed = false;
+                self.left-pressed = false;
+                self.click-completed = false;
+                self.activation-pending = false;
+                self.pressed-identity = "";
+                self.same-target-double = false;
+            } else if event.kind == PointerEventKind.move && self.left-pressed {
+                self.modified-pressed = self.modified-pressed || event.modifiers.control
+                    || event.modifiers.shift || event.modifiers.alt || event.modifiers.meta;
+            }
+        }
+        moved => {
+            if self.left-pressed && !root.touch-contact {
+                if !self.drag-attempted && self.pressed-identity == item.identity
+                    && (abs(self.mouse-x - self.pressed-x) >= 6px
+                        || abs(self.mouse-y - self.pressed-y) >= 6px) {
+                    self.drag-attempted = true;
+                    self.activation-pending = false;
+                    self.same-target-double = false;
+                    root.remember-click("");
+                    root.begin-drag(self.pressed-identity,
+                        (self.absolute-position.x + self.mouse-x) / 1px,
+                        (self.absolute-position.y + self.mouse-y) / 1px);
+                }
+                if self.drag-attempted {
+                    root.drag-moved((self.absolute-position.x + self.mouse-x) / 1px,
+                        (self.absolute-position.y + self.mouse-y) / 1px);
+                }
+            }
+        }
+        clicked => {
+            self.click-completed = !self.drag-attempted && self.left-pressed
+                && self.pressed-identity == item.identity;
+            self.same-target-double = self.pressed-identity == item.identity
+                && root.previous-click-identity == self.pressed-identity;
+            if self.click-completed {
+                root.row-click(self.control-pressed, self.shift-pressed);
+            }
+        }
+        double-clicked => {
+            self.activation-pending = self.same-target-double && !self.modified-pressed
+                && self.pressed-identity == item.identity;
+        }
+    }
+    if root.view-mode != 2 : HorizontalLayout {
+        padding-left: root.leading; padding-right: root.trailing; spacing: 8px;
+        HorizontalLayout {
+            spacing: 4px;
+            horizontal-stretch: 1; min-width: 0px;
+            Rectangle { width: max(0px, root.tree-indent + root.tree-slot - 4px); }
+            Rectangle {
+                width: Theme.file-icon-size;
+                FileArtwork {
+                    native-icon: item.icon; browsable-archive: item.browsable-archive;
+                    parent-entry: item.parent-entry;
+                    compressed: item.compressed; dimmed: item.dim-icon;
+                    encrypted: item.encrypted;
+                    // Whole device pixels, the edge the host requests the icon at
+                    // (`icon_view::device_edge`): touch density's 38 px row icon is 85.5
+                    // device pixels at 225 %, where an 86-pixel icon was resampled.
+                    width: round(Theme.file-icon-size / 1phx) * 1phx; height: self.width;
+                    y: (parent.height - self.height) / 2;
+                }
+                if root.view-mode == 1 && item.size-state == 3 : PanelWarning {
+                    width: 12px; height: 12px; x: parent.width - self.width;
+                    y: (parent.height - Theme.file-icon-size) / 2;
+                    label: "Folder size warning"; detail: item.size-hint; warning: true; revision: item.warning-revision;
+                    identity: item.identity; context: root.tree-context; press: root.tree-press;
+                    inspect => { root.remember-click(""); root.warning-details(item.identity, false); }
+                }
+            }
+            if item.tree-disclosure == 6 : Rectangle {
+                width: 16px;
+                PanelWarning {
+                    width: parent.width; height: min(parent.height, 18px);
+                    y: (parent.height - self.height) / 2;
+                    // Smaller than the folder's artwork beside it, so the mark informs
+                    // without pulling the eye; the 16 × 18 px slot stays clickable.
+                    mark-size: max(10px, min(14px, round(Theme.file-icon-size * 0.6 / 1px) * 1px));
+                    label: "Folder listing error"; detail: item.tree-error;
+                    identity: item.identity; context: root.tree-context; press: root.tree-press;
+                    inspect => { root.remember-click(""); root.warning-details(item.identity, true); }
+                }
+            }
+            Rectangle {
+                horizontal-stretch: 1; min-width: 0px;
+                Rectangle {
+                    x: 0px; y: 0px;
+                    width: parent.width + root.directory-name-space; height: parent.height;
+                    background: root.name-background;
+                    if !root.renaming && item.prefix-end > 0 : PrefixName {
+                        x: 0px; y: 0px; width: parent.width; height: parent.height;
+                        text: item.name; prefix-end: item.prefix-end;
+                        text-color: root.text-color; row-background: root.name-background;
+                        font-weight: item.selected ? 600 : 400;
+                    }
+                    if !root.renaming && item.prefix-end <= 0 : Text {
+                        x: 0px; y: 0px; width: parent.width; height: parent.height;
+                        text: NameText.ltr(item.name); accessible-label: item.name;
+                        color: root.text-color;
+                        font-size: Theme.font-size; font-weight: item.selected ? 600 : 400;
+                        // No-wrap still permits mandatory breaks in native names.
+                        // Limit the paragraph before centering it in a single row.
+                        wrap: no-wrap; max-lines: 1;
+                        overflow: elide; vertical-alignment: center; horizontal-alignment: left;
+                        // A shortened name shows whole in a tooltip over it. A link's
+                        // row has its own tooltip, the link target, over the whole row.
+                        Tip {
+                            text: root.visible && !root.touch-contact
+                                && !(item.link && root.link-tooltips-enabled)
+                                && parent.preferred-width > parent.width + 0.5px ? item.name : "";
+                        }
+                    }
+                    if root.renaming : InlineRenameEditor {
+                        x: 0px; width: min(parent.width, self.preferred-width); height: parent.height;
+                    }
+                }
+            }
+            // A comparison's outcome for this row, at the end of its name.
+            if item.compare-mark != 0 : Rectangle {
+                width: badge.width; horizontal-stretch: 0;
+                badge := CompareBadge {
+                    mark: item.compare-mark; directory: item.directory;
+                    detail: item.compare-detail; tips: root.visible && !root.touch-contact;
+                    y: (parent.height - self.height) / 2;
+                }
+            }
+        }
+        if root.view-mode == 0 && root.size-column-width > 0px : HorizontalLayout {
+            width: root.size-column-width; spacing: 4px; cross-axis-alignment: center;
+            // Stretch before the warning/value pair, never between its two parts.
+            Rectangle { horizontal-stretch: 1; min-width: 0px; }
+            if item.size-state == 3 : PanelWarning {
+                width: max(12px, min(20px, Theme.small-font)); height: self.width;
+                label: "Folder size warning"; detail: item.size-hint; warning: true; revision: item.warning-revision;
+                    identity: item.identity; context: root.tree-context; press: root.tree-press;
+                    inspect => { root.remember-click(""); root.warning-details(item.identity, false); }
+            }
+            Text {
+                // As tall as the row, as the date and time are: a large font's line can be
+                // taller than a desktop row, which would cut a centred text's box.
+                cross-axis-self-alignment: stretch; min-height: 0px;
+                text: item.size; color: item.size-running ? Theme.pending-size : Theme.secondary-text;
+                font-weight: item.size-running ? 600 : 400; font-size: Theme.small-font;
+                horizontal-stretch: 0; min-width: 0px; overflow: elide;
+                wrap: no-wrap; max-lines: 1;
+                horizontal-alignment: right; vertical-alignment: center;
+            }
+        }
+        // One conditional for the trailing columns: every `if` is a component instance
+        // per row. The size column stays apart, since its warning bounds the
+        // height of whatever shares a layout with it. The outer layout supplies
+        // the first 8 px gap, and each shown column leaves room for the next.
+        if root.view-mode == 0 && root.trailing-metadata-width > 0px : Rectangle {
+            width: root.trailing-metadata-width - 8px; horizontal-stretch: 0;
+            Text {
+                visible: root.date-column-width > 0px;
+                x: 0px; y: 0px; height: parent.height;
+                text: item.modified-date; color: Theme.secondary-text; font-size: Theme.small-font;
+                wrap: no-wrap; max-lines: 1;
+                width: root.date-column-width; overflow: elide; vertical-alignment: center;
+            }
+            Text {
+                visible: root.time-column-width > 0px;
+                x: root.date-slot; y: 0px; height: parent.height;
+                text: item.modified-time; color: Theme.secondary-text; font-size: Theme.small-font;
+                wrap: no-wrap; max-lines: 1;
+                width: root.time-column-width; overflow: elide; vertical-alignment: center;
+            }
+            // Avoid optional cell and tooltip instances in the default layout.
+            if root.optional-metadata-width > 0px : Rectangle {
+                x: root.date-slot + root.time-slot; y: 0px;
+                width: root.optional-metadata-width - 8px; height: parent.height;
+                OptionalFileValue {
+                    x: 0px; width: root.attributes-column-width; height: parent.height;
+                    text: item.attributes; tips: root.visible && !root.touch-contact;
+                }
+                OptionalFileValue {
+                    x: root.attributes-slot; width: root.creation-column-width; height: parent.height;
+                    text: item.creation-time; tips: root.visible && !root.touch-contact;
+                }
+                OptionalFileValue {
+                    x: root.attributes-slot + root.creation-slot; width: root.type-column-width; height: parent.height;
+                    text: item.file-type; tips: root.visible && !root.touch-contact;
+                }
+                OptionalFileValue {
+                    x: root.attributes-slot + root.creation-slot + root.type-slot;
+                    width: root.target-column-width; height: parent.height;
+                    text: item.link-target; tips: root.visible && !root.touch-contact;
+                }
+            }
+        }
+    }
+    if root.view-mode == 2 : Rectangle {
+        x: root.tree-indent; width: max(0px, root.width - root.tree-indent);
+        // A preview keeps its aspect ratio, as large as its box allows, centred and
+        // standing on the icons' baseline; its badges follow the picture's corners. It is
+        // sized and placed in whole screen pixels, and its box counts the screen pixel it
+        // partly covers: a preview decoded at the box's size in screen pixels (what the
+        // host requests, rounded up) is drawn one image pixel per screen pixel, not
+        // resampled into a box that ends between pixels at 125 %, 175 % or 225 %.
+        property <float> preview-scale: !item.preview || item.icon.width <= 0 || item.icon.height <= 0 ? 0
+            : min(ceil(ThumbnailTile.preview-width(self.width) / 1phx) / item.icon.width,
+                ceil(ThumbnailTile.preview-height(root.thumbnail-size) / 1phx) / item.icon.height);
+        // A preview larger than its box is drawn as the host's copy made at the box's
+        // size (`PreviewFit`), one to one, as neither renderer filters a reduction.
+        thumbnail-artwork := FileArtwork {
+            native-icon: item.preview && parent.preview-scale < 1
+                ? PreviewFit.sharp(item.icon, round(item.icon.width * parent.preview-scale),
+                    round(item.icon.height * parent.preview-scale))
+                : item.icon;
+            browsable-archive: item.browsable-archive;
+            parent-entry: item.parent-entry;
+            compressed: item.compressed; dimmed: item.dim-icon; thumbnail: true;
+            encrypted: item.encrypted;
+            // Sized and placed on whole screen pixels, like the preview.
+            width: item.preview ? round(item.icon.width * parent.preview-scale) * 1phx
+                : root.thumbnail-icon-edge;
+            height: item.preview ? round(item.icon.height * parent.preview-scale) * 1phx : self.width;
+            x: round((parent.width - self.width) / 2phx) * 1phx;
+            y: item.preview ? round((root.thumbnail-size * 1px + 12px - self.height) / 1phx) * 1phx
+                : root.thumbnail-icon-top;
+        }
+        if item.tree-disclosure == 6 : PanelWarning {
+            x: thumbnail-artwork.x;
+            y: thumbnail-artwork.y + thumbnail-artwork.height - self.height;
+            width: 18px; height: 18px;
+            label: "Folder listing error"; detail: item.tree-error;
+            identity: item.identity; context: root.tree-context; press: root.tree-press;
+            inspect => { root.remember-click(""); root.warning-details(item.identity, true); }
+        }
+        if item.size-state == 3 : PanelWarning {
+            x: thumbnail-artwork.x + thumbnail-artwork.width - 14px;
+            y: thumbnail-artwork.y; width: 16px; height: 16px;
+            label: "Folder size warning"; detail: item.size-hint; warning: true; revision: item.warning-revision;
+                    identity: item.identity; context: root.tree-context; press: root.tree-press;
+                    inspect => { root.remember-click(""); root.warning-details(item.identity, false); }
+        }
+        caption := Rectangle {
+            x: 10px; y: root.thumbnail-caption-y;
+            width: max(0px, parent.width - 20px);
+            height: min(2 * Theme.text-line, max(0px, parent.height - self.y - 8px));
+            background: root.name-background;
+            property <int> weight: item.selected ? 600 : 400;
+            property <bool> multiline: measure.preferred-width > self.width
+                || measure.preferred-height > Theme.text-line;
+            // A name that already starts its second line within the stem has room
+            // to keep a suffix that also ends on that line.
+            property <bool> split-extension: self.multiline && item.thumbnail-extension != ""
+                && (measure.preferred-height > self.height || stem-measure.preferred-width <= self.width);
+            measure := Text {
+                visible: false; width: parent.width;
+                text: NameText.ltr(item.name); font-size: Theme.font-size; font-weight: caption.weight;
+                wrap: char-wrap; overflow: elide;
+            }
+            stem-measure := Text {
+                visible: false;
+                text: NameText.ltr(item.thumbnail-stem); font-size: Theme.font-size; font-weight: caption.weight;
+            }
+            if !root.renaming : ThumbnailCaptionLine {
+                x: 0px; y: 0px; width: parent.width;
+                height: self.lines == 2 ? parent.height : min(parent.height, Theme.text-line);
+                lines: caption.multiline && !caption.split-extension ? 2 : 1;
+                text: caption.split-extension ? item.thumbnail-stem : item.name;
+                prefix-end: caption.split-extension ? min(item.prefix-end, item.thumbnail-stem-end) : item.prefix-end;
+                weight: caption.weight; text-color: root.text-color; row-background: root.name-background;
+            }
+            if !root.renaming && caption.split-extension : ThumbnailCaptionLine {
+                x: 0px; y: Theme.text-line; width: parent.width; height: max(0px, parent.height - self.y);
+                text: item.thumbnail-extension;
+                prefix-end: max(0, item.prefix-end - item.thumbnail-stem-end);
+                weight: caption.weight; text-color: root.text-color; row-background: root.name-background;
+            }
+            Tip {
+                text: !root.renaming && caption.multiline && root.visible && !root.touch-contact
+                    && !(item.link && root.link-tooltips-enabled) ? item.name : "";
+                width-limit: TooltipPlacement.surface-width;
+                use-surface: true;
+            }
+            if root.renaming : InlineRenameEditor {
+                width: min(parent.width, self.preferred-width);
+                x: (parent.width - self.width) / 2; y: 0px;
+                height: min(parent.height, Theme.text-line + 4px);
+            }
+        }
+    }
+    // Declared before the outlines so its hover highlight never paints over them.
+    if item.tree-disclosure != 0 && item.tree-disclosure != 5 : TreeDisclosure {
+        x: (root.view-mode == 2 ? 6px : root.leading) + root.tree-indent;
+        y: root.view-mode == 2 ? 10px : (root.height - self.height) / 2;
+        width: root.tree-slot; height: min(root.height, Theme.touch ? 30px : 24px);
+        item: root.item; press: root.tree-press; context: root.tree-context; view-mode: root.view-mode;
+        pressed => { root.remember-click(""); }
+        disclose(identity) => { root.disclosure(identity); }
+        disclose-recursive(identity) => { root.disclosure-recursive(identity); }
+    }
+    // A square marks selection. The full-height stroke marks the caret.
+    Rectangle {
+        x: 0px; y: 0px; width: 3px; height: parent.height;
+        background: item.cursor && root.active ? Theme.cursor-edge : transparent;
+    }
+    Rectangle {
+        x: 0px; y: (parent.height - self.height) / 2;
+        width: Theme.touch ? 9px : 7px; height: self.width;
+        background: item.selected ? Theme.selected-edge : transparent;
+    }
+    // Frames without a border paint nothing. Keeping them in the row avoids a
+    // generated component per decoration and a repeater in every visible cell.
+    Rectangle {
+        x: 4px; y: 0px; width: parent.width - 4px; height: parent.height;
+        background: transparent; border-width: item.selected && item.cursor ? 1px : 0px;
+        border-color: root.active ? Theme.cursor-edge : Theme.selected-edge;
+    }
+    Rectangle {
+        x: 0px; y: 0px; width: parent.width; height: parent.height;
+        background: transparent; border-width: root.drop-highlight ? 2px : 0px;
+        border-color: Theme.active-frame;
+    }
+}

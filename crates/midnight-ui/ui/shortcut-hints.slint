@@ -1,0 +1,43 @@
+// Rust caches the strings alongside the compiled bindings. Revision is the only
+// dependency needed to refresh labels after an edit or settings load.
+import { FunctionSlot } from "function-models.slint";
+
+export global ShortcutHints {
+    in-out property <string> revision;
+    pure callback lookup(string, bool) -> string;
+    pure callback lookup-chords(string) -> [string];
+    pure callback lookup-keys-besides(string, string) -> string;
+    pure callback lookup-help() -> string;
+    pure callback matches-filter(label: string, detail: string, query: string) -> bool;
+    pure callback lookup-function(int, int, bool) -> FunctionSlot;
+    pure public function function-key(index: int, modifiers: int, searching: bool) -> FunctionSlot {
+        return ShortcutHints.revision == "" ? { action: "", label: "", key: "", hint: "", icon: 9 }
+            : ShortcutHints.lookup-function(index, modifiers, searching);
+    }
+    pure public function help() -> string {
+        return ShortcutHints.revision == "" ? "" : ShortcutHints.lookup-help();
+    }
+    pure public function key(action: string) -> string {
+        return ShortcutHints.revision == "" ? "" : ShortcutHints.lookup(action, false);
+    }
+    // Every chord bound to the action, joined by " / " as Options › Keyboard lists them.
+    pure public function keys(action: string) -> string {
+        return ShortcutHints.revision == "" ? "" : ShortcutHints.lookup(action, true);
+    }
+    // The chords bound to the action but `shown`, for a label that shows that key itself.
+    pure public function keys-besides(action: string, shown: string) -> string {
+        return ShortcutHints.revision == "" ? "" : ShortcutHints.lookup-keys-besides(action, shown);
+    }
+    // The same chords one by one, for a layout that places them itself.
+    pure public function chords(action: string) -> [string] {
+        return ShortcutHints.revision == "" ? [] : ShortcutHints.lookup-chords(action);
+    }
+    pure public function hint(label: string, action: string) -> string {
+        let keys = ShortcutHints.keys(action);
+        return keys == "" ? label : label + " (" + keys + ")";
+    }
+    pure public function caption(label: string, action: string) -> string {
+        let key = ShortcutHints.key(action);
+        return key == "" ? label : key + " " + label;
+    }
+}

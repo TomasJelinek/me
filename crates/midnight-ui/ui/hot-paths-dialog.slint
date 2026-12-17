@@ -1,0 +1,388 @@
+import { DialogHeader } from "dialog-frame.slint";
+import { HintedActionButton, RemoveButton } from "hinted-inputs.slint";
+import { VScrollView } from "scroll-view.slint";
+import { ListView } from "vlist-view.slint";
+import { Theme } from "theme.slint";
+import { PathText } from "path-text.slint";
+import { Tip, TipBody } from "controls.slint";
+import { BookmarkRow } from "navigation-models.slint";
+import { ActionIcons, FallbackIcons } from "action-icons.slint";
+import { ShortcutHints } from "shortcut-hints.slint";
+import { TooltipPlacement } from "tooltip-placement.slint";
+
+// Six dots: a row that can be dragged. Drawn, so no font misses them.
+component Grip inherits Rectangle {
+    in property <brush> dots: Theme.secondary-text;
+    width: 10px; height: 16px;
+    accessible-role: none;
+    for spot in [0, 1, 2, 3, 4, 5] : Rectangle {
+        x: mod(spot, 2) * 6px; y: floor(spot / 2) * 6px;
+        width: 3px; height: 3px; border-radius: 1.5px;
+        background: root.dots;
+    }
+}
+
+// A Hot Path's number is its place: the first ten rows have Hot Path 1 to 9 and 0, and
+// those keys stay on their rows in the right column. A path takes another number by
+// moving to another row: drag it by the handle in front of it, or press Alt+Up or
+// Alt+Down with it selected. This system's paths come first; another system's inactive
+// ones follow and move only among themselves.
+export component HotPathsDialog inherits Rectangle {
+    in property <[BookmarkRow]> model;
+    in property <ActionIcons> action-icons;
+    in property <string> path;
+    in property <string> path-tail;
+    // This system's paths: the first rows. The rest are another system's.
+    in property <int> native-count;
+    private property <string> selected-identity;
+    private property <int> revision;
+    // A row's button that moves or removes a path rebuilds the rows, and Slint keeps the
+    // destroyed button as the focus, so no key would arrive: the row with this identity
+    // takes the keyboard when it is built again (the moved path, or the one that takes
+    // a removed path's place).
+    private property <string> focus-identity;
+    // A drag in progress: the dragged row and the row it would land on (-1: none).
+    private property <int> drag-index: -1;
+    private property <int> drop-index: -1;
+    callback remove-bookmark(string);
+    // The identity and true to move it down, false up. Both moves return the row that
+    // shows the path once the rows were rebuilt, or -1 when they were left as they were.
+    callback move-bookmark(string, bool) -> int;
+    // The identity and the row it moves to.
+    callback move-bookmark-to(string, int) -> int;
+    callback add-bookmark();
+    callback dismiss();
+    callback move-dialog(length, length);
+    changed model => {
+        root.revision += 1;
+        root.drag-index = -1;
+        root.drop-index = -1;
+    }
+    // The height that shows the whole manager without scrolling, with room for the ten
+    // numbered rows and two more, the regular padding and spacing; spare room stays
+    // below the controls. It depends only on the width, so EmbeddedHotPaths sizes
+    // its dialog from it. (The content's own preferred height would not do: its
+    // width follows the padding, and the padding follows the dialog's height.)
+    out property <length> natural-height: 32px + header.regular-height + 10px
+        + root.row-height * root.default-rows + 8px + hint-measure.preferred-height
+        + 8px + current-path.preferred-height
+        + 8px + max(Theme.control-height, add-current.preferred-height)
+        + 10px + max(Theme.control-height, bookmark-close.preferred-height);
+    // A path line and a note line, or the row's buttons, with a little room around them.
+    private property <length> row-height: max(30px, Theme.font-size + Theme.small-font + 8px,
+        Theme.control-height + 2px);
+    // The rows a default-sized manager shows: the ten numbered ones and two more.
+    private property <int> default-rows: 12;
+    // Up to that many rows show without scrolling. No saved path: the hint below is the
+    // empty state, not a blank row.
+    private property <length> list-height: root.row-height * clamp(root.model.length, 0, root.default-rows);
+    // The keys column: as wide as its widest entry needs, at most a quarter of the row.
+    private property <length> keys-width: min(max(110px, Theme.small-font * 9.5), root.width / 4);
+    // A narrow manager gives the path the room: the row's tooltip and accessible label
+    // still name its keys.
+    private property <bool> show-keys: root.width >= max(480px, Theme.font-size * 24);
+    private property <string> hint: root.model.length == 0
+        ? "Add the current folder to create your first Hot Path."
+        : "A path's number is its row. Drag a path by its handle, or select it and press Alt+Up or Alt+Down, to give it another number.";
+    // Entering the compact layout can clip the focused control; move focus once
+    // when the layout changes, never on every resize step inside it.
+    private property <bool> compact: root.width < 400px || root.height < 350px;
+    changed compact => { if root.compact { bookmark-close.focus(); } }
+    public function begin() {
+        if root.compact { bookmark-close.focus(); }
+        else { add-current.focus(); }
+    }
+    // The keys of the number on row `index`: 1–9 and 0 for the first ten rows.
+    pure function slot-label(slot: int) -> string {
+        return ShortcutHints.hint("Hot Path " + (slot == 10 ? 0 : slot), "bookmark.open." + slot);
+    }
+    // The row's other keys: its number badge already shows the plain digit.
+    pure function row-keys(index: int) -> string {
+        return index >= 10 ? "No number"
+            : ShortcutHints.keys-besides("bookmark.open." + (index + 1), root.row-number(index));
+    }
+    // The path a row shows: its own, or during a drag the one it will have after the
+    // drop. The dragged path shows on the row it lands on, the paths between move one
+    // row toward the row it left, and the numbers stay with the rows.
+    pure function shown-index(index: int) -> int {
+        return root.drag-index < 0 || root.drop-index < 0 ? index
+            : index == root.drop-index ? root.drag-index
+            : root.drag-index < root.drop-index && index >= root.drag-index && index < root.drop-index ? index + 1
+            : root.drop-index < root.drag-index && index > root.drop-index && index <= root.drag-index ? index - 1
+            : index;
+    }
+    pure function row-number(index: int) -> string {
+        return index >= 10 ? "" : index == 9 ? "0" : "\{index + 1}";
+    }
+    // The rows a path can move among: its own system's.
+    pure function first-place(note: string) -> int {
+        return note == "" ? 0 : root.native-count;
+    }
+    pure function last-place(note: string) -> int {
+        return note == "" ? root.native-count - 1 : root.model.length - 1;
+    }
+    function select-bookmark(identity: string) {
+        root.selected-identity = identity;
+    }
+    // At either end of its list the presenter leaves the path where it is.
+    function move-selected(down: bool) {
+        if root.selected-identity != "" {
+            root.focus-identity = root.selected-identity;
+            root.after-move(root.move-bookmark(root.selected-identity, down));
+        }
+    }
+    // The list builds only the rows in view, so the moved path's row, which takes the
+    // keyboard when it is built, is brought into view. Until it is built the key
+    // router holds the keyboard, so Escape and Alt+arrows still arrive. A path that
+    // stayed (`place` -1) keeps its row and the keyboard, and no row built later takes
+    // the keyboard for it.
+    function after-move(place: int) {
+        if place < 0 { root.focus-identity = ""; return; }
+        root.reveal-row(place);
+        if root.focus-identity != "" { keys.focus(); }
+    }
+    function reveal-row(index: int) {
+        let top = index * root.row-height;
+        if top < -hot-list.viewport-y { hot-list.viewport-y = -top; }
+        else if top + root.row-height > -hot-list.viewport-y + hot-list.visible-height {
+            hot-list.viewport-y = min(0px, hot-list.visible-height - top - root.row-height);
+        }
+    }
+    background: Theme.surface; border-radius: 8px; border-color: Theme.active-frame; border-width: 1px;
+    accessible-role: groupbox;
+    accessible-label: "Manage Hot Paths";
+    // A hidden measure of the wrapped hint at the width of the regular layout.
+    hint-measure := Text {
+        visible: false; accessible-role: none;
+        width: max(1px, root.width - 32px);
+        text: root.hint; font-size: Theme.small-font; wrap: word-wrap;
+    }
+    keys := FocusScope {
+        // A key router, not a Tab stop.
+        focus-on-tab-navigation: false;
+        capture-key-pressed(event) => {
+            // Slint builds the rows before it delivers a key: a row still waiting to
+            // take the keyboard was not built, and must not take it when scrolling
+            // builds it later.
+            root.focus-identity = "";
+            if event.text == Key.Escape {
+                // Escape ends a drag without moving anything, else closes the manager.
+                if root.drag-index >= 0 { root.drag-index = -1; root.drop-index = -1; }
+                else { root.dismiss(); }
+                return accept;
+            }
+            if event.modifiers.alt && !event.modifiers.control && !event.modifiers.shift && !event.modifiers.meta
+                && (event.text == Key.UpArrow || event.text == Key.DownArrow) && root.selected-identity != "" {
+                root.move-selected(event.text == Key.DownArrow);
+                return accept;
+            }
+            reject
+        }
+        VerticalLayout {
+            padding: root.height < 350px ? 6px : 16px;
+            spacing: root.height < 350px ? 4px : 10px;
+            header := DialogHeader {
+                available-height: root.height; title: "Manage Hot Paths"; compact: root.height < 350px;
+                close-label: "Close dialog"; close => { root.dismiss(); }
+                dragged(dx, dy) => { root.move-dialog(dx, dy); }
+                fallback-icon: FallbackIcons.bookmarks; }
+            VScrollView {
+                scrollbar-room: root.height < 350px ? 4px : 14px;
+                min-height: 0px; vertical-stretch: 1;
+                content-width: self.visible-width;
+                // Spare height of a taller dialog stays below the controls instead of
+                // opening gaps between them.
+                VerticalLayout { spacing: 8px; alignment: start;
+                    hot-list := ListView {
+                        height: root.list-height;
+                        for bookmark[index] in root.model : hot-row := Rectangle {
+                            height: root.row-height;
+                            border-radius: 4px;
+                            // During a drag the dragged path's landing row is the selected one.
+                            property <bool> landing: root.drag-index >= 0 && index == root.drop-index;
+                            property <BookmarkRow> shown: root.model[root.shown-index(index)];
+                            background: self.landing || (root.drag-index < 0 && bookmark.identity == root.selected-identity) ? Theme.selected-background
+                                : row-area.has-hover && root.drag-index < 0 ? Theme.hover : transparent;
+                            border-width: 1px;
+                            border-color: self.landing ? Theme.accent : bookmark-focus.has-focus ? Theme.active-frame : transparent;
+                            accessible-role: button;
+                            accessible-label: bookmark.path + (index < 10 ? "\n" + root.slot-label(index + 1) : "")
+                                + (bookmark.note != "" ? "\n" + bookmark.note : "");
+                            accessible-checkable: true;
+                            accessible-checked: bookmark.identity == root.selected-identity;
+                            accessible-action-default => { root.select-bookmark(bookmark.identity); }
+                            forward-focus: bookmark-focus;
+                            init => {
+                                if bookmark.identity != "" && bookmark.identity == root.focus-identity {
+                                    root.focus-identity = "";
+                                    bookmark-focus.focus();
+                                }
+                            }
+                            // Under the row's content: the texts take no pointer input, the
+                            // buttons above it take their own.
+                            bookmark-focus := FocusScope {
+                                width: parent.width; height: parent.height;
+                                key-pressed(event) => {
+                                    if !event.modifiers.control && !event.modifiers.alt && !event.modifiers.shift && !event.modifiers.meta
+                                    && (event.text == Key.Return || event.text == Key.Space) {
+                                        root.select-bookmark(bookmark.identity); return accept;
+                                    }
+                                    reject
+                                }
+                                // A click selects the row; its handle drags it.
+                                row-area := TouchArea {
+                                    // No hint during a drag: it would cover the rows it moves over.
+                                    Tip { text: root.drag-index >= 0 ? "" : bookmark.path + (index < 10 ? "\n" + root.slot-label(index + 1) : ""); }
+                                    width: parent.width; height: parent.height;
+                                    private property <string> pressed-id;
+                                    private property <int> pressed-revision;
+                                    pointer-event(event) => {
+                                        if event.kind == PointerEventKind.down { self.pressed-id = bookmark.identity; self.pressed-revision = root.revision; }
+                                    }
+                                    clicked => {
+                                        if root.drag-index < 0 && self.pressed-id == bookmark.identity
+                                        && self.pressed-revision == root.revision
+                                        && root.model[index].identity == self.pressed-id {
+                                            bookmark-focus.focus();
+                                            root.select-bookmark(self.pressed-id);
+                                        }
+                                    }
+                                }
+                            }
+                            // Handle, path, Remove and the row's keys side by side: Remove and
+                            // the keys have columns of their own and never cover the path.
+                            HorizontalLayout {
+                                padding-left: 2px; padding-right: 8px; spacing: 6px;
+                                // The handle: a press that moves more than a few pixels drags
+                                // the path, and its release drops it on the row under the
+                                // pointer, among its own system's rows. A click selects.
+                                handle := TouchArea {
+                                    width: 24px;
+                                    mouse-cursor: root.drag-index == index ? MouseCursor.grabbing : MouseCursor.grab;
+                                    private property <string> pressed-id;
+                                    private property <int> pressed-revision;
+                                    Grip {
+                                        x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2;
+                                        dots: hot-row.landing || (handle.has-hover && root.drag-index < 0) ? Theme.text : Theme.secondary-text;
+                                    }
+                                    Tip { text: root.drag-index >= 0 ? "" : "Drag to give " + bookmark.path + " another number (Alt+Up, Alt+Down)."; }
+                                    pointer-event(event) => {
+                                        if event.kind == PointerEventKind.down && event.button == PointerEventButton.left {
+                                            self.pressed-id = bookmark.identity; self.pressed-revision = root.revision;
+                                        }
+                                        if event.kind == PointerEventKind.up && event.button == PointerEventButton.left
+                                            && root.drag-index == index {
+                                            let place = root.drop-index;
+                                            root.drag-index = -1;
+                                            root.drop-index = -1;
+                                            // The release ends a drag, not a click: the row the
+                                            // click would focus is about to be rebuilt.
+                                            self.pressed-id = "";
+                                            if place >= 0 && place != index && self.pressed-revision == root.revision {
+                                                root.select-bookmark(bookmark.identity);
+                                                root.focus-identity = bookmark.identity;
+                                                root.after-move(root.move-bookmark-to(bookmark.identity, place));
+                                            }
+                                        }
+                                        if event.kind == PointerEventKind.cancel { root.drag-index = -1; root.drop-index = -1; }
+                                    }
+                                    moved => {
+                                        if self.pressed && self.pressed-id == bookmark.identity
+                                            && self.pressed-revision == root.revision
+                                            && (root.drag-index == index || abs(self.mouse-y - self.pressed-y) > 4px) {
+                                            // The hints go before the drag: a shown one must close
+                                            // before its text empties.
+                                            if root.drag-index != index { TooltipPlacement.close-shown(); }
+                                            root.drag-index = index;
+                                            root.drop-index = clamp(index + floor(self.mouse-y / root.row-height),
+                                                root.first-place(bookmark.note), root.last-place(bookmark.note));
+                                        }
+                                    }
+                                    clicked => {
+                                        if root.drag-index < 0 && self.pressed-id == bookmark.identity
+                                            && self.pressed-revision == root.revision {
+                                            bookmark-focus.focus();
+                                            root.select-bookmark(bookmark.identity);
+                                        }
+                                    }
+                                }
+                                // The row's number: the digit that opens it, 0 for the tenth.
+                                VerticalLayout { alignment: center;
+                                    Rectangle {
+                                        width: max(22px, Theme.font-size * 1.6); height: self.width;
+                                        border-radius: 4px; border-width: 1px;
+                                        border-color: index < 10 ? Theme.accent : Theme.secondary-text;
+                                        accessible-role: none;
+                                        Text {
+                                            text: index < 10 ? root.row-number(index) : "–";
+                                            color: index < 10 ? Theme.text : Theme.secondary-text;
+                                            font-size: Theme.font-size; font-weight: 600;
+                                            horizontal-alignment: center; vertical-alignment: center;
+                                        }
+                                    }
+                                }
+                                VerticalLayout {
+                                    alignment: center; horizontal-stretch: 1; min-width: 0px;
+                                    // Long paths omit their middle: saved folders often share a parent.
+                                    PathText { text: hot-row.shown.path; tail: hot-row.shown.path-tail; foreground: Theme.text; font-size: Theme.font-size; }
+                                    if hot-row.shown.note != "": Text {
+                                        text: hot-row.shown.note;
+                                        color: Theme.secondary-text; font-size: Theme.small-font; vertical-alignment: center; overflow: elide;
+                                    }
+                                }
+                                // The row's other keys; like its number, they belong to the
+                                // row, not to the path on it.
+                                if root.show-keys: Text {
+                                    width: root.keys-width;
+                                    text: root.row-keys(index);
+                                    color: Theme.secondary-text; font-size: Theme.small-font;
+                                    vertical-alignment: center; overflow: elide;
+                                }
+                                // Remove, at the row's end.
+                                VerticalLayout { alignment: center;
+                                    HorizontalLayout {
+                                        RemoveButton {
+                                            text: "Remove Hot Path";
+                                            accessible-label: "Remove Hot Path: " + bookmark.path + "\nThe folder is kept.";
+                                            hint: bookmark.path + "\nThe folder is kept.";
+                                            clicked => {
+                                                if root.selected-identity == bookmark.identity { root.selected-identity = ""; }
+                                                // The keyboard goes to the path that takes this one's
+                                                // place, else to Add current.
+                                                root.focus-identity = index + 1 < root.model.length ? root.model[index + 1].identity
+                                                    : index > 0 ? root.model[index - 1].identity : "";
+                                                if root.focus-identity == "" { add-current.focus(); }
+                                                root.remove-bookmark(bookmark.identity);
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    Text { text: root.hint; color: Theme.secondary-text; font-size: Theme.small-font; wrap: word-wrap; }
+                    current-path := PathText {
+                        text: "Current folder: " + root.path; tail: root.path-tail;
+                        foreground: Theme.secondary-text; font-size: Theme.small-font;
+                        // Its line's height even in the smallest dialog, which scrolls:
+                        // a path label has no height of its own below its preferred one.
+                        min-height: self.preferred-height;
+                        Tooltip { TipBody { text: root.path; } }
+                    }
+                    add-current := HintedActionButton {
+                        native-icon: root.action-icons.add-bookmark; fallback-icon: FallbackIcons.add-bookmark;
+                        text: "Add current"; min-height: Theme.control-height;
+                        hint: "Save the current folder once, at the end of the list: it takes the next free number.";
+                        clicked => { root.add-bookmark(); }
+                    }
+                }
+            }
+            bookmark-close := HintedActionButton {
+                text: "Close"; min-height: Theme.control-height;
+                native-icon: root.action-icons.close; fallback-icon: FallbackIcons.close;
+                hint: "Close Bookmarks and return to the file panel.";
+                clicked => { root.dismiss(); }
+            }
+        }
+    }
+}

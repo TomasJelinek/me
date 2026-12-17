@@ -1,0 +1,223 @@
+import { ActionButton, FallbackIcons } from "action-icons.slint";
+import { CheckBox } from "std-widgets.slint";
+import { ThemedComboBox } from "themed-combo-box.slint";
+import { ThemedLineEdit } from "content-controls.slint";
+import { Tip, TipBody, TooltipPlacement } from "controls.slint";
+import { ListView } from "vlist-view.slint";
+import { PopupList } from "popup-list.slint";
+import { Theme } from "theme.slint";
+
+// Child-free call sites reuse the same native widget and popup implementation.
+// Use these without a hint as well: the plain stock widget next to its hinted
+// wrapper is compiled as a second copy. Stock widgets accept no child but a
+// Tooltip, so the check box cannot host the shared Tip.
+export component HintedCheckBox inherits CheckBox {
+    in property <string> hint;
+    if root.hint != "": Tooltip { TipBody { text: root.hint; } }
+}
+
+// The application's own picker (themed-combo-box.slint), which hosts the shared Tip.
+export component HintedComboBox inherits ThemedComboBox {
+    in property <string> hint;
+    Tip { text: root.hint; }
+}
+
+// The dialogs' common edit with a hint: ThemedLineEdit, so that every edit field has the
+// theme's frame and focus colour (the stock LineEdit's focus underline took Windows'
+// accent colour instead), with the inline clear on.
+export component HintedLineEdit inherits ThemedLineEdit {
+    in property <string> hint;
+    clear-button: true;
+    if root.hint != "": Tooltip { TipBody { text: root.hint; } }
+}
+
+// The recent entries of an edit line, newest first, in a list that opens below the line
+// (above it when there is more room there). Place it over the line, as large as the
+// line: it takes no input itself. `open-list()` opens it; Up, Down, Home and End
+// browse; Return or a click chooses an entry and `chosen(index)` lets the owner fill the
+// line and whatever else the entry restores. Choosing applies nothing. Escape (or Tab)
+// closes the list and `closed()` returns the keyboard to the line; the next Escape
+// reaches the owner.
+export component HistoryList inherits Rectangle {
+    in property <bool> enabled: true;
+    // Entry labels, newest first.
+    in property <[string]> entries;
+    in property <length> popup-min-width: 320px;
+    out property <bool> open;
+    callback chosen(int);
+    callback closed();
+    private property <int> browsed;
+    // Set while `close-list()` closes the list itself.
+    private property <bool> closing;
+    private property <length> row-height: Theme.control-height;
+    // Down or Alt+Down in the line opens the list; owners route their key here.
+    public pure function opens(event: KeyEvent) -> bool {
+        return event.text == Key.DownArrow && !event.modifiers.control && !event.modifiers.shift
+            && !event.modifiers.meta && root.enabled && root.entries.length > 0;
+    }
+    public function open-list() {
+        if root.enabled && root.entries.length > 0 {
+            root.browsed = 0;
+            root.open = true;
+            list.show();
+        }
+    }
+    function close-list() {
+        root.closing = true;
+        list.close();
+        root.closing = false;
+        root.open = false;
+        root.closed();
+    }
+    function choose(index: int) {
+        root.close-list();
+        if root.enabled && index >= 0 && index < root.entries.length { root.chosen(index); }
+    }
+    changed enabled => { if !root.enabled && root.open { root.close-list(); } }
+    changed entries => { if root.open { root.close-list(); } }
+    accessible-role: none;
+    list := PopupWindow {
+        private property <length> wanted: root.entries.length * root.row-height + 10px;
+        private property <length> below: PopupList.room-below(root.absolute-position.y, root.height);
+        private property <length> above: PopupList.room-above(root.absolute-position.y);
+        private property <bool> opens-above: self.below < self.wanted && self.above > self.below;
+        x: clamp(root.absolute-position.x, 8px,
+            max(8px, TooltipPlacement.surface-width - self.width - 8px)) - root.absolute-position.x;
+        y: self.opens-above ? -self.height : root.height;
+        width: min(max(root.width, root.popup-min-width), max(1px, TooltipPlacement.surface-width - 16px));
+        height: min(360px, self.opens-above ? self.above : self.below, self.wanted);
+        close-policy: close-on-click-outside;
+        forward-focus: list-keys;
+        list-keys := FocusScope {
+            focus-changed-event => { if !root.closing { root.open = self.has-focus; } }
+            key-pressed(event) => {
+                if event.text == Key.DownArrow {
+                    root.browsed = min(root.entries.length - 1, root.browsed + 1);
+                    return accept;
+                }
+                if event.text == Key.UpArrow { root.browsed = max(0, root.browsed - 1); return accept; }
+                if event.text == Key.Home { root.browsed = 0; return accept; }
+                if event.text == Key.End { root.browsed = root.entries.length - 1; return accept; }
+                if event.text == Key.Return { root.choose(root.browsed); return accept; }
+                if event.text == Key.Escape || event.text == Key.Tab { root.close-list(); return accept; }
+                reject
+            }
+            Rectangle {
+                background: Theme.surface; border-width: 1px;
+                border-color: Theme.active-frame; border-radius: 4px;
+                ListView {
+                    x: 4px; y: 4px; width: parent.width - 8px; height: parent.height - 8px;
+                    content-y: PopupList.reveal(root.browsed, root.entries.length, root.row-height, self.visible-height);
+                    // Wheel and scrollbar input assign content-y, which detaches the
+                    // binding above; keyboard browsing must still reveal its row.
+                    private property <int> browsed-index: root.browsed;
+                    changed browsed-index => {
+                        self.content-y = PopupList.reveal(self.browsed-index, root.entries.length,
+                            root.row-height, self.visible-height);
+                    }
+                    for label[index] in root.entries : Rectangle {
+                        height: root.row-height;
+                        background: index == root.browsed || row-area.has-hover ? Theme.hover : transparent;
+                        accessible-role: button;
+                        accessible-label: label;
+                        accessible-action-default => { root.choose(index); }
+                        Text {
+                            x: 8px; width: parent.width - 16px; height: parent.height;
+                            text: label; color: Theme.text; font-size: Theme.font-size;
+                            vertical-alignment: center; overflow: elide; accessible-role: none;
+                        }
+                        row-area := TouchArea { clicked => { root.choose(index); } }
+                    }
+                }
+            }
+        }
+    }
+}
+
+// The shared edit line (HintedLineEdit: inline clear, the theme's focus frame, hint) with
+// its recent entries (HistoryList). Down or Alt+Down in the line lists them; the list
+// opens from this wrapper.
+export component HistoryLineEdit inherits Rectangle {
+    in-out property <string> text <=> edit.text;
+    // An enclosing field may draw one frame around the edit and its history button.
+    in property <length> frame-width <=> edit.border-width;
+    in property <string> placeholder-text <=> edit.placeholder-text;
+    in property <string> hint <=> edit.hint;
+    in property <bool> enabled: true;
+    // Names the text input; the list's rows carry their own labels.
+    in property <string> accessible-name;
+    // Entry labels, newest first.
+    in property <[string]> entries;
+    in property <length> popup-min-width: 320px;
+    out property <bool> list-open: history.open;
+    out property <bool> has-focus: edit.has-focus;
+    out property <int> cursor-position-byte-offset: edit.cursor-position-byte-offset;
+    out property <int> anchor-position-byte-offset: edit.anchor-position-byte-offset;
+    public function set-selection-offsets(anchor: int, cursor: int) {
+        edit.set-selection-offsets(anchor, cursor);
+    }
+    callback accepted(string);
+    callback edited(string);
+    callback chosen(int);
+    public function focus-line() { edit.focus(); }
+    public function select-all() { edit.select-all(); }
+    public function open-list() { history.open-list(); }
+    min-width: 0px;
+    min-height: edit.min-height;
+    preferred-height: edit.preferred-height;
+    horizontal-stretch: 1; vertical-stretch: 0;
+    accessible-role: none;
+    forward-focus: edit;
+    edit := HintedLineEdit {
+        width: parent.width; height: parent.height;
+        enabled: root.enabled; accessible-label: root.accessible-name;
+        accessible-expandable: root.entries.length > 0;
+        accessible-expanded: root.list-open;
+        accessible-action-expand => { root.open-list(); }
+        key-pressed(event) => {
+            if history.opens(event) { root.open-list(); return accept; }
+            reject
+        }
+        accepted(text) => { root.accepted(text); }
+        edited(text) => { root.edited(text); }
+    }
+    history := HistoryList {
+        width: parent.width; height: parent.height;
+        enabled: root.enabled; entries: root.entries;
+        popup-min-width: root.popup-min-width;
+        chosen(index) => { root.chosen(index); }
+        closed => { edit.focus(); }
+    }
+}
+
+// Only formerly tipped call sites use this wrapper; plain buttons stay unchanged.
+export component HintedActionButton inherits ActionButton {
+    in property <string> hint;
+    // A button that shows its glyph alone names its action on the tooltip's first line.
+    Tip { text: !root.glyph-only ? root.hint : root.hint == "" ? root.text : root.text + "\n" + root.hint; }
+}
+
+// The one Remove of an item in a list or a row (a Hot Path, an archive extension): the
+// red cross of removal, alone and square, with no resting fill or frame so that it
+// belongs to its row; the keyboard focus ring stays. The caption heads the tooltip, the
+// hint names what is removed and what is kept.
+export component RemoveButton inherits HintedActionButton {
+    text: "Remove";
+    fallback-icon: FallbackIcons.close; removal-icon: true;
+    glyph-only: true; compact: true;
+    minimum-control-height: 0px;
+    width: Theme.control-height; height: Theme.control-height;
+    background: transparent;
+    border-color: self.has-focus && self.enabled ? Theme.active-frame : transparent;
+}
+
+// The square button that belongs to a field (Browse beside a path): its glyph alone,
+// centred, as tall as a field of the control height beside it, so that the two share one
+// row's height and centre (docs/developer/dialog-ergonomics.md, "Alignment of
+// neighbouring controls"). The caption chooses the glyph and heads the tooltip; the
+// accessible label names what it does for the field.
+export component FieldButton inherits HintedActionButton {
+    glyph-only: true; compact: true;
+    minimum-control-height: 0px;
+    width: Theme.control-height; height: Theme.control-height;
+}

@@ -1,0 +1,38 @@
+[workspace]
+resolver = "2"
+
+[package]
+name = "midnight-image-decoder"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.99"
+publish = false
+license = "GPL-3.0-or-later"
+description = "Shared bounded image codecs for independent restricted Midnight providers"
+
+[dependencies]
+image = { version = "=0.25.10", default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp", "ico", "tiff", "avif-native"] }
+dav1d = "=0.11.0"
+moxcms = "=0.8.1"
+# `raster-images` lets resvg draw the PNGs that this crate encodes from embedded `data:`
+# images after decoding them itself; resvg never receives other image data.
+resvg = { version = "=0.48.1", default-features = false, features = ["text", "raster-images"] }
+# The style-rule matcher usvg uses (already in its graph), so the reference bound applies
+# the same rules.
+simplecss = "=0.2.2"
+
+[lints.rust]
+unsafe_code = "forbid"
+
+# Tests decode images of up to 256 MiB of pixels and walk large SVG documents to prove
+# the bounds; unoptimized codecs spent seconds there. As in the image viewer and
+# thumbnailer workspaces, dependencies are optimized and this crate keeps its debug
+# assertions at level 2 (docs/verification/2026-11-30-plugin-test-time.md).
+[profile.dev]
+opt-level = 2
+
+[profile.dev.package."*"]
+opt-level = 3
+
+[patch.crates-io]
+image = { path = "../../vendor/image" }

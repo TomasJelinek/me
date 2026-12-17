@@ -1,0 +1,14 @@
+[package]
+name = "midnight-filesystem-plugin-sdk"
+version = "0.2.0"
+license = "GPL-3.0-or-later"
+edition = "2024"
+rust-version = "1.99"
+publish = false
+description = "Safe author SDK for independent synchronous filesystem packages"
+
+[dependencies]
+midnight-filesystem-plugin-api = { version = "=0.2.0", path = "../midnight-filesystem-plugin-api" }
+
+[lints.rust]
+unsafe_code = "deny"

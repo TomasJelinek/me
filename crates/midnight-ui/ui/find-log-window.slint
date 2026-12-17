@@ -1,0 +1,284 @@
+import { ClassicClipboard } from "classic-clipboard.slint";
+import { ListView, VScrollView } from "scroll-view.slint";
+import { HintedActionButton } from "hinted-inputs.slint";
+import { Tip } from "controls.slint";
+import { ErrorGlyph } from "error-notice.slint";
+import { Theme } from "theme.slint";
+import { ToolWindow } from "tool-window.slint";
+import { DialogFooter } from "dialog-footer.slint";
+import { FallbackIcons } from "action-icons.slint";
+import { ColumnGrip } from "column-grip.slint";
+import { SortHeading } from "sort-heading.slint";
+
+// One message of a search: an error (kind 0) or a limit the search stopped at (kind 1).
+// `text` says what failed and why, `path` where (empty: no file or folder), `details`
+// everything known about it: the full system message, the path and the operation.
+export struct FindLogRow { kind: int, text: string, path: string, details: string }
+
+// Column widths; a drag on a heading's grip changes one. The window keeps them while it
+// is open.
+export struct FindLogColumnWidths { kind: length, text: length, path: length }
+
+// The Find Log: the messages of one Find window's search, as they arrive. Its own
+// window, which closes on its own (Close, Escape, the title bar) and leaves the search
+// and the Find window as they are. Focus shows a message's file or folder in the panel
+// that opened the Find. A click on a column heading sorts the messages by it and another
+// click turns the direction (find_log.rs sorts them, keeping the chosen one chosen); a
+// drag on a heading's grip resizes its column.
+export component FindLogWindow inherits ToolWindow {
+    title: "Find Log · Midnight Explorer";
+    preferred-width: max(780px, Theme.font-size * 54);
+    preferred-height: max(440px, Theme.font-size * 30);
+    in property <[FindLogRow]> rows;
+    // What the search went through: counts, skipped entries and limits, a line each.
+    in property <string> summary;
+    // The search is still running: more messages may come.
+    in property <bool> running;
+    in-out property <int> current: -1;
+    // The column the messages are sorted by (0 Type, 1 Text, 2 File or Directory; -1 the
+    // order they arose in) and its direction.
+    in property <int> sort-column: -1;
+    in property <bool> descending;
+    // Defaults follow the font until a grip is dragged. File or Directory also takes the
+    // spare width; a wider table scrolls.
+    in-out property <FindLogColumnWidths> widths: {
+        kind: max(96px, Theme.font-size * 6.5), text: Theme.font-size * 26, path: Theme.font-size * 16,
+    };
+    callback sort(int);
+    callback focus-row(int);
+    callback copy-all();
+    callback close-session();
+    request-close => { root.close-session(); }
+    public function apply-preferences(scheme: int, density: int, family: string, desktop: int, touch: int) {
+        root.apply-tool-theme(scheme, density, family, desktop, touch);
+    }
+    public function begin() {
+        if root.current < 0 && root.rows.length > 0 { root.current = 0; }
+        list-keys.focus();
+    }
+    private property <bool> has-current: root.current >= 0 && root.current < root.rows.length;
+    private property <bool> can-focus: root.has-current && root.rows[root.current].path != "";
+    private property <length> line-height: Theme.row-height;
+    // A row's padding and the Type and Text columns, each with the 10px after it.
+    private property <length> fixed-width: 6px + root.widths.kind + root.widths.text + 20px;
+    private property <length> path-width: max(root.widths.path, list.visible-width - root.fixed-width - 10px);
+    pure function column-width(index: int) -> length {
+        index == 0 ? root.widths.kind : index == 1 ? root.widths.text : root.path-width
+    }
+    function resize-column(index: int, width: length) {
+        if index == 0 { root.widths.kind = width; }
+        else if index == 1 { root.widths.text = width; }
+        else { root.widths.path = width; }
+    }
+    // Scroll the table so that a heading which took the keyboard is in view.
+    function reveal-column(left: length, width: length) {
+        let start = min(0px, list.visible-width - list.content-width);
+        if left + list.content-x < 0px { list.content-x = clamp(-left, start, 0px); }
+        else if left + width + list.content-x > list.visible-width {
+            list.content-x = clamp(list.visible-width - left - width, start, 0px);
+        }
+    }
+    // A short window keeps the list and the footer: no heading, details or counts (Copy
+    // still has them all).
+    private property <bool> compact: root.height < max(320px, Theme.font-size * 22);
+    function choose(row: int) {
+        if root.rows.length == 0 { return; }
+        root.current = max(0, min(root.rows.length - 1, row));
+        root.reveal-current();
+    }
+    // A sort moves the chosen message: the list follows it.
+    changed current => { root.reveal-current(); }
+    function reveal-current() {
+        if !root.has-current { return; }
+        let top = root.current * root.line-height;
+        if top < -list.viewport-y { list.viewport-y = -top; }
+        else if top + root.line-height > -list.viewport-y + list.visible-height {
+            list.viewport-y = min(0px, list.visible-height - top - root.line-height);
+        }
+    }
+    function focus-current() {
+        if root.can-focus { root.focus-row(root.current); }
+    }
+    VerticalLayout {
+        padding: root.compact ? 6px : 12px;
+        spacing: root.compact ? 4px : 8px;
+        if !root.compact : HorizontalLayout {
+            spacing: 8px;
+            Text {
+                text: "Messages generated during searching:";
+                color: Theme.strong-text; font-size: Theme.font-size;
+                horizontal-stretch: 1; overflow: elide; vertical-alignment: center;
+            }
+            if root.running : Text {
+                text: "Searching…"; color: Theme.secondary-text; font-size: Theme.small-font;
+                vertical-alignment: center; horizontal-stretch: 0;
+            }
+        }
+        Rectangle {
+            vertical-stretch: 1;
+            min-height: Theme.column-height + root.line-height * (root.compact ? 1 : 3);
+            background: Theme.pane-background; border-color: Theme.frame; border-width: 1px;
+            clip: true;
+            list-keys := FocusScope {
+                x: 1px; y: 1px; width: parent.width - 2px; height: parent.height - 2px;
+                accessible-role: AccessibleRole.list; accessible-label: "Messages"; accessible-item-count: root.rows.length;
+                key-pressed(event) => {
+                    if event.text == Key.UpArrow { root.choose(root.current - 1); return accept; }
+                    if event.text == Key.DownArrow { root.choose(root.current + 1); return accept; }
+                    if event.text == Key.Home { root.choose(0); return accept; }
+                    if event.text == Key.End { root.choose(root.rows.length - 1); return accept; }
+                    if event.text == Key.PageUp {
+                        root.choose(root.current - max(1, floor(list.visible-height / root.line-height)));
+                        return accept;
+                    }
+                    if event.text == Key.PageDown {
+                        root.choose(root.current + max(1, floor(list.visible-height / root.line-height)));
+                        return accept;
+                    }
+                    if event.text == Key.LeftArrow { list.content-x = min(0px, list.content-x + list.visible-width / 2); return accept; }
+                    if event.text == Key.RightArrow {
+                        list.content-x = max(min(0px, list.visible-width - list.content-width), list.content-x - list.visible-width / 2);
+                        return accept;
+                    }
+                    if event.text == Key.Return { root.focus-current(); return accept; }
+                    if ClassicClipboard.copy(event)
+                        || (event.modifiers.control && (event.text == "c" || event.text == "C")) {
+                        root.copy-all(); return accept;
+                    }
+                    reject
+                }
+                VerticalLayout {
+                    // The headings scroll with the messages. Their clip is a Flickable with
+                    // nothing to scroll of its own: Tab reaches a heading it hides, and the
+                    // heading's focus then scrolls the table to it.
+                    Flickable {
+                        height: Theme.column-height;
+                        content-width: self.width; content-height: self.height;
+                        interactive: false; mouse-drag-pan-enabled: false;
+                        Rectangle { width: parent.width; height: parent.height; background: Theme.header; }
+                        headings := HorizontalLayout {
+                            x: list.content-x; width: list.content-width; height: parent.height;
+                            padding-left: 6px; spacing: 0px; alignment: start;
+                            for title[index] in ["Type", "Text", "File or Directory"] : HorizontalLayout {
+                                SortHeading {
+                                    width: root.column-width(index);
+                                    title: title; sorted: root.sort-column == index; descending: root.descending;
+                                    sort => { root.sort(index); }
+                                    focused => { root.reveal-column(self.absolute-position.x - headings.absolute-position.x, self.width); }
+                                }
+                                ColumnGrip {
+                                    active: true; title: title; start-width: root.column-width(index);
+                                    resize(width) => { root.resize-column(index, width); }
+                                }
+                            }
+                        }
+                    }
+                    list := ListView {
+                        accessible-role: none;
+                        content-width: max(self.visible-width, root.fixed-width + root.path-width + 10px);
+                        for message[index] in root.rows : row := Rectangle {
+                            width: list.content-width; height: root.line-height;
+                            background: index == root.current
+                                ? (list-keys.has-focus ? Theme.selection-background : Theme.inactive-selection-background)
+                                : area.has-hover ? Theme.hover : transparent;
+                            accessible-role: list-item;
+                            accessible-label: (message.kind == 0 ? "Error: " : "Limit: ") + message.text
+                                + (message.path != "" ? ", " + message.path : "");
+                            accessible-item-selectable: true;
+                            accessible-item-selected: index == root.current;
+                            accessible-item-index: index;
+                            private property <color> ink: index == root.current
+                                ? (list-keys.has-focus ? Theme.selection-text : Theme.inactive-selection-text)
+                                : Theme.text;
+                            HorizontalLayout {
+                                padding-left: 6px; spacing: 10px; alignment: start;
+                                HorizontalLayout {
+                                    width: root.widths.kind; spacing: 6px;
+                                    VerticalLayout {
+                                        alignment: center;
+                                        ErrorGlyph {
+                                            width: max(14px, Theme.font-size); height: self.width;
+                                            background: message.kind == 0 ? Theme.error-text : Theme.secondary-text;
+                                            accessible-role: none;
+                                        }
+                                    }
+                                    Text {
+                                        text: message.kind == 0 ? "Error" : "Limit";
+                                        color: row.ink; vertical-alignment: center;
+                                        horizontal-stretch: 1; overflow: elide;
+                                    }
+                                }
+                                Text {
+                                    text: message.text; width: root.widths.text;
+                                    color: row.ink; vertical-alignment: center; overflow: elide;
+                                }
+                                Text {
+                                    text: message.path; width: root.path-width;
+                                    color: row.ink; vertical-alignment: center; overflow: elide;
+                                }
+                            }
+                            area := TouchArea {
+                                clicked => { list-keys.focus(); root.current = index; }
+                                double-clicked => { list-keys.focus(); root.current = index; root.focus-current(); }
+                            }
+                        }
+                    }
+                }
+                if root.rows.length == 0 : Text {
+                    y: Theme.column-height; height: parent.height - Theme.column-height;
+                    text: root.running ? "No messages yet" : "No messages";
+                    color: Theme.muted-text; horizontal-alignment: center; vertical-alignment: center;
+                }
+            }
+            // The keyboard focus in the list: a ring over its frame.
+            Rectangle {
+                visible: list-keys.has-focus;
+                border-width: 2px; border-color: Theme.active-frame;
+            }
+        }
+        // Everything known about the chosen message.
+        if !root.compact : Rectangle {
+            height: max(Theme.font-size * 5.5, 72px);
+            background: Theme.secondary-surface; border-color: Theme.frame; border-width: 1px;
+            border-radius: 3px;
+            VScrollView {
+                x: 1px; y: 1px; width: parent.width - 2px; height: parent.height - 2px;
+                VerticalLayout {
+                    padding: 6px;
+                    Text {
+                        text: root.has-current ? root.rows[root.current].details
+                            : "Choose a message to see what failed: the full system message, the path and the operation.";
+                        color: root.has-current ? Theme.text : Theme.secondary-text;
+                        wrap: word-wrap; font-size: Theme.small-font;
+                        accessible-role: text; accessible-label: self.text;
+                    }
+                }
+            }
+        }
+        if !root.compact : Text {
+            text: root.summary; color: Theme.secondary-text; font-size: Theme.small-font;
+            wrap: no-wrap; overflow: elide;
+        }
+        DialogFooter {
+            compact-height: root.compact;
+            compact-controls: true;
+            dismiss-text: "Close";
+            dismiss-hint: "Close the Find Log (Escape). The search goes on.";
+            dismiss => { root.close-session(); }
+            // A new size or state took the footer button that had the keyboard out of the
+            // row: the messages take it.
+            keyboard-left => { list-keys.focus(); }
+            footer-actions: [
+                { text: "Focus", fallback-icon: FallbackIcons.open-path, primary: true, drop: 0,
+                    hint: "Show the message's file or folder in the panel that opened this Find (Enter).",
+                    enabled: root.can-focus, hidden: false },
+                { text: "Copy", fallback-icon: FallbackIcons.copy, primary: false, drop: 1,
+                    hint: "Copy the counts and every message, with its details and full path, to the clipboard (Ctrl+C).",
+                    enabled: true, hidden: false },
+            ];
+            footer-action(index) => {
+                if index == 0 { root.focus-current(); } else if index == 1 { root.copy-all(); }
+            }
+        }
+    }
+}

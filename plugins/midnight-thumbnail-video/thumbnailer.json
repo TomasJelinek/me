@@ -1,0 +1,23 @@
+{
+  "protocol": 1,
+  "id": "midnight-video",
+  "version": "ffmpeg-9.0.2-playback-r6",
+  "executable": "midnight-thumbnail-video",
+  "extensions": [
+    "webm",
+    "mkv",
+    "avi",
+    "ogg",
+    "ogv",
+    "mp4",
+    "m4v",
+    "mov",
+    "qt",
+    "3gp",
+    "3g2",
+    "mk3d",
+    "wmv",
+    "asf"
+  ],
+  "video": true
+}

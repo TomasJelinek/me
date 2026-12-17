@@ -1,0 +1,106 @@
+import { CompactPicker } from "controls.slint";
+import { HintedActionButton, HintedComboBox, HintedLineEdit } from "hinted-inputs.slint";
+import { Theme } from "theme.slint";
+import { UserCommandSettingsView } from "user-command-models.slint";
+import { CommandSection } from "user-command-section.slint";
+import { WrappingCheckBox } from "wrapping-check-box.slint";
+
+export component UserCommandRunSettings inherits VerticalLayout {
+    in property <bool> narrow;
+    in-out property <bool> expanded;
+    callback edited();
+    private property <string> folder: UserCommandSettingsView.draft.working-directory;
+    // Keep the text field under the caret even when a typed template becomes
+    // exactly one of the two presets. A different draft starts from its own value.
+    private property <bool> entering-folder;
+    private property <string> draft-revision: UserCommandSettingsView.draft-revision;
+    changed draft-revision => { root.entering-folder = false; }
+    private property <int> preset: root.folder == "${active.path}" ? 0 : root.folder == "${other.path}" ? 1 : 2;
+    private property <int> folder-mode: root.entering-folder ? 2 : root.preset;
+    private property <[string]> folders: ["Active folder", "Other folder", "Custom folder…"];
+    private property <[string]> frequencies: ["Run once", "Run for each selected item"];
+    private property <[string]> outputs: ["Hidden", "Output window", "Console window"];
+    private property <bool> direct: UserCommandSettingsView.draft.kind == 0;
+    spacing: 6px; alignment: start;
+    CommandSection {
+        title: "Run settings"; narrow: root.narrow; expanded <=> root.expanded;
+        summary: (root.preset < 2 ? root.folders[root.preset] : root.folder == "" ? "Choose a folder" : root.folder)
+            + " · " + root.frequencies[UserCommandSettingsView.draft.launch]
+            + (root.direct ? " · " + root.outputs[UserCommandSettingsView.draft.output] : "");
+    }
+    if root.expanded : VerticalLayout {
+        padding-left: 6px; spacing: 6px;
+        GridLayout {
+            spacing: 6px;
+            VerticalLayout {
+                row: 0; col: 0; spacing: 3px; horizontal-stretch: 1;
+                Text { text: "Working folder"; color: Theme.text; wrap: word-wrap; }
+                CompactPicker {
+                    accessible-name: "Working folder"; model: root.folders; current-index: root.folder-mode;
+                    label: root.folders[root.folder-mode]; context: UserCommandSettingsView.token;
+                    minimum-control-width: 0px; horizontal-stretch: 1; height: Theme.dialog-field-height;
+                    fit-popup-to-content: true; show-row-icons: false; enabled: !UserCommandSettingsView.busy;
+                    hint: "Choose where the command starts.";
+                    selected(index) => {
+                        if index == 2 {
+                            root.entering-folder = true;
+                            if root.preset < 2 { UserCommandSettingsView.draft.working-directory = ""; root.edited(); }
+                        } else {
+                            root.entering-folder = false;
+                            if index != root.preset && UserCommandSettingsView.insert-variable(UserCommandSettingsView.token, UserCommandSettingsView.draft, 0, index) {
+                                root.edited();
+                            }
+                        }
+                    }
+                }
+            }
+            VerticalLayout {
+                row: root.narrow ? 1 : 0; col: root.narrow ? 0 : 1; spacing: 3px; horizontal-stretch: 1;
+                Text { text: "Run frequency"; color: Theme.text; wrap: word-wrap; }
+                HintedComboBox {
+                    model: root.frequencies; current-index <=> UserCommandSettingsView.draft.launch;
+                    min-width: 0px; height: Theme.dialog-field-height; accessible-label: "Custom Command execution mode";
+                    hint: "Run once for the selection or start the command once for each selected item.";
+                    selected => { root.edited(); }
+                }
+            }
+        }
+        if root.folder-mode == 2 : VerticalLayout {
+            spacing: 3px;
+            Text { text: "Folder path"; color: Theme.text; wrap: word-wrap; }
+            GridLayout {
+                spacing: 6px;
+                HintedLineEdit {
+                    row: 0; col: 0; min-width: 0px; horizontal-stretch: 1;
+                    text <=> UserCommandSettingsView.draft.working-directory;
+                    accessible-label: "Folder path"; hint: "Enter an absolute folder path or a folder template.";
+                    edited => { root.entering-folder = true; root.edited(); }
+                }
+                HintedActionButton {
+                    row: root.narrow ? 1 : 0; col: root.narrow ? 0 : 1;
+                    text: "Browse…"; accessible-label: "Browse working folder"; compact: true;
+                    hint: "Choose the folder where this command starts.";
+                    enabled: !UserCommandSettingsView.busy; clicked => { UserCommandSettingsView.browse(1); }
+                }
+            }
+        }
+        if root.direct : VerticalLayout {
+            spacing: 3px;
+            Text { text: "Output"; color: Theme.text; wrap: word-wrap; }
+            HintedComboBox {
+                min-width: 0px; height: Theme.dialog-field-height; horizontal-stretch: 1;
+                model: root.outputs; current-index <=> UserCommandSettingsView.draft.output;
+                accessible-label: "Custom Command output";
+                hint: UserCommandSettingsView.draft.output == 0 ? "Run without showing the program’s output."
+                    : UserCommandSettingsView.draft.output == 1 ? "Show the output and exit code. Choose Console window if the program needs keyboard input."
+                    : "Open an interactive console that stays open until you press a key.";
+                selected => { root.edited(); }
+            }
+            if UserCommandSettingsView.draft.output == 1 : WrappingCheckBox {
+                text: "Close when finished successfully"; checked <=> UserCommandSettingsView.draft.close-on-success;
+                hint: "Close the output window when every run succeeds. It stays open after a failure or Stop.";
+                toggled => { root.edited(); }
+            }
+        }
+    }
+}

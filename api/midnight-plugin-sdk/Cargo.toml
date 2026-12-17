@@ -1,0 +1,16 @@
+[package]
+name = "midnight-plugin-sdk"
+description = "Owned asynchronous runtime adapters for Midnight Explorer plugin authors"
+readme = "README.md"
+# The SDK is released separately from the workspace version.
+version = "0.2.4"
+license = "GPL-3.0-or-later"
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+midnight-plugin-api = { version = "=0.2.1", path = "../midnight-plugin-api", registry = "midnight" }
+
+[lints.rust]
+unsafe_code = "deny"

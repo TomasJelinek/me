@@ -1,0 +1,889 @@
+import { AboutSlint } from "std-widgets.slint";
+import { ListView, VScrollView } from "scroll-view.slint";
+import { Theme } from "theme.slint";
+import { AppBranding } from "app-branding.slint";
+import { HintedActionButton, HintedLineEdit } from "hinted-inputs.slint";
+import { UpdateState } from "update-controls.slint";
+import { FallbackIcons } from "action-icons.slint";
+import { FluentScrollMetrics } from "fluent-scroll-metrics.slint";
+import { ColumnGrip } from "column-grip.slint";
+import { SortHeading } from "sort-heading.slint";
+
+export struct LicenseRow { name: string, version: string, license: string }
+
+// The About dialog's state, driven by about_licenses.rs. It outlives the popup, so
+// the filter text, the list it filtered and the keyboard row stay together across
+// Back, tab switches and reopening About.
+export global AboutView {
+    in property <[LicenseRow]> rows;
+    in property <string> summary;
+    // Why the license texts cannot be shown: licenses.zip beside the program is missing
+    // or damaged. Empty while it lists, and in a debug build that reads Cargo's registry.
+    in property <string> archive-note;
+    in-out property <string> query;
+    // The selected row; -1 until one is picked and again after the filter changes.
+    in-out property <int> current: -1;
+    // The column the list is sorted by (0 Name, 1 Version, 2 License) and its direction;
+    // about_licenses.rs sorts the rows and keeps the selected library selected.
+    in property <int> sort-column;
+    in property <bool> descending;
+    // The widths the Version and License columns were dragged to; 0 px is their own width,
+    // which a double click on a column's grip restores.
+    in-out property <length> version-width;
+    in-out property <length> license-width;
+    in-out property <bool> detail-open;
+    // The backend has not answered the open detail yet.
+    in-out property <bool> detail-loading;
+    in property <string> detail-title;
+    in property <string> detail-license;
+    in property <string> detail-used-by;
+    // "Authors", or a note that the license files name none; empty while loading.
+    in property <string> detail-authors-heading;
+    // One author or copyright statement per line.
+    in property <[string]> detail-authors;
+    in property <string> detail-text;
+    callback filter(string);
+    // A click on a column heading.
+    callback sort(int);
+    callback open(string, string);
+    // Shows Midnight Explorer's own license, the GNU GPL, in the detail view.
+    callback open-own-license();
+    // The library list appeared: the backend lists licenses.zip (its central directory
+    // and manifest, nothing decompressed) and answers with the archive's state.
+    callback licenses-shown();
+    // Retires a shown hint before its control is destroyed: Slint 1.18.1 panics
+    // when a popup's `if` drops a control whose tooltip is showing.
+    callback retire-hints();
+    // The icon (an image) fitted into a square of whole device pixels (an int), once
+    // for each of the steps (an int) by which its fall is divided: the k-th copy moved
+    // down by k steps, each copy one pixel taller than the square, stacked top to
+    // bottom. Empty when the icon's pixels cannot be read (about_logo.rs).
+    pure callback logo-frames(image, int, int) -> image;
+}
+
+// A tab is a label with an accent underline. It takes keyboard focus: Enter or
+// Space selects it and Left or Right moves to the other tab.
+component AboutTab inherits Rectangle {
+    in property <string> text;
+    in property <bool> active;
+    callback clicked();
+    callback step();
+    height: Theme.control-height + 4px;
+    accessible-role: tab;
+    accessible-label: root.text;
+    accessible-item-selectable: true;
+    accessible-item-selected: root.active;
+    accessible-action-default => { root.clicked(); }
+    forward-focus: keys;
+    keys := FocusScope {
+        key-pressed(event) => {
+            if event.text == " " || event.text == Key.Return { root.clicked(); return accept; }
+            if event.text == Key.LeftArrow || event.text == Key.RightArrow { root.step(); return accept; }
+            reject
+        }
+    }
+    Rectangle {
+        border-radius: 4px; border-width: keys.has-focus ? 1px : 0px; border-color: Theme.accent;
+    }
+    Text {
+        text: root.text; font-size: Theme.font-size; font-weight: root.active ? 700 : 400;
+        color: root.active ? Theme.strong-text : area.has-hover ? Theme.text : Theme.secondary-text;
+        horizontal-alignment: center; vertical-alignment: center;
+    }
+    Rectangle {
+        y: parent.height - 2px; height: 2px;
+        x: root.active ? 0px : parent.width / 2; width: root.active ? parent.width : 0px;
+        background: Theme.accent;
+        animate x, width { duration: 140ms; easing: ease-out; }
+    }
+    // Focus first: a focused filter on the other tab must not die with its view.
+    area := TouchArea { clicked => { keys.focus(); root.clicked(); } }
+}
+
+// The filter, the count and the libraries. A click selects a row and the
+// pointer turns into a hand over it; the hovered and the selected row show an
+// open mark that shows the license with one click, as View license, Enter and a
+// double-click do. Up, Down, Page Up, Page Down, Home and End move the selection.
+// A click on a column heading sorts by it and another click turns the direction; a drag
+// on the grip before Version or License resizes that column, and the name takes the rest.
+// A short tab scrolls as a whole instead of squeezing the list below three rows.
+component LicenseList inherits Rectangle {
+    init => { AboutView.licenses-shown(); }
+    private property <length> row-height: Theme.column-height;
+    private property <int> count: AboutView.rows.length;
+    private property <bool> selected: AboutView.current >= 0 && AboutView.current < root.count;
+    private property <int> page: max(1, Math.floor(licenses.visible-height / root.row-height) - 1);
+    // The list's overlay scrollbar takes the clicks on the last pixels of every row,
+    // so the open mark and its click area end before it.
+    private property <length> bar-inset: licenses.viewport-height > licenses.visible-height ? FluentScrollMetrics.overlay-size : 0px;
+    private property <length> mark-width: max(22px, Theme.icon-size + 8px);
+    // A row's three columns, between its padding and the open mark.
+    private property <length> columns-room: max(0px, licenses.visible-width - 10px - root.bar-inset - root.mark-width - 24px);
+    private property <length> version-wish: AboutView.version-width > 0px ? AboutView.version-width
+        : max(64px, Theme.small-font * 5);
+    private property <length> license-wish: AboutView.license-width > 0px ? AboutView.license-width
+        : min(max(150px, Theme.small-font * 12), licenses.visible-width * 0.4);
+    // The name keeps some room. In a row too narrow for the version and the license they
+    // narrow together, so the open mark always stays in the row.
+    private property <length> others-room: root.columns-room - min(root.columns-room * 0.4, Theme.small-font * 10);
+    private property <float> squeeze: root.version-wish + root.license-wish > root.others-room
+        ? root.others-room / (root.version-wish + root.license-wish) : 1;
+    // Never narrower than its heading with a sort arrow, which takes the name's room
+    // first; only a row too narrow for both headings narrows them, keeping the open mark.
+    private property <length> version-fit: max(version-heading.needed-width, root.version-wish * root.squeeze);
+    private property <length> license-fit: max(license-heading.needed-width, root.license-wish * root.squeeze);
+    private property <float> fit: root.version-fit + root.license-fit > root.columns-room
+        ? root.columns-room / (root.version-fit + root.license-fit) : 1;
+    private property <length> version-shown: root.version-fit * root.fit;
+    private property <length> license-shown: root.license-fit * root.fit;
+    // Where the License and the Version column start in a row.
+    private property <length> license-x: licenses.visible-width - 2px - root.bar-inset - root.mark-width - 8px
+        - root.license-shown;
+    private property <length> version-x: root.license-x - 8px - root.version-shown;
+    // A sort moves the selected library: the list follows it.
+    private property <int> current: AboutView.current;
+    changed current => { root.reveal(); }
+    // The keyboard moves into the list: a short tab first scrolls it into view, since
+    // Slint drops the focus of a control scrolled out of view at the next key.
+    function focus-list() {
+        let top = list-frame.y;
+        if top + tab-scroll.viewport-y < 0px
+            || top + tab-scroll.viewport-y + min(list-frame.height, root.row-height * 2 + 2px) > tab-scroll.visible-height {
+            tab-scroll.viewport-y = max(min(0px, tab-scroll.visible-height - tab-scroll.viewport-height), -top);
+        }
+        list-keys.focus();
+    }
+    function show(index: int) {
+        AboutView.current = max(0, min(root.count - 1, index));
+        root.reveal();
+    }
+    // Scroll the selected row into view.
+    function reveal() {
+        if !root.selected { return; }
+        let top = AboutView.current * root.row-height;
+        if top < -licenses.viewport-y {
+            licenses.viewport-y = -top;
+        } else if top + root.row-height > licenses.visible-height - licenses.viewport-y {
+            // The scroll position that ends the view with this row.
+            let scrolled = top + root.row-height - licenses.visible-height;
+            // After a jump of more than a view (End), the ListView lays its rows out
+            // again from the row at the top, moving the view up to that row's start and
+            // cutting off this one: scroll by whole rows then, so it stays in view (in a
+            // view of at least one row).
+            licenses.viewport-y = scrolled + licenses.viewport-y > licenses.visible-height
+                    && licenses.visible-height >= root.row-height
+                ? -Math.ceil(scrolled / root.row-height) * root.row-height : -scrolled;
+        }
+    }
+    function open-current() {
+        if root.selected {
+            AboutView.open(AboutView.rows[AboutView.current].name, AboutView.rows[AboutView.current].version);
+        }
+    }
+    tab-scroll := VScrollView {
+        x: 0px; y: 0px; width: parent.width; height: parent.height;
+        content-width: self.visible-width;
+        content-height: max(self.visible-height, tab-content.min-height);
+        view-license-caption := Text {
+            visible: false; accessible-role: none;
+            text: "View license"; font-size: Theme.font-size;
+        }
+        tab-content := VerticalLayout {
+            x: 0px; y: 0px; width: tab-scroll.visible-width;
+            height: max(tab-scroll.visible-height, self.min-height);
+            spacing: 6px;
+            HorizontalLayout {
+                spacing: 8px;
+                HintedLineEdit {
+                    horizontal-stretch: 1;
+                    text <=> AboutView.query;
+                    accessible-label: "Filter libraries";
+                    // The themed field ends a placeholder too long for it with an ellipsis
+                    // (a narrow tab, a large font), so it needs no shorter variant.
+                    placeholder-text: "Filter by library, license or component";
+                    hint: "Show only libraries whose name, license or component contains this text. Down moves to the list; Enter shows the license and authors of the selected library, or of the first one.";
+                    edited(text) => { AboutView.filter(text); licenses.viewport-y = 0px; }
+                    accepted => {
+                        if !root.selected && root.count > 0 { root.show(0); }
+                        root.open-current();
+                    }
+                    key-pressed(event) => {
+                        if event.text == Key.DownArrow { root.show(max(0, AboutView.current)); root.focus-list(); return accept; }
+                        reject
+                    }
+                }
+                view-license := HintedActionButton {
+                    text: "View license"; fallback-icon: FallbackIcons.view; enabled: root.selected;
+                    // Its glyph alone where the caption, its glyph and padding would take
+                    // more than half the row (32 px fonts in a narrow About): the caption
+                    // stays its accessible name and heads its tooltip.
+                    glyph-only: view-license-caption.preferred-width + Theme.font-size + 24px
+                        > (tab-scroll.visible-width - 8px) / 2;
+                    hint: "Show the license text and authors of the selected library (Enter or a double-click on its row).";
+                    clicked => { root.open-current(); }
+                }
+            }
+            Text { text: AboutView.summary; color: Theme.secondary-text; font-size: Theme.small-font; overflow: elide; }
+            if AboutView.archive-note != "" : Text {
+                text: AboutView.archive-note; color: Theme.error-text; font-size: Theme.small-font; wrap: word-wrap;
+            }
+            list-frame := Rectangle {
+                vertical-stretch: 1; min-height: root.row-height * 4 + 2px;
+                border-width: 1px; border-color: list-keys.has-focus ? Theme.accent : Theme.frame; border-radius: 4px; clip: true;
+                list-keys := FocusScope {
+                    key-pressed(event) => {
+                        if event.text == Key.UpArrow { root.show(AboutView.current - 1); return accept; }
+                        if event.text == Key.DownArrow { root.show(AboutView.current + 1); return accept; }
+                        if event.text == Key.PageUp { root.show(AboutView.current - root.page); return accept; }
+                        if event.text == Key.PageDown { root.show(AboutView.current + root.page); return accept; }
+                        if event.text == Key.Home { root.show(0); return accept; }
+                        if event.text == Key.End { root.show(root.count - 1); return accept; }
+                        if event.text == Key.Return || event.text == " " { root.open-current(); return accept; }
+                        reject
+                    }
+                }
+                Rectangle {
+                    x: 1px; y: 1px; width: parent.width - 2px; height: root.row-height;
+                    background: Theme.header;
+                    HorizontalLayout {
+                        padding-left: 8px; padding-right: 2px + root.bar-inset; spacing: 8px;
+                        SortHeading {
+                            title: "Name"; horizontal-stretch: 1; min-width: 0px;
+                            sorted: AboutView.sort-column == 0; descending: AboutView.descending;
+                            sort => { AboutView.sort(0); }
+                        }
+                        version-heading := SortHeading {
+                            title: "Version"; width: root.version-shown; horizontal-stretch: 0;
+                            sorted: AboutView.sort-column == 1; descending: AboutView.descending;
+                            sort => { AboutView.sort(1); }
+                        }
+                        license-heading := SortHeading {
+                            title: "License"; width: root.license-shown; horizontal-stretch: 0;
+                            sorted: AboutView.sort-column == 2; descending: AboutView.descending;
+                            sort => { AboutView.sort(2); }
+                        }
+                        Rectangle { width: root.mark-width; horizontal-stretch: 0; }
+                    }
+                    // A grip in the gap before Version and before License: a drag to the left
+                    // widens the column and narrows the name.
+                    ColumnGrip {
+                        x: root.version-x - 9px; height: parent.height;
+                        active: true; leading: true; title: "Version"; start-width: root.version-shown;
+                        resize(width) => { AboutView.version-width = width; }
+                        reset => { AboutView.version-width = 0px; }
+                    }
+                    ColumnGrip {
+                        x: root.license-x - 9px; height: parent.height;
+                        active: true; leading: true; title: "License"; start-width: root.license-shown;
+                        resize(width) => { AboutView.license-width = width; }
+                        reset => { AboutView.license-width = 0px; }
+                    }
+                }
+                licenses := ListView {
+                    x: 1px; y: 1px + root.row-height; width: parent.width - 2px;
+                    height: max(0px, parent.height - 2px - root.row-height);
+                    accessible-label: "Libraries";
+                    for row[index] in AboutView.rows : Rectangle {
+                        private property <bool> selected: index == AboutView.current;
+                        private property <bool> hovered: row-area.has-hover || open-area.has-hover;
+                        width: licenses.visible-width; height: root.row-height;
+                        background: self.selected ? (list-keys.has-focus ? Theme.cursor-background : Theme.inactive-cursor)
+                            : self.hovered ? Theme.hover
+                            : Math.mod(index, 2) == 1 ? Theme.alternate-row : transparent;
+                        accessible-role: button; accessible-label: row.version == "" ? row.name : row.name + " " + row.version;
+                        accessible-description: row.license + ". Shows its license and authors.";
+                        accessible-item-selectable: true;
+                        accessible-item-selected: self.selected;
+                        accessible-action-default => { AboutView.current = index; root.open-current(); }
+                        // The selected row also carries an accent bar on its leading edge.
+                        Rectangle { x: 0px; width: 3px; background: Theme.accent; visible: parent.selected; }
+                        HorizontalLayout {
+                            padding-left: 8px; padding-right: 2px + root.bar-inset; spacing: 8px;
+                            Text { text: row.name; color: Theme.text; font-size: Theme.small-font; overflow: elide; horizontal-stretch: 1; min-width: 0px; vertical-alignment: center; }
+                            // The headings' widths (see `squeeze`).
+                            Text { text: row.version; color: Theme.secondary-text; font-size: Theme.small-font; width: root.version-shown; horizontal-stretch: 0; overflow: elide; vertical-alignment: center; }
+                            Text { text: row.license; color: Theme.secondary-text; font-size: Theme.small-font; width: root.license-shown; horizontal-stretch: 0; overflow: elide; vertical-alignment: center; }
+                            Rectangle {
+                                width: root.mark-width;
+                                border-radius: 3px; background: open-area.has-hover ? Theme.hover : transparent;
+                                Image {
+                                    width: round(Theme.icon-size / 1phx) * 1phx; height: self.width; image-fit: contain;
+                                    source: FallbackIcons.forward;
+                                    colorize: open-area.has-hover ? Theme.accent : Theme.secondary-text;
+                                    visible: row-area.has-hover || open-area.has-hover || index == AboutView.current;
+                                }
+                            }
+                        }
+                        row-area := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => { AboutView.current = index; list-keys.focus(); }
+                            double-clicked => { AboutView.current = index; root.open-current(); }
+                        }
+                        open-area := TouchArea {
+                            x: parent.width - root.bar-inset - self.width; width: max(26px, Theme.icon-size + 12px);
+                            mouse-cursor: pointer;
+                            clicked => { AboutView.current = index; root.open-current(); }
+                        }
+                    }
+                }
+            }
+            Text {
+                text: "Select a library, then double-click it or press Enter to see its license and authors.";
+                color: Theme.secondary-text; font-size: Theme.small-font; wrap: word-wrap;
+            }
+        }
+    }
+}
+
+component InfoRow inherits HorizontalLayout {
+    in property <string> label;
+    in property <string> value;
+    // The label column; About widens it for its widest label.
+    in property <length> label-width: 96px;
+    // What this row's label needs.
+    out property <length> label-needs: label-text.preferred-width;
+    spacing: 12px;
+    label-text := Text { text: root.label; color: Theme.secondary-text; font-size: Theme.small-font; width: root.label-width; vertical-alignment: top; }
+    Text { text: root.value; color: Theme.text; font-size: Theme.small-font; wrap: word-wrap; horizontal-stretch: 1; }
+}
+
+// Slint's attribution, cropped to its Made with Slint pill: the widget's padding and the
+// version and address under the pill are left out, so the pill fits the tab row and lines
+// up with the dialog's content edge. The attribution stays visible whichever of Slint's
+// licenses applies (dependency-policy.md). The covering TouchArea keeps a click from
+// opening its link: Slint would start the browser with std::process::Command on the UI
+// thread, outside the process-creation lock (worker-sdk.md).
+component SlintBadge inherits Rectangle {
+    // The pill's height, at most the 48 px box the widget gives its logo.
+    in property <length> pill-height: 32px;
+    // At its smallest height the widget's logo box is 48 px high and as wide as the
+    // widget less its padding; the logo fits that box (Slint's default for an image in a
+    // layout), so a box as wide as the pill shows the pill in its middle, at its 212 × 97
+    // proportions.
+    width: root.pill-height * 212 / 97; height: root.pill-height;
+    clip: true;
+    about := AboutSlint {
+        x: -12px; y: -12px - (48px - root.pill-height) / 2;
+        width: root.width + 24px; height: self.min-height;
+    }
+    TouchArea {}
+}
+
+// The hero is the same midnight sky in every theme, with the application icon high
+// in it. One looping phase (three cycles per loop, so every sine below repeats
+// seamlessly) drives the aurora, twinkling and glinting stars, three shooting
+// stars, drifting clouds, Saturn's glow and the fireflies over the hills. A roomy
+// dialog also shows Cassiopeia drawing itself, a satellite crossing once per loop
+// and an owl that blinks on the far hill. Every frame repaints the sky, so it
+// stays cheap: the stars that do not twinkle are one cached layer, and opacity is
+// set on single items, never on a group, which the renderer would draw through an
+// offscreen layer of its own.
+component Sky inherits Rectangle {
+    in property <float> phase;
+    in property <string> version;
+    callback dragged(length, length);
+    // The version pill: its text's line with 2 px above and below, at least 20 px.
+    out property <length> pill-height: max(20px, pill.preferred-height + 4px);
+    // 0..1 over the whole 72 s loop: slow drift that wraps without a jump.
+    private property <float> drift: root.phase / 18.8496;
+    // Too short for the icon, the title and the version pill under it: a title strip.
+    private property <bool> compact: root.height < 150px + root.pill-height;
+    // Wide enough for the extra scenes to keep clear of the shooting stars.
+    private property <bool> roomy: !root.compact && root.width >= 464px;
+    // The icon's 72 px box in whole device pixels, the copies of the icon (below), made
+    // from the chosen icon's full-size image, and how far it floats below its place, in
+    // sixteenths of a device pixel and in whole device pixels. Without copies the
+    // prefiltered image nearest the box's size stands in.
+    private property <int> logo-pixels: Math.round(72px / 1phx);
+    private property <int> logo-steps: 16;
+    private property <image> logo-frames: AboutView.logo-frames(
+        AppBranding.image-for(AppBranding.icon-index), root.logo-pixels, root.logo-steps);
+    private property <image> logo-fallback: AppBranding.display-image(72px / 1phx);
+    private property <bool> framed: root.logo-frames.width == root.logo-pixels
+        && root.logo-frames.height == root.logo-steps * (root.logo-pixels + 1);
+    private property <int> logo-fall: Math.round(2px / 1phx * Math.sin(root.phase * 3rad) * root.logo-steps);
+    private property <int> logo-whole: Math.floor(root.logo-fall / root.logo-steps);
+    background: @linear-gradient(180deg, #050820 0%, #101645 50%, #3b2a72 100%);
+    clip: true;
+    // Aurora ribbons swaying behind everything.
+    Path {
+        x: 20px * Math.sin(root.phase * 1rad) - 20px; y: 8px; width: parent.width + 40px; height: self.width * 90 / 480;
+        viewbox-width: 480; viewbox-height: 90;
+        commands: "M 0 36 C 80 0, 160 70, 240 30 S 400 0, 480 34 L 480 70 C 400 52, 320 92, 240 62 S 80 44, 0 72 Z";
+        fill: @linear-gradient(180deg, #38f2b855 0%, #38f2b800 100%);
+        opacity: 0.55 + 0.35 * Math.sin(root.phase * 2rad);
+    }
+    Path {
+        x: 24px * Math.sin(root.phase * 1rad + 2rad) - 20px; y: 22px; width: parent.width + 40px; height: self.width * 80 / 480;
+        viewbox-width: 480; viewbox-height: 80;
+        commands: "M 0 30 C 100 60, 170 0, 260 34 S 400 64, 480 26 L 480 60 C 390 80, 330 30, 250 58 S 90 30, 0 60 Z";
+        fill: @linear-gradient(180deg, #a06bff4d 0%, #a06bff00 100%);
+        opacity: 0.5 + 0.4 * Math.sin(root.phase * 3rad + 1rad);
+    }
+    // Seventy stars. Two in three hold still, drawn once into a cached layer...
+    Rectangle {
+        cache-rendering-hint: true;
+        for n in 46 : Rectangle {
+            // Every star number that is not a multiple of three.
+            private property <int> i: n + Math.floor(n / 2) + 1;
+            x: Math.mod(self.i * 53 + self.i * self.i * 11, 97) / 97 * parent.width;
+            y: Math.mod(self.i * 29 + self.i * self.i * 7, 61) / 61 * (parent.height - 46px);
+            width: (1 + Math.mod(self.i, 3) * 0.7) * 1px; height: self.width; border-radius: self.width / 2;
+            background: Math.mod(self.i, 5) == 0 ? #ffd9a8 : Math.mod(self.i, 7) == 0 ? #a8c8ff : #dfe6ff;
+            opacity: 0.3 + 0.5 * Math.abs(Math.sin(self.i * 1.7 * 1rad));
+        }
+    }
+    // ...and every third one twinkles.
+    for n in 24 : Rectangle {
+        private property <int> i: n * 3;
+        private property <float> twinkle: Math.abs(Math.sin((root.phase * (1 + Math.mod(self.i, 4)) + self.i * 1.7) * 1rad));
+        x: Math.mod(self.i * 53 + self.i * self.i * 11, 97) / 97 * parent.width;
+        y: Math.mod(self.i * 29 + self.i * self.i * 7, 61) / 61 * (parent.height - 46px);
+        width: (1 + Math.mod(self.i, 3) * 0.7) * 1px; height: self.width; border-radius: self.width / 2;
+        background: Math.mod(self.i, 5) == 0 ? #ffd9a8 : Math.mod(self.i, 7) == 0 ? #a8c8ff : #dfe6ff;
+        opacity: 0.2 + 0.8 * self.twinkle;
+    }
+    // Brighter stars with a four-point glint; one that would sit in Cassiopeia or
+    // on Saturn gives way to it.
+    for i in 8 : Rectangle {
+        private property <float> glint: Math.pow(Math.abs(Math.sin((root.phase * (1 + Math.mod(i, 3)) + i * 2.3) * 1rad)), 3);
+        visible: (!cassiopeia.visible || self.y > cassiopeia.y + cassiopeia.height + 8px
+                || self.x < cassiopeia.x - 8px || self.x > cassiopeia.x + cassiopeia.width + 8px)
+            && (!saturn.visible || self.y > saturn.y + saturn.height + 8px
+                || self.x < saturn.x - 8px || self.x > saturn.x + saturn.width + 8px);
+        x: (0.06 + 0.115 * i) * parent.width; y: 10px + Math.mod(i * 37, 56) * 1px;
+        width: 1px; height: 1px;
+        Rectangle { x: -6px * (0.4 + parent.glint); y: 0px; width: 12px * (0.4 + parent.glint); height: 1px; background: #ffffff; opacity: 0.3 + 0.7 * parent.glint; }
+        Rectangle { x: 0px; y: -6px * (0.4 + parent.glint); width: 1px; height: 12px * (0.4 + parent.glint); background: #ffffff; opacity: 0.3 + 0.7 * parent.glint; }
+        Rectangle { x: -2px; y: -2px; width: 5px; height: 5px; border-radius: 2.5px; background: #ffffff; opacity: 0.4 + 0.6 * parent.glint; }
+    }
+    // The application icon chosen in Options, shown as it is, with no glow of the sky's
+    // own: in front of the stars, behind the clouds and the shooting stars, which are
+    // nearer. A short dialog keeps only the title. It floats 2 px up and down every 8 s.
+    // The renderers put an image on whole device pixels, so one image floated a whole
+    // pixel at a time, and they scale a bitmap without mipmaps. Instead it is drawn one
+    // to one from copies prepared for this display, each moved down by another
+    // sixteenth of a pixel: the float's whole device pixels move the image and its
+    // remainder picks the copy. The stand-in without copies holds still.
+    Image {
+        source: root.framed ? root.logo-frames : root.logo-fallback;
+        image-fit: root.framed ? ImageFit.fill : ImageFit.contain;
+        visible: !root.compact;
+        x: (parent.width - self.width) / 2;
+        y: root.framed ? 28px + root.logo-whole * 1phx : 28px;
+        width: root.framed ? root.logo-pixels * 1phx : 72px;
+        height: root.framed ? (root.logo-pixels + 1) * 1phx : 72px;
+        source-clip-x: 0;
+        source-clip-y: root.framed ? (root.logo-fall - root.logo-whole * root.logo-steps) * (root.logo-pixels + 1) : 0;
+        source-clip-width: root.framed ? root.logo-pixels : root.logo-fallback.width;
+        source-clip-height: root.framed ? root.logo-pixels + 1 : root.logo-fallback.height;
+        accessible-role: image; accessible-label: "Midnight Explorer icon";
+    }
+    // Saturn shows with the icon, in clear sky right of the shooting stars: the far
+    // half of its rings behind the planet, the near half in front, a band across the
+    // planet and a soft glow that breathes. Clouds pass in front of it. Each path's
+    // viewbox is its size, so nothing is scaled. The software renderer, the fallback
+    // when the GPU fails, fills a path nonzero in one colour and drops the rounded
+    // corners of a gradient, so the Cassini division is a ring drawn the other way
+    // round and the planet a radial gradient that turns transparent at its edge.
+    saturn := Rectangle {
+        visible: !root.compact;
+        x: parent.width - 88px; y: 12px; width: 48px; height: 48px;
+        accessible-role: image; accessible-label: "Saturn";
+        Rectangle {
+            background: @radial-gradient(circle, #f5e0aa4d 0%, #f5e0aa00 70%);
+            opacity: 0.75 + 0.25 * Math.sin(root.phase * 2rad);
+        }
+        Path {
+            width: 48px; height: 48px; viewbox-width: 48; viewbox-height: 48;
+            commands: "M 7.178 28.824 A 17.5 6 -16 0 1 40.822 19.176 L 35.055 20.83 A 11.5 3.943 -16 0 0 12.945 27.17 Z M 9.773 28.079 A 14.8 5.074 -16 0 1 38.227 19.921 L 38.996 19.7 A 15.6 5.349 -16 0 0 9.004 28.3 Z";
+            fill: #e6d3a8a8;
+        }
+        Rectangle {
+            x: 16px; y: 16px; width: 16px; height: 16px;
+            background: @radial-gradient(circle, #fff3d2 0%, #f4d89c 30%, #e4bb75 52%, #c99a58 63%, #b38448 66%, #b3844800 71%);
+        }
+        Path {
+            x: 16px; y: 16px; width: 16px; height: 16px; viewbox-width: 16; viewbox-height: 16;
+            commands: "M 1.116 11.222 L 15.545 7.085 A 7.6 7.6 0 0 1 15.581 8.531 L 1.852 12.468 A 7.6 7.6 0 0 1 1.116 11.222 Z";
+            fill: #a8773f59;
+        }
+        Path {
+            width: 48px; height: 48px; viewbox-width: 48; viewbox-height: 48;
+            commands: "M 7.178 28.824 A 17.5 6 -16 0 0 40.822 19.176 L 35.055 20.83 A 11.5 3.943 -16 0 1 12.945 27.17 Z M 9.773 28.079 A 14.8 5.074 -16 0 0 38.227 19.921 L 38.996 19.7 A 15.6 5.349 -16 0 1 9.004 28.3 Z";
+            fill: #ecdcb4d8;
+        }
+    }
+    // Faint clouds drift across the sky and wrap around.
+    for i in 3 : Rectangle {
+        x: Math.mod(root.drift + i / 3, 1) * (parent.width + 260px) - 130px; y: 38px + i * 30px;
+        width: 130px + i * 30px; height: 14px; border-radius: 7px;
+        background: @linear-gradient(90deg, #ffffff00 0%, #ffffff1c 50%, #ffffff00 100%);
+    }
+    // Cassiopeia's W in the upper left draws itself in, holds and fades once per
+    // loop, above the paths of the two left shooting stars at every roomy width.
+    cassiopeia := Rectangle {
+        // 0..1 while the lines draw in, from 5 % to 30 % of the loop, and 1..0
+        // while they fade, from 58 % to 72 %.
+        private property <float> drawn: Math.clamp((root.drift - 0.05) / 0.25, 0, 1);
+        private property <float> shown: Math.clamp((0.72 - root.drift) / 0.14, 0, 1);
+        visible: root.roomy;
+        x: min(parent.width / 2 - 224px, parent.width / 4 - 64px); y: 16px; width: 96px; height: 34px;
+        accessible-role: image; accessible-label: "Cassiopeia";
+        Rectangle {
+            x: 0px; width: parent.width * cassiopeia.drawn; clip: true;
+            Path {
+                x: 0px; width: cassiopeia.width; height: cassiopeia.height; viewbox-width: 96; viewbox-height: 34;
+                commands: "M 2 7 L 22 29 L 46 13 L 69 31 L 94 3";
+                stroke: #9db4ff; stroke-width: 1px;
+                opacity: 0.55 * cassiopeia.shown;
+            }
+        }
+        for star[n] in [{ x: 2, y: 7 }, { x: 22, y: 29 }, { x: 46, y: 13 }, { x: 69, y: 31 }, { x: 94, y: 3 }] : Rectangle {
+            x: (star.x - 1.25) * 1px; y: (star.y - 1.25) * 1px; width: 2.5px; height: 2.5px; border-radius: 1.25px;
+            background: #f2f5ff;
+            opacity: 0.7 + 0.3 * Math.sin((root.phase * 2 + n * 1.3) * 1rad);
+        }
+    }
+    // A satellite crosses once per loop, high above Cassiopeia and the icon, its
+    // light blinking, and fades into the Earth's shadow well before Saturn.
+    satellite := Rectangle {
+        // 0..1 while it crosses, from 40 % to 85 % of the loop: 32.4 s.
+        private property <float> s: Math.clamp((root.drift - 0.4) / 0.45, 0, 1);
+        private property <float> shown: Math.min(1, Math.min(self.s, 1 - self.s) * 8);
+        visible: root.roomy;
+        x: 0px; y: 0px; width: parent.width * 0.68; height: 14px;
+        accessible-role: image; accessible-label: "Satellite";
+        // Its body between two solar panels, and a light above that blinks.
+        Rectangle {
+            x: satellite.s * satellite.width - 9px; y: 8px - satellite.s * 6px; width: 11px; height: 4px;
+            Rectangle { x: 0px; y: 1.25px; width: 3.5px; height: 1.5px; background: #8fb0ff; opacity: satellite.shown; }
+            Rectangle { x: 3.5px; y: 0px; width: 4px; height: 4px; border-radius: 1px; background: #e9edff; opacity: satellite.shown; }
+            Rectangle { x: 7.5px; y: 1.25px; width: 3.5px; height: 1.5px; background: #8fb0ff; opacity: satellite.shown; }
+            Rectangle {
+                x: 4.75px; y: -2.5px; width: 1.5px; height: 1.5px; border-radius: 0.75px; background: #ff6464;
+                opacity: satellite.shown * Math.pow(Math.max(0, Math.sin(root.phase * 20 / 3 * 1rad)), 6);
+            }
+        }
+    }
+    // Three shooting stars at staggered moments of the loop. Each flies head first
+    // along its own streak, the tail fading behind it, and burns out quickly.
+    for k in 3 : Path {
+        // 0..1 during a 3.6 s flight, from 10 % to 25 % of each 24 s cycle.
+        private property <float> t: Math.clamp((Math.mod(root.phase / 6.2832 + k / 3, 1) - 0.1) / 0.15, 0, 1);
+        // The head (the left end) travels down and left along the streak's own slope,
+        // 30 down for every 64 across, always left of Saturn. Drawn after the icon, they
+        // pass in front of it: in a dialog narrower than about 680 px the right
+        // one at the end of its flight, narrower than 400 px the left one at its start.
+        x: (k == 0 ? parent.width - 180px : k == 1 ? parent.width / 2 - 130px : parent.width * 0.25)
+            - self.t * parent.width * 0.18;
+        y: 6px + k * 14px + self.t * parent.width * 0.18 * 30 / 64;
+        width: 64px; height: 30px; viewbox-width: 64; viewbox-height: 30;
+        commands: "M 0 30 L 64 0";
+        stroke: @linear-gradient(90deg, #ffffff 0%, #ffffff00 100%); stroke-width: 1.5px;
+        opacity: Math.sin(self.t * 3.1416 * 1rad);
+    }
+    // An owl sits on the left top of the far hill, which hides its feet, against
+    // the sky; it blinks twice in quick succession every 36 seconds.
+    owl := Rectangle {
+        private property <float> blink: max(
+            Math.pow(Math.abs(Math.sin((root.phase / 3 + 0.6) * 1rad)), 480),
+            Math.pow(Math.abs(Math.sin((root.phase / 3 + 0.48) * 1rad)), 480));
+        visible: root.roomy;
+        x: parent.width * 76 / 480 - 7px; y: parent.height - parent.width * 29.5 / 480 - 15px;
+        width: 14px; height: 18px;
+        accessible-role: image; accessible-label: "Owl";
+        Path {
+            width: 14px; height: 18px; viewbox-width: 14; viewbox-height: 18;
+            commands: "M 2 18 C 0.5 13 1 8 2.5 5.5 L 2.2 1 L 5 3.4 C 6.2 3 7.8 3 9 3.4 L 11.8 1 L 11.5 5.5 C 13 8 13.5 13 12 18 Z";
+            fill: #080b22;
+        }
+        for eye in 2 : Rectangle {
+            x: (eye == 0 ? 3.7px : 7.7px); y: 7px - self.height / 2;
+            width: 2.6px; height: max(0.3px, 2.6px * (1 - owl.blink)); border-radius: min(self.width, self.height) / 2;
+            background: #ffcf5a;
+        }
+    }
+    // Hills in front of the sky.
+    Path {
+        y: parent.height - self.height; width: parent.width; height: self.width * 44 / 480; viewbox-width: 480; viewbox-height: 44;
+        commands: "M 0 44 L 0 26 Q 70 4 150 24 T 300 20 T 480 26 L 480 44 Z";
+        fill: #080b22;
+    }
+    // Fireflies wander over the hills. Glow and dot fade on their own: opacity on
+    // the pair would need an offscreen layer.
+    for i in 8 : Rectangle {
+        private property <float> glow: 0.25 + 0.75 * Math.abs(Math.sin((root.phase * 3 + i * 0.9) * 1rad));
+        x: parent.width * (0.06 + 0.12 * i) + 16px * Math.sin((root.phase * (1 + Math.mod(i, 3)) + i) * 1rad);
+        y: parent.height - 34px - 12px * Math.abs(Math.sin((root.phase * 2 + i * 1.3) * 1rad)) - Math.mod(i, 2) * 8px;
+        width: 3px; height: 3px;
+        Rectangle {
+            x: -4px; y: -4px; width: 11px; height: 11px; border-radius: 5.5px;
+            background: @radial-gradient(circle, #ffe9a066 0%, #ffe9a000 70%); opacity: parent.glow;
+        }
+        Rectangle { border-radius: 1.5px; background: #ffe9a0; opacity: parent.glow; }
+    }
+    Path {
+        y: parent.height - self.height; width: parent.width; height: self.width * 30 / 480; viewbox-width: 480; viewbox-height: 30;
+        commands: "M 0 30 L 0 20 Q 90 2 200 18 T 480 14 L 480 30 Z";
+        fill: Theme.surface;
+    }
+    // As wide as its text, so the scenes beside it can be checked against its ink.
+    Text {
+        x: (parent.width - self.width) / 2; y: root.compact ? (parent.height - self.height) / 2 - 4px : 108px;
+        text: "Midnight Explorer";
+        color: #ffffff; font-size: root.compact ? 20px : 26px; font-weight: 700; horizontal-alignment: center;
+    }
+    Rectangle {
+        visible: !root.compact;
+        x: (parent.width - self.width) / 2; y: 144px;
+        width: pill.preferred-width + 20px; height: root.pill-height; border-radius: self.height / 2;
+        background: #ffffff26; border-width: 1px; border-color: #ffffff3a;
+        pill := Text {
+            text: "Version " + root.version; color: #e6e9ff; font-size: Theme.small-font;
+            horizontal-alignment: center; vertical-alignment: center;
+        }
+    }
+    drag := TouchArea {
+        private property <length> anchor-x;
+        private property <length> anchor-y;
+        private property <bool> dragging;
+        mouse-cursor: move;
+        pointer-event(event) => {
+            if event.kind == PointerEventKind.down && event.button == PointerEventButton.left {
+                self.anchor-x = self.mouse-x; self.anchor-y = self.mouse-y; self.dragging = true;
+            } else if event.kind == PointerEventKind.up || event.kind == PointerEventKind.cancel {
+                self.dragging = false;
+            }
+        }
+        moved => {
+            if self.pressed && self.dragging { root.dragged(self.mouse-x - self.anchor-x, self.mouse-y - self.anchor-y); }
+        }
+    }
+}
+
+export component AboutDialog inherits Rectangle {
+    in property <string> application-version;
+    // The system asks for less motion (Windows: animation effects off). The sky then
+    // holds still in the middle of its loop, where Cassiopeia, the satellite and a
+    // shooting star show, and follows a change at once while About is open.
+    in property <bool> reduce-motion;
+    callback close();
+    callback move-dialog(length, length);
+    in-out property <int> tab: 0;
+    // When About opened: the sky's loop counts from then.
+    private property <duration> opened;
+    // A calm 72 s loop, three cycles of the phase. Reading the animation tick redraws
+    // the sky every frame, so the loop's length sets only how far a scene moves per
+    // frame; a still sky does not read it and asks for no frames.
+    private property <float> phase: root.reduce-motion ? 18.8496 / 2
+        : Math.mod((animation-tick() - root.opened) / 1ms, 72000) / 72000 * 18.8496;
+    // Showing or leaving a library destroys the focused control (the filter, the
+    // list or Back), and Slint keeps focus on the dead item. Focus the dialog
+    // instead, so Escape still reaches it.
+    private property <bool> detail: AboutView.detail-open;
+    changed detail => { keys.focus(); }
+    // A short dialog (320×200 among them) tightens its spacing and lets the Licenses tab
+    // and a library scroll as a whole; its title strip is then 40px high.
+    private property <bool> short: root.height < 300px;
+    // The two tabs, side by side in the middle of their row.
+    private property <length> tabs-width: 2 * 96px + 4px;
+    private property <length> content-width: root.width - 2 * (root.short ? 8px : 12px);
+    // Slint's pill: as tall as a tab, at least 32 px so its small line stays legible.
+    private property <length> pill-height: min(48px, max(32px, Theme.control-height + 4px));
+    private property <length> pill-width: root.pill-height * 212 / 97;
+    // The pill sits right under the sky at the tab row's right end while the row has
+    // room for the tabs beside it; a narrower dialog shows it at the top right of the
+    // About tab instead.
+    private property <bool> badge-under-sky: root.content-width >= root.tabs-width + 8px + root.pill-width;
+    // With room for as much space left of the tabs as the pill takes, the tabs stay in
+    // the middle; otherwise they move left of it.
+    private property <bool> tabs-centred: root.content-width >= root.tabs-width + 2 * (8px + root.pill-width);
+    function select-tab(tab: int) {
+        if root.tab != tab { AboutView.retire-hints(); root.tab = tab; }
+    }
+    function show-list() {
+        AboutView.retire-hints(); AboutView.detail-open = false;
+    }
+    // Hosted by the main window's embedded dialog frame; the sky moves it.
+    background: Theme.surface;
+    clip: true;
+    init => { self.opened = animation-tick(); close-button.focus(); }
+    keys := FocusScope { focus-on-tab-navigation: false;
+        key-pressed(event) => {
+            if event.text == Key.Escape {
+                if AboutView.detail-open { root.show-list(); } else { root.close(); }
+                return accept;
+            }
+            reject
+        }
+        VerticalLayout {
+            spacing: 0px;
+            // A short dialog keeps the title strip, so Close and the tab stay in view. A
+            // large font's taller version pill makes the sky taller by as much.
+            Sky {
+                height: clamp(root.height - 250px, 40px, 176px + max(0px, self.pill-height - 20px));
+                phase: root.phase; version: root.application-version;
+                dragged(dx, dy) => { root.move-dialog(dx, dy); }
+            }
+            VerticalLayout {
+                padding: root.short ? 8px : 12px; padding-top: 4px;
+                spacing: root.short ? 4px : 8px; vertical-stretch: 1;
+                // Both tabs show the pill under the sky, so the tabs keep their place
+                // when the other one is chosen; they stand on the line below.
+                if !AboutView.detail-open : HorizontalLayout {
+                    spacing: 8px;
+                    if root.badge-under-sky && root.tabs-centred : Rectangle { width: root.pill-width; }
+                    VerticalLayout {
+                        alignment: end;
+                        HorizontalLayout {
+                            spacing: 4px; alignment: center;
+                            about-tab := AboutTab {
+                                text: "About"; active: root.tab == 0; min-width: 96px;
+                                clicked => { root.select-tab(0); }
+                                step => { root.select-tab(1); licenses-tab.focus(); }
+                            }
+                            licenses-tab := AboutTab {
+                                text: "Licenses"; active: root.tab == 1; min-width: 96px;
+                                clicked => { root.select-tab(1); }
+                                step => { root.select-tab(0); about-tab.focus(); }
+                            }
+                        }
+                    }
+                    if root.badge-under-sky : SlintBadge { pill-height: root.pill-height; }
+                }
+                Rectangle { height: 1px; background: Theme.frame; }
+                Rectangle {
+                    vertical-stretch: 1; min-height: 0px; clip: true;
+                    if !AboutView.detail-open && root.tab == 0 : info := VScrollView {
+                        // The rows' label column: 96 px, or what the widest label needs
+                        // with a large font, so Copyright stays whole and the values
+                        // keep one column.
+                        property <length> labels: max(96px, version-row.label-needs, copyright-row.label-needs,
+                            license-row.label-needs, built-row.label-needs, libraries-row.label-needs);
+                        width: parent.width; height: parent.height;
+                        VerticalLayout {
+                            spacing: 10px; alignment: start; padding-right: 6px;
+                            // A dialog without room for the pill under the sky shows it
+                            // here, at the top right, beside the introduction.
+                            HorizontalLayout {
+                                spacing: 8px;
+                                VerticalLayout {
+                                    spacing: 10px; alignment: start;
+                                    Text {
+                                        text: "A focused, two-pane file manager."; color: Theme.text;
+                                        font-size: Theme.font-size * 1.1; wrap: word-wrap;
+                                    }
+                                    Text {
+                                        text: "Built for keyboard and mouse alike: fast panels, tabs, previews, archives as folders and a command line within reach.";
+                                        color: Theme.secondary-text; font-size: Theme.small-font; wrap: word-wrap;
+                                    }
+                                }
+                                if !root.badge-under-sky : VerticalLayout {
+                                    alignment: start;
+                                    SlintBadge { pill-height: root.pill-height; }
+                                }
+                            }
+                            Rectangle { height: 1px; background: Theme.frame; }
+                            version-row := InfoRow { label: "Version"; value: root.application-version; label-width: info.labels; }
+                            // Plain text like the version.
+                            copyright-row := InfoRow { label: "Copyright"; value: AppBranding.copyright; label-width: info.labels; }
+                            license-row := InfoRow { label: "License"; value: "GNU General Public License, version 3 or later"; label-width: info.labels; }
+                            built-row := InfoRow { label: "Built with"; value: "Rust, Slint and FemtoVG"; label-width: info.labels; }
+                            libraries-row := InfoRow { label: "Libraries"; value: "Every open-source library and bundled component this package ships is listed with its license on the Licenses tab."; label-width: info.labels; }
+                            Rectangle { height: 1px; background: Theme.frame; }
+                            Text {
+                                text: "Midnight Explorer is free software: you can redistribute it and/or modify it under the terms of the GNU General Public License as published by the Free Software Foundation, either version 3 of the License, or (at your option) any later version. It comes with ABSOLUTELY NO WARRANTY.";
+                                color: Theme.secondary-text; font-size: Theme.small-font; wrap: word-wrap;
+                            }
+                            HorizontalLayout {
+                                alignment: start; spacing: 8px;
+                                HintedActionButton {
+                                    text: "View license"; fallback-icon: FallbackIcons.view;
+                                    hint: "Show the full text of the GNU General Public License, version 3.";
+                                    clicked => { AboutView.open-own-license(); }
+                                }
+                                HintedActionButton {
+                                    text: "Check for updates";
+                                    fallback-icon: Theme.light ? @image-url("icons/update.svg") : @image-url("icons/update-dark.svg");
+                                    hint: "Ask GitHub whether a newer version of Midnight Explorer is available.";
+                                    clicked => { root.close(); UpdateState.open-dialog(true); }
+                                }
+                            }
+                        }
+                    }
+                    if !AboutView.detail-open && root.tab == 1 : LicenseList {
+                        width: parent.width; height: parent.height;
+                    }
+                    // Slint's Text has no line height, so lines that must stay apart
+                    // are separate Texts: the license and its users, and every author.
+                    // A short dialog scrolls the library as a whole, its text box at
+                    // least four lines high, instead of squeezing that box to nothing.
+                    if AboutView.detail-open : detail-scroll := VScrollView {
+                        width: parent.width; height: parent.height;
+                        content-width: self.visible-width;
+                        content-height: max(self.visible-height, detail-content.min-height);
+                        used-by-label := Text {
+                            visible: false; accessible-role: none;
+                            text: "Used by"; font-size: Theme.small-font;
+                        }
+                        detail-content := VerticalLayout {
+                            x: 0px; y: 0px; width: detail-scroll.visible-width;
+                            height: max(detail-scroll.visible-height, self.min-height);
+                            spacing: 10px;
+                            VerticalLayout {
+                                spacing: 6px;
+                                Text { text: AboutView.detail-title; color: Theme.strong-text; font-size: Theme.font-size * 1.2; font-weight: 700; overflow: elide; }
+                                // The labels' column is as wide as the wider label (32 px fonts).
+                                license-detail := InfoRow {
+                                    label: "License"; value: AboutView.detail-license;
+                                    label-width: max(96px, self.label-needs, used-by-label.preferred-width);
+                                }
+                                // Midnight Explorer's own license names no component.
+                                if AboutView.detail-used-by != "" : InfoRow {
+                                    label: "Used by"; value: AboutView.detail-used-by;
+                                    label-width: license-detail.label-width;
+                                }
+                            }
+                            Rectangle {
+                                vertical-stretch: 1; min-height: max(56px, Theme.small-font * 4 + 22px);
+                                border-width: 1px; border-color: Theme.frame; border-radius: 4px; clip: true;
+                                VScrollView {
+                                    x: 1px; y: 1px; width: parent.width - 2px; height: parent.height - 2px;
+                                    VerticalLayout {
+                                        padding: 10px; spacing: 14px; alignment: start;
+                                        if AboutView.detail-authors-heading != "" : VerticalLayout {
+                                            spacing: 4px;
+                                            Text { text: AboutView.detail-authors-heading; color: Theme.strong-text; font-size: Theme.small-font; font-weight: 700; wrap: word-wrap; }
+                                            for author in AboutView.detail-authors : Text {
+                                                text: author; color: Theme.text; font-size: Theme.small-font; wrap: word-wrap;
+                                            }
+                                        }
+                                        Text { text: AboutView.detail-text; color: Theme.text; font-size: Theme.small-font; font-family: "monospace"; wrap: word-wrap; }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                // Back beside Close, which stays last: one row of the dialog's height.
+                HorizontalLayout {
+                    spacing: 8px;
+                    if AboutView.detail-open : HintedActionButton {
+                        text: "Back"; fallback-icon: FallbackIcons.back; min-height: Theme.control-height;
+                        horizontal-stretch: 1;
+                        hint: "Return to the list of libraries (Escape).";
+                        clicked => { root.show-list(); }
+                    }
+                    close-button := HintedActionButton {
+                        primary: true;
+                        text: "Close"; min-height: Theme.control-height;
+                        horizontal-stretch: 1;
+                        hint: "Close this dialog and return to the file manager.";
+                        clicked => { root.close(); }
+                    }
+                }
+            }
+        }
+    }
+}

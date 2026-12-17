@@ -1,0 +1,365 @@
+import { CommandSection } from "user-command-section.slint";
+import { RulePriorityList } from "rule-priority-list.slint";
+import { HintedLineEdit, HintedComboBox, HintedActionButton } from "hinted-inputs.slint";
+import { ArgumentEditor } from "argument-editor.slint";
+import { ListHeader } from "list-header.slint";
+import { WrappingCheckBox } from "wrapping-check-box.slint";
+import { Theme } from "theme.slint";
+
+// Presentation strings are never file identities, matcher input authority or shell syntax.
+export struct ComparatorOptionsDraft {
+    enabled: bool,
+    mode: int,
+    expression: string,
+    case-sensitive: bool,
+    target: int,
+    executable: string,
+    working-directory: string,
+}
+
+export global ComparatorOptionsView {
+    in-out property <ComparatorOptionsDraft> draft;
+    in property <[string]> labels;
+    in property <[string]> argument-rows;
+    in property <int> selected: -1;
+    in property <int> rule-count;
+    in property <int> rule-limit: 64;
+    in property <string> argument-context;
+    in property <string> argument-revision;
+    in property <string> revision;
+    in property <string> rule-revision;
+    in property <bool> ready;
+    in property <bool> dirty;
+    in property <bool> busy;
+    in property <string> error;
+    in property <int> error-field: -1;
+    in property <int> focus-revision;
+    in property <string> image-coverage;
+    in property <string> coverage-state;
+    in property <string> coverage-error;
+    in property <bool> coverage-busy;
+    callback select(int);
+    callback action(int);
+    callback reorder(int, int);
+    callback edit(ComparatorOptionsDraft);
+    callback argument(int, int, string);
+    callback reorder-argument(int, int);
+    callback duplicate-argument(int);
+    callback browse();
+    callback browse-directory();
+    callback refresh-coverage();
+}
+
+component ComparatorRuleFields inherits VerticalLayout {
+    in property <bool> narrow;
+    in property <length> viewport-left;
+    in property <length> viewport-top;
+    in property <length> viewport-width;
+    in property <length> viewport-height;
+    in property <bool> enabled;
+    private property <bool> external: ComparatorOptionsView.draft.target == 3;
+    out property <length> error-target-top: ComparatorOptionsView.error-field == 1
+        ? mode.absolute-position.y - root.absolute-position.y
+        : ComparatorOptionsView.error-field == 3 && root.external
+        ? executable.absolute-position.y - root.absolute-position.y
+        : ComparatorOptionsView.error-field == 4 && root.external
+        ? arguments.absolute-position.y - root.absolute-position.y + arguments.value-top
+        : ComparatorOptionsView.error-field == 5 && root.external
+        ? directory.absolute-position.y - root.absolute-position.y
+        : expression.absolute-position.y - root.absolute-position.y;
+    out property <length> error-target-height: ComparatorOptionsView.error-field == 1
+        ? mode.height : ComparatorOptionsView.error-field == 3 && root.external
+        ? executable.height : ComparatorOptionsView.error-field == 4 && root.external
+        ? arguments.value-height : ComparatorOptionsView.error-field == 5 && root.external
+        ? directory.height : expression.height;
+    public function focus-error() {
+        if !root.enabled { return; }
+        if ComparatorOptionsView.error-field == 1 { mode.focus(); }
+        else if ComparatorOptionsView.error-field == 3 && root.external { executable.focus(); }
+        else if ComparatorOptionsView.error-field == 4 && root.external { arguments.focus-value(); }
+        else if ComparatorOptionsView.error-field == 5 && root.external { directory.focus(); }
+        else { expression.focus(); }
+    }
+    min-width: 0px; spacing: 6px; alignment: start;
+    WrappingCheckBox {
+        text: "Enable this rule"; accessible-name: "Enable this comparator rule";
+        checked <=> ComparatorOptionsView.draft.enabled; enabled: root.enabled;
+        hint: "Disabled rules remain saved but are skipped when choosing a comparator.";
+        toggled => { ComparatorOptionsView.edit(ComparatorOptionsView.draft); }
+    }
+    GridLayout {
+        spacing: 6px;
+        mode := HintedComboBox {
+            row: 0; col: 0;
+            model: ["Wildcards", "Regex"];
+            current-index <=> ComparatorOptionsView.draft.mode;
+            enabled: root.enabled; accessible-label: "Comparator matching mode";
+            min-width: 0px; horizontal-stretch: 1;
+            hint: "Match both filenames using wildcard masks or a regular expression.";
+            selected => { ComparatorOptionsView.edit(ComparatorOptionsView.draft); }
+        }
+        expression := HintedLineEdit {
+            row: root.narrow ? 1 : 0; col: root.narrow ? 0 : 1;
+            text <=> ComparatorOptionsView.draft.expression;
+            enabled: root.enabled; accessible-label: "Comparator filename pattern";
+            min-width: 0px; horizontal-stretch: 1;
+            placeholder-text: ComparatorOptionsView.draft.mode == 0 ? "*.c;*.cpp" : "\\.(c|cpp)$";
+            hint: ComparatorOptionsView.draft.mode == 0
+                ? "Use * and ?, separate masks with ; and exclusions with |. Both basenames must match."
+                : "Regular expression searched in both basenames. Use ^ and $ to anchor it.";
+            edited => { ComparatorOptionsView.edit(ComparatorOptionsView.draft); }
+        }
+    }
+    Text {
+        accessible-label: "Selected comparator pattern";
+        text: ComparatorOptionsView.draft.expression; wrap: char-wrap;
+        color: Theme.secondary-text; font-size: Theme.small-font; min-width: 0px;
+    }
+    WrappingCheckBox {
+        text: "Case sensitive"; accessible-name: "Comparator case sensitive";
+        checked <=> ComparatorOptionsView.draft.case-sensitive; enabled: root.enabled;
+        hint: "Distinguish uppercase and lowercase filename characters.";
+        toggled => { ComparatorOptionsView.edit(ComparatorOptionsView.draft); }
+    }
+    Text { text: "Compare using"; color: Theme.text; font-size: Theme.font-size; wrap: word-wrap; }
+    HintedComboBox {
+        model: ["Automatic", "Built-in text", "Built-in image", "External program"];
+        current-index <=> ComparatorOptionsView.draft.target;
+        enabled: root.enabled; accessible-label: "Comparator target"; min-width: 0px;
+        hint: "Automatic uses the current built-in assignments. External program uses the literal arguments below.";
+        selected => { ComparatorOptionsView.edit(ComparatorOptionsView.draft); }
+    }
+    // Keep the field instances alive through target changes and width reflow.
+    Rectangle {
+        min-width: 0px; height: root.external ? external-fields.preferred-height : 0px;
+        visible: root.external;
+        external-fields := VerticalLayout {
+            width: parent.width; height: self.preferred-height;
+            min-width: 0px; spacing: 6px; alignment: start;
+            Text {
+                accessible-label: "Comparator original file notice";
+                text: "Built-in comparison is read-only. External programs receive the original files and may change or delete them.";
+                color: Theme.secondary-text; font-size: Theme.small-font; wrap: word-wrap; min-width: 0px;
+            }
+            Text { text: "Executable"; color: Theme.text; font-size: Theme.font-size; wrap: word-wrap; }
+            GridLayout {
+                spacing: 6px;
+                executable := HintedLineEdit {
+                    row: 0; col: 0;
+                    text <=> ComparatorOptionsView.draft.executable;
+                    enabled: root.enabled && root.external; accessible-label: "Comparator executable";
+                    hint: "Choose a program or enter its complete absolute path.";
+                    min-width: 0px; horizontal-stretch: 1;
+                    edited => { ComparatorOptionsView.edit(ComparatorOptionsView.draft); }
+                }
+                HintedActionButton {
+                    row: root.narrow ? 1 : 0; col: root.narrow ? 0 : 1;
+                    text: "Browse…"; accessible-label: "Browse comparator executable";
+                    hint: "Choose the executable path for this draft.";
+                    enabled: root.enabled && root.external;
+                    clicked => { ComparatorOptionsView.browse(); }
+                }
+            }
+            arguments := ArgumentEditor {
+                context: ComparatorOptionsView.argument-context;
+                revision: ComparatorOptionsView.argument-revision;
+                viewport-left: root.viewport-left;
+                viewport-top: root.viewport-top;
+                viewport-width: root.viewport-width;
+                viewport-height: root.viewport-height;
+                narrow: root.narrow; values: ComparatorOptionsView.argument-rows;
+                label-prefix: "Comparator"; enabled: root.enabled && root.external;
+                literal-insertions: [
+                    { label: "Insert left file", value: "{left}",
+                      hint: "Append {left} as one complete argument for the left file path." },
+                    { label: "Insert right file", value: "{right}",
+                      hint: "Append {right} as one complete argument for the right file path." },
+                ];
+                edit(row, value) => { ComparatorOptionsView.argument(0, row, value); }
+                add(value) => { ComparatorOptionsView.argument(1, 0, value); }
+                remove(row) => { ComparatorOptionsView.argument(2, row, ""); }
+                move(row, direction) => { ComparatorOptionsView.argument(direction < 0 ? -1 : 3, row, ""); }
+                reorder(from, to) => { ComparatorOptionsView.reorder-argument(from, to); }
+                duplicate(row) => { ComparatorOptionsView.duplicate-argument(row); }
+            }
+            Text { text: "Working folder"; color: Theme.text; font-size: Theme.font-size; wrap: word-wrap; }
+            GridLayout {
+                spacing: 6px;
+                directory := HintedLineEdit {
+                    row: 0; col: 0;
+                    text <=> ComparatorOptionsView.draft.working-directory;
+                    enabled: root.enabled && root.external; accessible-label: "Comparator working folder";
+                    placeholder-text: "Executable folder (default)";
+                    hint: "Absolute folder path. Leave empty to use the executable's folder.";
+                    min-width: 0px; horizontal-stretch: 1;
+                    edited => { ComparatorOptionsView.edit(ComparatorOptionsView.draft); }
+                }
+                HintedActionButton {
+                    row: root.narrow ? 1 : 0; col: root.narrow ? 0 : 1;
+                    text: "Browse…"; accessible-label: "Browse comparator working folder";
+                    hint: "Choose the working folder for this draft.";
+                    enabled: root.enabled && root.external;
+                    clicked => { ComparatorOptionsView.browse-directory(); }
+                }
+            }
+            preview := CommandSection { title: "Argument details"; narrow: root.narrow; }
+            if preview.expanded : VerticalLayout {
+                min-width: 0px; spacing: 6px; alignment: start;
+                Text {
+                    accessible-label: "Comparator program value";
+                    text: "Program: " + ComparatorOptionsView.draft.executable;
+                    color: Theme.secondary-text; font-size: Theme.small-font; wrap: char-wrap; min-width: 0px;
+                }
+                for value[index] in ComparatorOptionsView.argument-rows : Text {
+                    accessible-label: "Comparator argument help " + (index + 1);
+                    text: "Argument " + (index + 1) + ": " + (value == "" ? "\"\" (empty string)" : value);
+                    color: Theme.secondary-text; font-size: Theme.small-font;
+                    wrap: char-wrap; min-width: 0px;
+                }
+                if ComparatorOptionsView.argument-rows.length == 0 : Text {
+                    text: "No arguments"; color: Theme.secondary-text; font-size: Theme.small-font; wrap: word-wrap;
+                }
+                Text {
+                    accessible-label: "Comparator working folder value";
+                    text: "Working folder: " + (ComparatorOptionsView.draft.working-directory == ""
+                        ? "Executable folder (default)" : ComparatorOptionsView.draft.working-directory);
+                    color: Theme.secondary-text; font-size: Theme.small-font; wrap: char-wrap; min-width: 0px;
+                }
+                Text {
+                    text: "Use {left} or {right} on its own row for each file path. Other rows are passed literally.";
+                    color: Theme.secondary-text; font-size: Theme.small-font; wrap: word-wrap; min-width: 0px;
+                }
+            }
+        }
+    }
+}
+
+// A Flickable sizes its content from the layout minimum. Include every wrapped
+// line so the last control can scroll completely above the Options footer.
+component ComparatorNote inherits Text {
+    min-width: 0px; min-height: self.preferred-height;
+    vertical-stretch: 0; wrap: word-wrap;
+    color: Theme.secondary-text; font-size: Theme.small-font;
+}
+
+export component ComparatorOptions inherits VerticalLayout {
+    in property <bool> narrow;
+    in property <length> viewport-left;
+    in property <length> viewport-top;
+    in property <length> viewport-width;
+    in property <length> viewport-height;
+    in property <length> available-height;
+    callback reveal-field(length, length);
+    private property <bool> rule-selected: ComparatorOptionsView.selected >= 0
+        && ComparatorOptionsView.selected < ComparatorOptionsView.rule-count;
+    private property <int> focus-revision: ComparatorOptionsView.focus-revision;
+    out property <length> error-target-top: !root.rule-selected || ComparatorOptionsView.error-field == 0
+        ? priority.absolute-position.y - root.absolute-position.y + 1px
+        : fields.absolute-position.y - root.absolute-position.y + fields.error-target-top;
+    out property <length> error-target-height: !root.rule-selected || ComparatorOptionsView.error-field == 0
+        ? Theme.control-height : fields.error-target-height;
+    function reveal-error() {
+        if ComparatorOptionsView.error != "" && ComparatorOptionsView.ready && !ComparatorOptionsView.busy {
+            root.reveal-field(root.error-target-top, root.error-target-height);
+        }
+    }
+    public function focus-error() {
+        if ComparatorOptionsView.error == "" || !ComparatorOptionsView.ready || ComparatorOptionsView.busy { return; }
+        if ComparatorOptionsView.error-field >= 0 {
+            if !root.rule-selected || ComparatorOptionsView.error-field == 0 { priority.focus-list(); }
+            else { fields.focus-error(); }
+        }
+        root.reveal-error();
+    }
+    init => { root.focus-error(); }
+    changed focus-revision => { root.focus-error(); }
+    changed error-target-top => { root.reveal-error(); }
+    changed error-target-height => { root.reveal-error(); }
+    min-width: 0px; spacing: 8px; alignment: start;
+    if root.narrow : Text {
+        text: "Rules"; color: Theme.strong-text; font-size: Theme.font-size;
+        wrap: word-wrap;
+    }
+    ListHeader {
+        title: root.narrow ? "" : "Rules";
+        hint: "The first enabled rule matching both basenames wins. The final Automatic fallback is fixed.";
+        enabled: ComparatorOptionsView.ready && !ComparatorOptionsView.busy;
+        can-add: ComparatorOptionsView.rule-count < ComparatorOptionsView.rule-limit;
+        show-remove: false;
+        show-move: false;
+        action-labels: ["Add comparator rule"];
+        action-hints: ["Add an override (Insert)"];
+        action(operation) => { ComparatorOptionsView.action(operation); }
+    }
+    priority := RulePriorityList {
+        list-name: "Comparator rules";
+        rule-name: "comparator rule";
+        labels: ComparatorOptionsView.labels;
+        selected: ComparatorOptionsView.selected;
+        rule-count: ComparatorOptionsView.rule-count;
+        enabled: ComparatorOptionsView.ready && !ComparatorOptionsView.busy;
+        can-add: ComparatorOptionsView.rule-count < ComparatorOptionsView.rule-limit;
+        revision: ComparatorOptionsView.rule-revision;
+        max-visible-rows: clamp(floor(root.available-height / (Theme.control-height * 3)), 1, 4);
+        viewport-left: root.viewport-left;
+        viewport-top: root.viewport-top;
+        viewport-width: root.viewport-width;
+        viewport-height: root.viewport-height;
+        select(row) => { ComparatorOptionsView.select(row); }
+        action(operation) => { ComparatorOptionsView.action(operation); }
+        reorder(from, to) => { ComparatorOptionsView.reorder(from, to); }
+    }
+    if ComparatorOptionsView.ready : ComparatorNote {
+        accessible-label: "Comparator rule summary";
+        text: ComparatorOptionsView.rule-count == 0
+            ? "Automatic chooses how to compare each pair. Add a rule to override it."
+            : "The first enabled rule that matches both filenames wins. Other files use Automatic.";
+    }
+    if ComparatorOptionsView.error != "" : ComparatorNote {
+        accessible-label: "Comparator validation error";
+        text: ComparatorOptionsView.error;
+        // Whole words; a token wider than the page, such as a path, still breaks.
+        color: Theme.error-text; font-size: Theme.font-size;
+    }
+    Rectangle {
+        min-width: 0px; height: root.rule-selected ? fields.preferred-height : 0px;
+        visible: root.rule-selected;
+        fields := ComparatorRuleFields {
+            viewport-left: root.viewport-left;
+            viewport-top: root.viewport-top;
+            viewport-width: root.viewport-width;
+            viewport-height: root.viewport-height;
+            width: parent.width; height: self.preferred-height; narrow: root.narrow;
+            enabled: root.rule-selected && ComparatorOptionsView.ready && !ComparatorOptionsView.busy;
+        }
+    }
+    if ComparatorOptionsView.coverage-error != "" : ComparatorNote {
+        accessible-label: "Comparator image coverage error";
+        text: ComparatorOptionsView.coverage-error;
+        color: Theme.error-text; wrap: char-wrap;
+    }
+    details := CommandSection { title: "Built-in comparison details"; narrow: root.narrow; }
+    if details.expanded : VerticalLayout {
+        min-width: 0px; spacing: 6px; alignment: start;
+        if ComparatorOptionsView.image-coverage != "" : ComparatorNote {
+            accessible-label: "Comparator enabled image types";
+            text: "Image formats\n" + ComparatorOptionsView.image-coverage;
+            color: Theme.text; font-size: Theme.font-size;
+        }
+        ComparatorNote {
+            accessible-label: "Comparator text fallback";
+            text: "Text comparison reads UTF-8 and UTF-16 with a byte order mark. Automatic compares binary files and mixed image/text pairs as bytes.";
+            color: Theme.text; font-size: Theme.font-size;
+        }
+        if ComparatorOptionsView.coverage-state != "" || ComparatorOptionsView.coverage-busy : ComparatorNote {
+            accessible-label: "Comparator image coverage status";
+            text: ComparatorOptionsView.coverage-busy ? "Reading enabled image types…" : ComparatorOptionsView.coverage-state;
+        }
+        HintedActionButton {
+            text: "Refresh image formats"; accessible-label: "Refresh comparator image types";
+            hint: "Read the image formats enabled for this session.";
+            enabled: ComparatorOptionsView.ready && !ComparatorOptionsView.busy && !ComparatorOptionsView.coverage-busy;
+            clicked => { ComparatorOptionsView.refresh-coverage(); }
+        }
+    }
+}
