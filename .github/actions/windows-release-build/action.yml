@@ -1,0 +1,115 @@
+name: Windows release build
+description: >-
+  The release build of the application and every module on a hosted Windows runner, as
+  build.bat release makes it without its private deployment (docs/release-build.md): the
+  release's MSVC tools, FFmpeg 9.0.2 built from its verified source and the pinned CEF
+  download. The release-packages and acceptance workflows use it after rust-setup.
+inputs:
+  fresh-caches:
+    description: Build FFmpeg and download CEF again instead of restoring them.
+    default: "false"
+  msvc-toolset:
+    description: The MSVC tools version that vcvarsall.bat selects.
+    default: "14.44"
+runs:
+  using: composite
+  steps:
+    - name: MSVC developer environment of the release toolset
+      id: msvc
+      shell: pwsh
+      env:
+        MSVC_TOOLSET: ${{ inputs.msvc-toolset }}
+      run: |
+        $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
+        $installation = @(& $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath)[0]
+        if (-not $installation) { throw 'No Visual Studio installation with the x64 C++ tools' }
+        $vcvars = Join-Path $installation 'VC\Auxiliary\Build\vcvarsall.bat'
+        $before = @{}
+        Get-ChildItem env: | ForEach-Object { $before[$_.Name] = $_.Value }
+        $lines = cmd.exe /d /c "`"$vcvars`" x64 -vcvars_ver=$env:MSVC_TOOLSET >nul && set"
+        if ($LASTEXITCODE -ne 0) { throw "vcvarsall.bat cannot select the MSVC $env:MSVC_TOOLSET tools on this image" }
+        $tools = $null
+        foreach ($line in $lines) {
+          if ($line -notmatch '^([^=]+)=(.*)$') { continue }
+          if ($Matches[1] -eq 'VCToolsVersion') { $tools = $Matches[2].Trim() }
+          # The environment for every later step: Cargo, cc, CMake and Meson use these tools.
+          if ($before[$Matches[1]] -ne $Matches[2]) {
+            "$($Matches[1])=$($Matches[2])" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          }
+        }
+        if (-not $tools -or -not $tools.StartsWith("$env:MSVC_TOOLSET.")) { throw "Selected MSVC tools $tools, not $env:MSVC_TOOLSET" }
+        Write-Output "MSVC tools $tools in $installation"
+        "version=$tools" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+    - name: libclang and MSYS2 build tools
+      shell: pwsh
+      run: |
+        $libclang = 'C:\Program Files\LLVM\bin'
+        if (-not (Test-Path -LiteralPath (Join-Path $libclang 'libclang.dll') -PathType Leaf)) { throw "No libclang.dll in $libclang" }
+        "LIBCLANG_PATH=$libclang" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+        C:\msys64\usr\bin\bash.exe -lc 'pacman -S --needed --noconfirm make diffutils'
+        if ($LASTEXITCODE -ne 0) { throw 'Cannot install make and diffutils in MSYS2' }
+    # Caches are saved by runs on main (a manual run from main fills them) and restored
+    # by the others; a tag's own cache scope would serve no later run.
+    - name: Restore the FFmpeg source and MSVC prefix
+      id: ffmpeg-cache
+      if: inputs.fresh-caches != 'true'
+      uses: actions/cache/restore@v6
+      with:
+        path: |
+          .tools/media-native
+          _build/ffmpeg-msvc/prefix
+          _build/ffmpeg-msvc/verified-build.json
+        key: ffmpeg-9.0.2-msvc-${{ steps.msvc.outputs.version }}-${{ hashFiles('scripts/build-media-ffmpeg.sh', 'scripts/prepare-thumbnail-ffmpeg.py', 'scripts/build-ffmpeg-msvc.py') }}
+    - name: FFmpeg 9.0.2 MSVC prefix from the verified source
+      shell: pwsh
+      run: |
+        # gpg of Git for Windows checks the source signature.
+        $env:PATH = $env:PATH + ';C:\Program Files\Git\usr\bin'
+        $output = python -B scripts/build-ffmpeg-msvc.py --build-root (Join-Path $env:GITHUB_WORKSPACE '_build/ffmpeg-msvc')
+        if ($LASTEXITCODE -ne 0) { throw 'The FFmpeg MSVC prefix could not be built' }
+        $ffmpeg = ($output -join "`n") | ConvertFrom-Json
+        Write-Output "FFmpeg prefix $($ffmpeg.prefix), MSVC $($ffmpeg.msvc)"
+        @("MIDNIGHT_FFMPEG_PREFIX=$($ffmpeg.prefix)", "MIDNIGHT_FFMPEG_SOURCE_ARCHIVE=$($ffmpeg.source_archive)") |
+          Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+    - name: Save the FFmpeg source and MSVC prefix
+      if: steps.ffmpeg-cache.outputs.cache-hit != 'true' && github.ref == 'refs/heads/main'
+      uses: actions/cache/save@v6
+      with:
+        path: |
+          .tools/media-native
+          _build/ffmpeg-msvc/prefix
+          _build/ffmpeg-msvc/verified-build.json
+        key: ffmpeg-9.0.2-msvc-${{ steps.msvc.outputs.version }}-${{ hashFiles('scripts/build-media-ffmpeg.sh', 'scripts/prepare-thumbnail-ffmpeg.py', 'scripts/build-ffmpeg-msvc.py') }}
+    # The CEF download is checked against its pinned SHA-256 at every use.
+    - name: Restore the CEF download
+      id: cef-cache
+      if: inputs.fresh-caches != 'true'
+      uses: actions/cache/restore@v6
+      with:
+        path: .tools/cef
+        key: cef-${{ runner.os }}-${{ hashFiles('scripts/prepare-html-cef.py') }}
+    - name: Release build of the application and every module
+      shell: pwsh
+      run: |
+        # build.bat release without its private deployment: the helper first, then the
+        # explorer recording its digest, then the modules (docs/release-build.md).
+        cargo build -p midnight-explorer -p midnight-elevation --bin midnight-elevated-listing --release --locked
+        if ($LASTEXITCODE -ne 0) { throw 'Authorization helper build failed' }
+        $env:MIDNIGHT_ELEVATED_LISTING = (Resolve-Path -LiteralPath _build/release/midnight-elevated-listing.exe).Path
+        cargo build -p midnight-explorer -p midnight-elevation --release --locked
+        if ($LASTEXITCODE -ne 0) { throw 'Release build failed' }
+        foreach ($module in @('build-native-filesystem', 'build-network-filesystem', 'build-viewers',
+            'build-default-thumbnailers', 'build-archive-filesystem')) {
+          pwsh -NoLogo -NoProfile -File "scripts/$module.ps1" -Profile release
+          if ($LASTEXITCODE -ne 0) { throw "$module failed" }
+        }
+        python -B scripts/package-release.py validate-runtime --source _build/release --target x86_64-pc-windows-msvc
+        if ($LASTEXITCODE -ne 0) { throw 'The release build lacks a module or its notices' }
+        python -B scripts/package-release.py check-authorization-helper --binary _build/release/midnight-explorer.exe --target x86_64-pc-windows-msvc
+        if ($LASTEXITCODE -ne 0) { throw 'The release executable does not record its authorization helper' }
+    - name: Save the CEF download
+      if: steps.cef-cache.outputs.cache-hit != 'true' && github.ref == 'refs/heads/main'
+      uses: actions/cache/save@v6
+      with:
+        path: .tools/cef
+        key: cef-${{ runner.os }}-${{ hashFiles('scripts/prepare-html-cef.py') }}

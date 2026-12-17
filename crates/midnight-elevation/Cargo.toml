@@ -1,0 +1,31 @@
+[package]
+name = "midnight-elevation"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "midnight-elevated-listing"
+path = "src/main.rs"
+# The entry point has no unit tests (the library's tests cover the helper), so
+# `cargo test` neither builds nor starts an empty test harness for it;
+# `listing_binary_has_no_unit_tests` in src/lib.rs fails if one is added while this is set.
+test = false
+
+[dependencies]
+midnight-core.workspace = true
+midnight-plugin-host = { path = "../midnight-plugin-host" }
+getrandom = "=0.3.4"
+# The shipped helper's digest (`verify_shipped`).
+sha2 = "=0.10.9"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Wdk_Foundation", "Wdk_Storage_FileSystem", "Win32_Foundation", "Win32_Security", "Win32_Security_Authorization", "Win32_Storage_FileSystem", "Win32_System_Com", "Win32_System_Pipes", "Win32_System_Registry", "Win32_System_Threading", "Win32_System_IO", "Win32_System_Memory", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+libc = "0.2"
+
+[dev-dependencies]
+tempfile.workspace = true

@@ -1,0 +1,388 @@
+import { ProgressIndicator } from "std-widgets.slint";
+import { ListView } from "scroll-view.slint";
+import { HintedActionButton } from "hinted-inputs.slint";
+import { ThemedLineEdit } from "content-controls.slint";
+import { WrappingCheckBox } from "wrapping-check-box.slint";
+import { FindBar, FindButton } from "find-bar.slint";
+import { FallbackIcons } from "action-icons.slint";
+import { ToolWindow } from "tool-window.slint";
+import { SaveQuestion } from "save-question.slint";
+import { Theme } from "theme.slint";
+
+// One output line. kind: 0 standard output, 1 standard error, 2 the window's own notice
+// (a run started, its exit code); partial is the line still being written.
+export struct CommandOutputRow { text: string, kind: int, partial: bool }
+
+// The main window's hook for the output windows (command_output_windows.rs).
+export global CommandOutputHub {
+    callback refresh();
+    callback close-all();
+}
+
+// A Run directly command's output window: what ran, its output as it arrives, how it
+// ended. The program cannot read from it; its input is empty.
+export component CommandOutputWindow inherits ToolWindow {
+    title: root.heading + " — output";
+    preferred-width: max(950px, Theme.font-size * 65);
+    preferred-height: max(650px, Theme.font-size * 42.5);
+    in property <string> heading;
+    in property <[CommandOutputRow]> rows;
+    // Changes with every update; the list then follows the newest line.
+    in property <int> revision;
+    // The first row's line number, modulo 2^30: it grows as the oldest lines are dropped
+    // (the window keeps the last lines) and when Clear removes them.
+    in property <int> first-line;
+    in property <string> command-line;
+    in property <string> directory;
+    in property <string> started;
+    in property <string> status;
+    in property <bool> running;
+    in property <bool> stopping;
+    in property <bool> failed;
+    in property <string> dropped;
+    in property <string> note;
+    // The longest line's length in characters: the list scrolls sideways to it.
+    in property <int> columns;
+    in property <bool> close-on-success-available;
+    // The output's fixed-width font: the host names one the system has.
+    in property <string> mono-family: "monospace";
+    in-out property <bool> close-on-success;
+    // Find: the text viewer's Find bar (find-bar.slint), its query and options, the row it
+    // found (-1: none) and what it says ("Line 5 of 41", "Not found").
+    in-out property <string> query;
+    in-out property <bool> case-sensitive;
+    in-out property <bool> whole-words;
+    in property <int> match-row: -1;
+    in property <string> match-note;
+    // Save as… is choosing or writing a file; the question when the file exists.
+    in property <bool> saving;
+    in property <string> save-prompt;
+    callback save-as();
+    callback confirm-save(bool);
+    callback stop();
+    callback copy-all();
+    callback clear();
+    callback close-session();
+    callback close-on-success-toggled(bool);
+    // Finds the query from the row found on, or before it when true.
+    callback find(bool);
+    // Aa or Whole words changed: finds again from the row found.
+    callback refind();
+    // Find closed or its query emptied: no row is found.
+    callback clear-match();
+    public function apply-preferences(scheme: int, density: int, family: string, desktop: int, touch: int) {
+        root.apply-tool-theme(scheme, density, family, desktop, touch);
+    }
+    public function begin() { keys.focus(); }
+    // Escape closes Find, else the finished window; it never stops a running program.
+    request-close => {
+        if root.find-open { root.close-find(); } else if !root.running { root.close-session(); }
+    }
+    // Buttons show their glyphs only where their captions would not fit in one row.
+    private property <bool> narrow: root.width < max(520px, Theme.font-size * 40);
+    // Below this height the details and the check box make room for the output.
+    private property <bool> compact: root.height < max(360px, Theme.font-size * 20);
+    private property <bool> find-open;
+    private property <length> row-height: ceil(Theme.font-size * 1.45 / 1px) * 1px;
+    // A compact window holds the status row, the Find bar, one output line, the save
+    // question when it is asked and the actions, with the layout's padding and spacing.
+    private property <bool> status-gives-way: root.find-open && root.compact
+        && root.height < 2 * 6px + 3 * 4px + status-row.preferred-height + find-bar.row-height
+            + root.row-height + 2px + footer.preferred-height
+            + (root.save-prompt != "" ? footer.preferred-height + 4px : 0px);
+    private property <length> char-width: sample.preferred-width / 10;
+    // Follow the newest line until the user selects a line or scrolls up; scrolling back to
+    // the end (or End) clears the selection and follows again.
+    private property <bool> follow: true;
+    // The line the user clicked (-1: none).
+    private property <int> selected-row: -1;
+    changed revision => { root.follow-end(); }
+    function select(row: int) {
+        root.selected-row = row;
+        root.follow = false;
+        keys.focus();
+    }
+    function resume-following() {
+        root.selected-row = -1;
+        root.follow = true;
+        root.follow-end();
+    }
+    changed match-row => { root.reveal(root.match-row); }
+    // The first line's number at the last update.
+    private property <int> last-first;
+    function follow-end() {
+        // Lines dropped from the top keep the selection on its line (none when it went) and
+        // a held view on the lines it showed.
+        let gone = Math.mod(root.first-line - root.last-first + 1073741824, 1073741824);
+        root.last-first = root.first-line;
+        if gone > 0 && root.selected-row >= 0 {
+            root.selected-row = root.selected-row >= gone ? root.selected-row - gone : -1;
+        }
+        if gone > 0 && !root.follow {
+            list.viewport-y = min(0px, list.viewport-y + gone * root.row-height);
+        }
+        // Nothing left to hold (cleared): follow again.
+        if root.rows.length == 0 {
+            root.selected-row = -1;
+            root.follow = true;
+        }
+        if root.follow {
+            list.viewport-y = min(0px, list.visible-height - root.rows.length * root.row-height);
+        }
+    }
+    function reveal(row: int) {
+        if row < 0 { return; }
+        root.follow = false;
+        let top = row * root.row-height;
+        if top < -list.viewport-y || top + root.row-height > -list.viewport-y + list.visible-height {
+            list.viewport-y = min(0px, max(list.visible-height - root.rows.length * root.row-height,
+                -(top - list.visible-height / 3)));
+        }
+    }
+    function open-find() {
+        root.find-open = true;
+        find-bar.focus-query();
+    }
+    function close-find() {
+        root.find-open = false;
+        root.clear-match();
+        keys.focus();
+    }
+    sample := Text {
+        visible: false; text: "0000000000"; font-family: root.mono-family; font-size: Theme.font-size;
+        accessible-role: none;
+    }
+    keys := FocusScope {
+        x: 0px; y: 0px; width: root.width; height: root.height;
+        preferred-width: 0px; preferred-height: 0px;
+        focus-on-tab-navigation: false;
+        key-pressed(event) => {
+            if event.modifiers.control && (event.text == "f" || event.text == "F") {
+                root.open-find(); return accept;
+            }
+            if event.text == Key.End && !event.modifiers.shift {
+                root.resume-following(); return accept;
+            }
+            if event.text == Key.Home && !event.modifiers.shift {
+                root.follow = false; list.viewport-y = 0px; return accept;
+            }
+            if event.text == Key.F3 {
+                if root.find-open && root.query != "" { root.find(event.modifiers.shift); }
+                else { root.open-find(); }
+                return accept;
+            }
+            reject
+        }
+        VerticalLayout {
+            padding: root.compact ? 6px : 10px;
+            spacing: root.compact ? 4px : 6px;
+            // A window too short for the status row, the open Find bar, one line of output
+            // and the actions (a large font in a small window) gives the status row's place
+            // to the Find bar until Find closes, as the text viewer's rows above its Find
+            // bar do.
+            Rectangle {
+                height: root.status-gives-way ? 0px : status-row.preferred-height;
+                visible: !root.status-gives-way; clip: true;
+                status-row := HorizontalLayout {
+                    spacing: 8px;
+                    if root.running : VerticalLayout {
+                        alignment: center;
+                        ProgressIndicator {
+                            indeterminate: true; width: max(40px, Theme.font-size * 3); height: 6px;
+                            accessible-label: "Running";
+                        }
+                    }
+                    Text {
+                        text: root.status; horizontal-stretch: 1;
+                        wrap: root.compact ? TextWrap.no-wrap : TextWrap.word-wrap;
+                        overflow: root.compact ? TextOverflow.elide : TextOverflow.clip;
+                        font-size: Theme.font-size; font-weight: 600;
+                        color: root.failed ? Theme.error-text : Theme.strong-text;
+                        vertical-alignment: center;
+                        accessible-role: text; accessible-label: "Status: " + root.status;
+                    }
+                    // Find sits above the output, as in the text viewer and the comparison.
+                    // It keeps its whole label; the status gives way and elides.
+                    FindButton {
+                        min-width: self.preferred-width;
+                        compact: true; hint: "Find text in the output (Ctrl+F; F3 finds the next line).";
+                        clicked => { root.open-find(); }
+                    }
+                }
+            }
+            if !root.compact : GridLayout {
+                spacing-horizontal: 8px; spacing-vertical: 4px;
+                Row {
+                    Text { text: "Command"; color: Theme.secondary-text; font-size: Theme.small-font; vertical-alignment: center; horizontal-stretch: 0; }
+                    ThemedLineEdit {
+                        text: root.command-line; read-only: true; font-size: Theme.small-font;
+                        rest-border: Theme.input-border; accessible-label: "Command line";
+                    }
+                }
+                Row {
+                    Text { text: "Folder"; color: Theme.secondary-text; font-size: Theme.small-font; vertical-alignment: center; horizontal-stretch: 0; }
+                    Text {
+                        text: root.directory; color: Theme.text; font-size: Theme.small-font;
+                        overflow: elide; vertical-alignment: center; accessible-label: "Folder"; horizontal-stretch: 1;
+                    }
+                }
+                Row {
+                    Text { text: "Started"; color: Theme.secondary-text; font-size: Theme.small-font; vertical-alignment: center; horizontal-stretch: 0; }
+                    Text {
+                        text: root.started; color: Theme.text; font-size: Theme.small-font;
+                        overflow: elide; vertical-alignment: center; accessible-label: "Started"; horizontal-stretch: 1;
+                    }
+                }
+            }
+            if root.dropped != "" && !root.compact : Text {
+                text: root.dropped; color: Theme.secondary-text; font-size: Theme.small-font; wrap: word-wrap;
+            }
+            // Always present (Find focuses its field), without height while closed. Escape
+            // closes it from the window's request-close, whatever has the keyboard.
+            find-bar := FindBar {
+                visible: root.find-open;
+                height: self.visible ? self.preferred-height : 0px;
+                compact: true;
+                placeholder: "Find in output"; field-label: "Find in output";
+                summary: root.match-note;
+                query <=> root.query; case-sensitive <=> root.case-sensitive;
+                whole-words <=> root.whole-words;
+                search(backward) => { root.find(backward); }
+                edited(text) => { if text == "" { root.clear-match(); } }
+                case-changed(value) => { root.refind(); }
+                whole-words-changed(value) => { root.refind(); }
+                close => { root.close-find(); }
+            }
+            Rectangle {
+                vertical-stretch: 1;
+                // With Find and a save question both open in a very short
+                // window, let the output scroll in the space between them.
+                min-height: root.compact && root.save-prompt != "" ? 0px : root.row-height + 2px;
+                background: Theme.pane-background;
+                border-width: 1px; border-color: keys.has-focus ? Theme.active-frame : Theme.frame;
+                border-radius: 4px;
+                list := ListView {
+                    x: 1px; y: 1px; width: parent.width - 2px; height: parent.height - 2px;
+                    content-width: max(self.visible-width, (root.columns + 2) * root.char-width + 16px);
+                    accessible-label: "Output";
+                    accessible-item-count: root.rows.length;
+                    // Laid out (the window opened with lines) or resized: the newest line
+                    // stays in view while following.
+                    changed visible-height => { root.follow-end(); }
+                    // New rows reach the list's content height after the update that added
+                    // them; the end is only reachable then.
+                    changed viewport-height => { root.follow-end(); }
+                    // A long jump lays the list out again from the top of the row it lands in,
+                    // dropping the rest of a row (the newest line ended 2 px below the edge);
+                    // the same position set again is a short move, kept exactly.
+                    changed viewport-y => {
+                        if root.follow {
+                            let end = min(0px, self.visible-height - root.rows.length * root.row-height);
+                            if self.viewport-y > end && self.viewport-y - end < root.row-height {
+                                self.viewport-y = end;
+                            }
+                        }
+                    }
+                    scrolled => {
+                        // At the end of the list's own content height: the virtualized list's
+                        // estimate can fall a few pixels short of rows × row height.
+                        if -self.viewport-y + self.visible-height >= min(self.viewport-height, root.rows.length * root.row-height) - 2px {
+                            root.selected-row = -1;
+                            root.follow = true;
+                        } else {
+                            root.follow = false;
+                        }
+                    }
+                    for row[index] in root.rows : Rectangle {
+                        height: root.row-height; width: list.content-width;
+                        background: index == root.match-row || index == root.selected-row
+                            ? Theme.selected-background : transparent;
+                        accessible-role: list-item;
+                        accessible-label: (row.kind == 1 ? "Error: " : "") + row.text;
+                        accessible-item-index: index;
+                        accessible-item-selectable: true;
+                        accessible-item-selected: index == root.selected-row;
+                        accessible-action-default => { root.select(index); }
+                        // A click selects the line and holds the view where it is.
+                        TouchArea {
+                            clicked => { root.select(index); }
+                        }
+                        if row.kind == 1 : Rectangle {
+                            x: 0px; width: 3px; height: parent.height; background: Theme.error-text;
+                        }
+                        Text {
+                            x: 8px; width: parent.width - 8px; height: parent.height;
+                            text: row.text; wrap: no-wrap; overflow: clip;
+                            vertical-alignment: center;
+                            font-family: root.mono-family; font-size: Theme.font-size;
+                            font-italic: row.kind == 2;
+                            color: index == root.match-row || index == root.selected-row ? Theme.selected-text
+                                : row.kind == 1 ? Theme.error-text
+                                : row.kind == 2 ? Theme.secondary-text : Theme.text;
+                            accessible-role: none;
+                        }
+                    }
+                }
+                if root.rows.length == 0 : Text {
+                    text: root.running ? "Waiting for output…" : "No output.";
+                    color: Theme.muted-text; font-size: Theme.font-size;
+                    horizontal-alignment: center; vertical-alignment: center;
+                    overflow: elide;
+                }
+            }
+            if root.save-prompt != "" : SaveQuestion {
+                question: root.save-prompt;
+                action: "Replace"; destructive: true;
+                action-hint: "Replace the existing file with the command output.";
+                cancel-hint: "Keep the existing file and do not save.";
+                // The answer removes both buttons. Move focus before they go
+                // so that the window keeps receiving Escape and Ctrl+F.
+                answer(replace) => { keys.focus(); root.confirm-save(replace); }
+            }
+            footer := HorizontalLayout {
+                // Glyph-only buttons sit closer, leaving the note its room.
+                spacing: root.narrow ? Theme.gap : 6px;
+                HintedActionButton {
+                    text: root.stopping ? "Stopping…" : "Stop"; compact: true; glyph-only: root.narrow;
+                    fallback-icon: FallbackIcons.close; destructive: true;
+                    enabled: root.running && !root.stopping;
+                    hint: "End the program and every process it started. A command for each item starts no further run.";
+                    clicked => { root.stop(); }
+                }
+                HintedActionButton {
+                    text: "Copy all"; compact: true; glyph-only: root.narrow; fallback-icon: FallbackIcons.copy;
+                    hint: "Copy every line shown to the clipboard.";
+                    clicked => { root.copy-all(); }
+                }
+                HintedActionButton {
+                    text: "Save as…"; compact: true; glyph-only: root.narrow; fallback-icon: FallbackIcons.save-again;
+                    enabled: !root.saving;
+                    hint: "Save every line shown to a text file.";
+                    clicked => { root.save-as(); }
+                }
+                HintedActionButton {
+                    text: "Clear"; compact: true; glyph-only: root.narrow; fallback-icon: FallbackIcons.delete;
+                    enabled: root.rows.length > 0;
+                    hint: "Remove the lines shown so far. A running program keeps running.";
+                    clicked => { root.clear(); }
+                }
+                Text {
+                    text: root.note; horizontal-stretch: 1; color: Theme.secondary-text;
+                    font-size: Theme.small-font; vertical-alignment: center; overflow: elide;
+                }
+                HintedActionButton {
+                    text: "Close"; compact: true; glyph-only: root.narrow; primary: !root.running;
+                    fallback-icon: FallbackIcons.close;
+                    hint: root.running ? "Stop the program and close this window." : "Close this window (Escape).";
+                    clicked => { root.close-session(); }
+                }
+            }
+            if root.close-on-success-available && !root.compact : WrappingCheckBox {
+                text: "Close when finished successfully";
+                hint: "Close this window by itself when every run exits with code 0. Remembered for this command.";
+                checked <=> root.close-on-success;
+                toggled => { root.close-on-success-toggled(self.checked); }
+            }
+        }
+    }
+}

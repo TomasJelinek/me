@@ -1,0 +1,328 @@
+import { ClassicClipboard } from "classic-clipboard.slint";
+import { WrappingCheckBox } from "wrapping-check-box.slint";
+import { ScrollView, VScrollView } from "scroll-view.slint";
+import { HintedActionButton, HintedLineEdit, HistoryLineEdit } from "hinted-inputs.slint";
+import { CompactPicker } from "controls.slint";
+import { Theme } from "theme.slint";
+import { DialogHeader } from "dialog-frame.slint";
+import { DialogFooter } from "dialog-footer.slint";
+import { ErrorNotice } from "error-notice.slint";
+import { FallbackIcons } from "action-icons.slint";
+import { FluentScrollMetrics } from "fluent-scroll-metrics.slint";
+
+// The generated list's read-only preview, scrolling both ways. The stock TextEdit
+// selects with Fluent's colours, which reach only 3.98:1 in Light; this one selects
+// with the theme's, as ThemedLineEdit does.
+component ListPreview inherits Rectangle {
+    in property <string> text;
+    in property <string> font-family;
+    background: Theme.pane-background;
+    border-radius: 4px;
+    border-width: input.has-focus ? 2px : 1px;
+    border-color: input.has-focus ? Theme.active-frame : Theme.frame;
+    forward-focus: input;
+    accessible-role: text-input;
+    accessible-read-only: true;
+    accessible-value: root.text;
+    accessible-action-default => { input.focus(); }
+    // Keep the caret in view while the keyboard moves it.
+    function reveal(left: length, top: length) {
+        let x = input.x + left;
+        let y = input.y + top;
+        let line = input.font-size * 1.5;
+        if x < -scroll.content-x { scroll.content-x = min(0px, 8px - x); }
+        else if x + input.text-cursor-width > -scroll.content-x + scroll.visible-width {
+            scroll.content-x = max(min(0px, scroll.visible-width - scroll.content-width),
+                scroll.visible-width - x - input.text-cursor-width - 8px);
+        }
+        if y < -scroll.content-y { scroll.content-y = min(0px, 6px - y); }
+        else if y + line > -scroll.content-y + scroll.visible-height {
+            scroll.content-y = max(min(0px, scroll.visible-height - scroll.content-height),
+                scroll.visible-height - y - line);
+        }
+    }
+    ContextMenuArea {
+        Menu {
+            MenuItem { title: @tr("Copy"); activated => { input.copy(); } }
+            MenuItem { title: @tr("Select All"); activated => { input.select-all(); } }
+        }
+        scroll := ScrollView {
+            x: 1px; y: 1px;
+            width: max(0px, parent.width - 2px); height: max(0px, parent.height - 2px);
+            min-width: 0px; min-height: 0px;
+            content-width: max(self.visible-width, input.preferred-width + 16px);
+            content-height: max(self.visible-height, input.preferred-height + 12px);
+            input := TextInput {
+                x: 8px; y: 6px;
+                width: max(1px, scroll.content-width - 16px);
+                height: max(1px, scroll.content-height - 12px);
+                text: root.text; read-only: true; single-line: false; wrap: no-wrap;
+                font-family: root.font-family; font-size: Theme.font-size; color: Theme.text;
+                selection-foreground-color: Theme.selection-text;
+                selection-background-color: Theme.selection-background;
+                accessible-role: none;
+                cursor-position-changed(position) => { root.reveal(position.x, position.y); }
+                key-pressed(event) => {
+                    if ClassicClipboard.copy(event) { self.copy(); return accept; }
+                    reject
+                }
+            }
+        }
+    }
+}
+
+// The host captures entries and performs every preview/export on backend workers.
+// This form owns only editable fields, selection offsets and action callbacks.
+//
+// One content column: the header's close button, the fields, the last picker, the preview,
+// and the footer's Cancel end at the same right edge, as far from the dialog's edge as
+// the column starts from the left one. The form's scroll bar lies in that right margin,
+// left of the resize edge, instead of taking a column of its own from the fields.
+export component FileListDialog inherits Rectangle {
+    background: Theme.surface; border-color: Theme.frame;
+    border-width: 1px; border-radius: 6px;
+    accessible-role: groupbox;
+    accessible-label: root.conflict-pending ? "Confirm existing output" : "Make File List";
+
+    in-out property <string> template-text: "$(FileName)$(CRLF)";
+    in property <[string]> template-history;
+    in property <[string]> variable-labels;
+    in-out property <int> destination;
+    in-out property <string> destination-path;
+    in-out property <bool> append-output;
+    in property <bool> busy;
+    in property <string> preview-text;
+    in property <string> error-text;
+    in property <string> summary;
+    in property <bool> conflict-pending;
+    in property <string> conflict-text;
+    in property <string> preview-font-family: "monospace";
+    out property <int> template-anchor: template-input.anchor-position-byte-offset;
+    out property <int> template-cursor: template-input.cursor-position-byte-offset;
+
+    callback template-edited(string);
+    callback insert-variable(int);
+    callback select-history(int);
+    callback select-preset(int);
+    callback browse();
+    callback generate();
+    callback cancel();
+    callback copy-error(string);
+    callback confirm();
+    callback move-dialog(length, length);
+
+    private property <bool> compact: root.height < 360px;
+    private property <bool> can-submit: !root.busy && root.template-text != ""
+        && (root.destination != 2 || root.destination-path != "");
+    // The side margins hold the form's scroll bar clear of the resize edge.
+    private property <length> side: Theme.touch ? 20px : 16px;
+    // Fields and pickers share one height.
+    private property <length> field-height: Theme.dialog-field-height;
+    // A list or menu that is open takes Escape first.
+    private property <bool> list-open: template-input.list-open || presets.popup-open
+        || variables.popup-open || output.popup-open;
+
+    public function begin() {
+        if root.busy { scope.focus(); }
+        else { template-input.focus(); }
+    }
+    public function focus-template-at(offset: int) {
+        if !root.busy {
+            template-input.focus();
+            template-input.set-selection-offsets(offset, offset);
+        }
+    }
+    public function submit() { if root.can-submit { root.generate(); } }
+
+    scope := FocusScope {
+        width: root.width; height: root.height;
+        // A key router, not a Tab stop; begin() still focuses it while busy.
+        focus-on-tab-navigation: false;
+        capture-key-pressed(event) => {
+            if event.text == Key.Escape && !root.list-open { root.cancel(); return accept; }
+            reject
+        }
+        VerticalLayout {
+            x: 0px; y: 0px; width: parent.width; height: parent.height;
+            padding-left: root.side; padding-right: root.side;
+            padding-top: root.compact ? 4px : 12px; padding-bottom: root.compact ? 4px : 12px;
+            spacing: root.compact ? 4px : 8px;
+            DialogHeader {
+                available-height: root.height;
+                title: root.conflict-pending ? "Confirm existing output" : "Make File List";
+                fallback-icon: FallbackIcons.make-file-list;
+                compact: root.compact; text-size: max(16px, Theme.font-size * 1.2);
+                flat-close: true;
+                close-label: "Cancel file list";
+                close => { root.cancel(); }
+                dragged(dx, dy) => { root.move-dialog(dx, dy); }
+            }
+            body := Rectangle {
+                min-height: 0px; min-width: 0px; vertical-stretch: 1;
+                if root.conflict-pending: VScrollView {
+                    x: 0px; y: 0px; width: body.width + FluentScrollMetrics.overlay-size; height: body.height;
+                    VerticalLayout {
+                        spacing: 10px; padding-top: 8px; padding-bottom: 8px; alignment: start;
+                        Text {
+                            text: root.append-output ? "Append the generated list to this file?" : "Replace this file with the generated list?";
+                            color: Theme.strong-text; wrap: word-wrap; font-weight: 600;
+                        }
+                        Text { text: root.conflict-text; color: Theme.text; wrap: word-wrap; }
+                        if root.error-text != "": ErrorNotice {
+                            dismissed => { footer.focus-dismiss(); }
+                            text: root.error-text; copy-enabled: true;
+                            copy-details(text) => { root.copy-error(text); }
+                        }
+                    }
+                }
+                form-scroll := VScrollView {
+                    x: 0px; y: 0px; width: body.width + FluentScrollMetrics.overlay-size; height: body.height;
+                    visible: !root.conflict-pending;
+                    content-height: max(self.visible-height, form.min-height);
+                    // At large fonts the template tools can fill a short viewport.
+                    // Keep the initial keyboard target in view until the user scrolls.
+                    content-y: min(0px, self.visible-height - template-input.y - template-input.height);
+                    form := VerticalLayout {
+                        height: form-scroll.content-height;
+                        spacing: 8px;
+                        // Keep the menus together above the editor. Move the label to its
+                        // own line first, then stack the menus if their captions need it.
+                        tools := Rectangle {
+                            private property <length> menus-width: presets.compact-width + 8px + variables.compact-width;
+                            private property <bool> stacked: self.width < self.menus-width;
+                            private property <bool> wrapped: self.width < heading.preferred-width + 12px + self.menus-width;
+                            private property <length> picker-top: self.wrapped ? heading.preferred-height + 4px : 0px;
+                            min-width: 0px; height: self.picker-top + root.field-height
+                                + (self.stacked ? root.field-height + 4px : 0px);
+                            heading := Text {
+                                text: "Line template"; color: Theme.strong-text; font-weight: 600;
+                                x: 0px; y: 0px;
+                                width: min(parent.width, self.preferred-width);
+                                height: tools.wrapped ? self.preferred-height : root.field-height;
+                                vertical-alignment: center;
+                            }
+                            presets := CompactPicker {
+                                x: tools.stacked ? 0px : variables.x - self.width - 8px;
+                                y: tools.picker-top;
+                                width: tools.stacked ? tools.width : self.compact-width;
+                                model: ["Names", "Full paths", "Details"]; label: "Presets";
+                                control-height: root.field-height;
+                                minimum-control-width: 0px; show-row-icons: false;
+                                enabled: !root.busy; accessible-name: "File list template preset";
+                                hint: "Replace the template with names, full paths or aligned metadata columns.";
+                                selected(index) => { root.select-preset(index); }
+                            }
+                            variables := CompactPicker {
+                                x: tools.width - self.width;
+                                y: presets.y + (tools.stacked ? root.field-height + 4px : 0px);
+                                width: tools.stacked ? tools.width : self.compact-width;
+                                model: root.variable-labels; label: "Insert variable";
+                                control-height: root.field-height;
+                                minimum-control-width: 0px; show-row-icons: false;
+                                enabled: !root.busy && root.variable-labels.length > 0;
+                                accessible-name: "Insert file list variable";
+                                hint: "Insert a variable at the template caret, replacing selected text.";
+                                selected(index) => { root.insert-variable(index); }
+                            }
+                        }
+                        // The common edit, with the recent templates on Down or Alt+Down.
+                        template-input := HistoryLineEdit {
+                            text <=> root.template-text; entries: root.template-history;
+                            enabled: !root.busy; height: root.field-height;
+                            accessible-name: "File list line template";
+                            hint: "One template is expanded for each selected item. Insert variables, tabs and line endings from the menu."
+                                + (root.template-history.length > 0 ? "\nDown: recent templates." : "");
+                            edited(text) => { root.template-edited(text); }
+                            accepted => { root.submit(); }
+                            chosen(index) => { root.select-history(index); }
+                        }
+                        HorizontalLayout {
+                            spacing: 12px; vertical-stretch: 0;
+                            Text { text: "Output"; color: Theme.strong-text; font-weight: 600; vertical-alignment: center; }
+                            output := CompactPicker {
+                                model: ["Clipboard", "Internal viewer", "File"];
+                                current-index: root.destination;
+                                label: root.destination == 1 ? "Internal viewer" : root.destination == 2 ? "File" : "Clipboard";
+                                control-height: root.field-height;
+                                minimum-control-width: 0px; horizontal-stretch: 1;
+                                show-row-icons: false; caption-glyph: submit.fallback-icon;
+                                enabled: !root.busy; accessible-name: "File list output destination";
+                                hint: "Choose where to send the generated list.";
+                                selected(index) => { root.destination = index; }
+                            }
+                        }
+                        if root.destination == 2: HorizontalLayout {
+                            spacing: 8px; vertical-stretch: 0;
+                            HintedLineEdit {
+                                text <=> root.destination-path; min-width: 0px; horizontal-stretch: 1;
+                                height: root.field-height;
+                                enabled: !root.busy; accessible-label: "File list destination path";
+                                placeholder-text: "Destination file";
+                                accepted => { root.submit(); }
+                                hint: "Choose a text file. Existing output requires replacement confirmation or Append to file.";
+                            }
+                            HintedActionButton {
+                                text: "Browse…"; fallback-icon: FallbackIcons.open-path;
+                                minimum-control-height: 0px; control-height: root.field-height; vertical-padding: 0px;
+                                enabled: !root.busy; accessible-label: "Browse file list destination";
+                                hint: "Choose the output file using the system file dialog.";
+                                clicked => { root.browse(); }
+                            }
+                        }
+                        if root.destination == 2: WrappingCheckBox {
+                            text: "Append to file"; checked <=> root.append-output; enabled: !root.busy;
+                            hint: "Add the new list after the existing file contents.";
+                        }
+                        HorizontalLayout {
+                            spacing: 8px; vertical-stretch: 0;
+                            Text { text: "Preview"; color: Theme.strong-text; font-weight: 600; vertical-alignment: center; }
+                            Text {
+                                text: root.summary; color: Theme.secondary-text; font-size: Theme.small-font;
+                                horizontal-alignment: right; vertical-alignment: center; wrap: word-wrap;
+                                min-width: 0px; horizontal-stretch: 1;
+                            }
+                        }
+                        ListPreview {
+                            text: root.preview-text; font-family: root.preview-font-family;
+                            min-width: 0px; min-height: 76px; preferred-height: 76px;
+                            vertical-stretch: 1;
+                            accessible-label: "File list preview";
+                        }
+                        if root.error-text != "": ErrorNotice {
+                            dismissed => { footer.focus-dismiss(); }
+                            text: root.error-text; copy-enabled: true;
+                            minimum-notice-height: 80px; preferred-notice-height: 110px;
+                            copy-details(text) => { root.copy-error(text); }
+                        }
+                    }
+                }
+            }
+            Rectangle { height: 1px; background: Theme.frame; }
+            footer := DialogFooter {
+                compact-height: root.compact;
+                measure-text: submit.text; measure-primary: submit.primary;
+                dismiss-text-only: true;
+                dismiss => { root.cancel(); }
+                dismiss-hint: "Cancel and close Make File List (Escape).";
+                submit := HintedActionButton {
+                    glyph-only: root.compact && !root.conflict-pending
+                        && footer.measured-width + Theme.icon-size + 28px > footer.inline-room;
+                    primary: !root.conflict-pending || root.append-output;
+                    destructive: root.conflict-pending && !root.append-output;
+                    text: root.conflict-pending ? (root.append-output ? "Append" : "Replace")
+                        : root.busy ? "Working…" : root.destination == 0 ? "Copy to clipboard"
+                        : root.destination == 1 ? "Open in viewer" : "Save to file";
+                    accessible-label: root.conflict-pending ? "Confirm existing file list output" : self.text;
+                    fallback-icon: root.destination == 0 ? FallbackIcons.paste
+                        : root.destination == 1 ? FallbackIcons.view : FallbackIcons.save-again;
+                    enabled: root.conflict-pending || root.can-submit;
+                    hint: root.conflict-pending ? "Confirm this existing file. A changed destination is checked again."
+                        : root.destination == 0 ? "Generate the list and copy it to the clipboard."
+                        : root.destination == 1 ? "Generate the list and open it in the internal text viewer."
+                        : "Generate the list and save it to the selected file.";
+                    clicked => { if root.conflict-pending { root.confirm(); } else { root.submit(); } }
+                }
+            }
+        }
+    }
+}

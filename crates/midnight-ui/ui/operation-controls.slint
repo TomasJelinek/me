@@ -1,0 +1,855 @@
+import { HScrollView, VScrollView } from "scroll-view.slint";
+import { Theme } from "theme.slint";
+import { FieldButton, HintedActionButton, HintedComboBox } from "hinted-inputs.slint";
+import { ActionCaptionMeasure, FallbackIcons } from "action-icons.slint";
+import { ThemedLineEdit } from "content-controls.slint";
+import { DialogHeader } from "dialog-frame.slint";
+import { DialogText } from "dialog-text.slint";
+import { FluentScrollMetrics } from "fluent-scroll-metrics.slint";
+import { WrappingCheckBox } from "wrapping-check-box.slint";
+import { FormNote } from "form-note.slint";
+import { Tip } from "controls.slint";
+import { ConfirmationSummary } from "confirmation-summary.slint";
+import { PathTrailText } from "path-collapse.slint";
+import { DetailRow, PathPartRow } from "navigation-models.slint";
+
+
+export component OperationDialog inherits Rectangle {
+    in property <string> title;
+    in property <string> body;
+    in property <string> folder-location;
+    in property <bool> creating-folder;
+    private property <bool> folder-form: root.folder-location != "";
+    // A confirmation that asks a question (Delete): the question is its headline, the
+    // warning the line under it, and the details follow, instead of the body.
+    in property <string> question;
+    in property <[DetailRow]> details;
+    in property <string> detail-labels;
+    in property <[PathPartRow]> path-parts;
+    in property <string> policy;
+    in-out property <bool> full-verification: true;
+    // The Copy/Move form (`EmbeddedOperation` passes `kind < 0`). `body` is its first
+    // line, which names what is copied and ends where the destination field takes over;
+    // `body-hint` (where the items come from) is that line's tooltip and `policy` the
+    // primary action's. The options grid follows the field, and one note at most sits
+    // under the control it concerns instead of a warning above the summary.
+    in property <bool> transfer;
+    in property <bool> picking-destination;
+    callback browse-destination(string);
+    callback destination-edited(string);
+    in property <string> body-hint;
+    in property <bool> wait-visible;
+    in-out property <bool> wait-checked;
+    // The Copy/Move link choice: index 0 copies the files links point to, 1 keeps links
+    // as links. The presenter sets the entries, the hint that says why the default was
+    // chosen and explains both (the box's tooltip; `link-reason` is its accessible
+    // description), and what keeping links does where it cannot work (the note under it).
+    in property <bool> links-visible;
+    in-out property <int> link-choice;
+    in property <[string]> link-choices;
+    in property <string> link-hint;
+    in property <string> link-reason;
+    in property <string> link-warning;
+    callback link-chosen(int);
+    in property <string> initial-name;
+    in property <string> input-label;
+    in property <int> selection-end;
+    in property <bool> has-name;
+    in property <bool> dangerous;
+    in property <string> confirm-text;
+    in property <bool> confirm-enabled: true;
+    in-out property <string> value <=> name.text;
+    in property <image> native-icon;
+    in property <image> fallback-icon;
+    in property <string> warning;
+    // The Copy/Move form's `warning` is about the link choice (what keeping links does
+    // there), and sits under it; otherwise under the destination. Other forms show their
+    // warning above the summary.
+    in property <bool> warning-about-links;
+    in property <bool> option-visible;
+    in property <bool> option-enabled: true;
+    in-out property <bool> option-checked;
+    in property <string> option-label;
+    in property <string> option-hint;
+    // The Copy/Move form's further options: copy extended attributes and permissions,
+    // and (Windows only) leave alternate data streams behind.
+    in property <bool> extended-visible;
+    in-out property <bool> extended-checked;
+    in property <bool> streams-visible;
+    in-out property <bool> streams-ignored;
+    callback confirm(string);
+    callback cancel();
+    callback move-dialog(length, length);
+    // A destructive question about a name (a new empty file over an existing one) is
+    // never answered from the name field: Enter there armed it, so a second or held
+    // Enter must not replace the file. Only the confirm button itself does. Editing
+    // the name lets Enter submit the new name again.
+    private property <string> armed-name;
+    private property <bool> replace-armed: root.dangerous && root.has-name
+        && name.text == root.armed-name;
+    changed dangerous => { root.armed-name = root.dangerous && root.has-name ? name.text : ""; }
+    // The question names the file, so a new warning means a newly armed name.
+    changed warning => { root.armed-name = root.dangerous && root.has-name ? name.text : ""; }
+    private property <bool> confirmation: !root.transfer && root.question != "";
+    // A single-field form (Rename): a summary, the field's label and the field.
+    private property <bool> classic: !root.transfer && !root.confirmation && !root.folder-form;
+    // Keep both captions legible side by side. Give up the glyphs first,
+    // and scale both captions together only when their text still cannot fit.
+    cancel-caption := ActionCaptionMeasure { text: "Cancel"; }
+    primary-caption := ActionCaptionMeasure { primary: true; text: root.confirm-text; }
+    private property <length> caption-width: cancel-caption.preferred-width + primary-caption.preferred-width;
+    private property <bool> narrow-actions: root.name-form
+        && root.caption-width + 2 * (Theme.icon-size + 28px) + 40px > root.width;
+    private property <length> action-size: root.narrow-actions
+        ? min(Theme.font-size, max(14px, floor(Theme.font-size / 1px * max(1px, root.width - 64px)
+            / max(1px, root.caption-width)) * 1px)) : Theme.font-size;
+    title-measure := Text {
+        visible: false; accessible-role: none; text: root.title;
+        font-weight: 600; font-size: Theme.font-size * 1.2;
+    }
+    // The gap above a single-field form's field, which the field's row carries.
+    private property <length> name-gap: root.classic && root.has-name ? root.row-spacing : 0px;
+    // A small resize first takes space from the vertical gaps. Keep the title,
+    // horizontal insets, button sizes and field instance steady while editing.
+    private property <bool> name-form: root.has-name && !root.transfer && !root.confirmation;
+    // Two outer insets and two gaps around the middle, plus the two label
+    // gaps in Rename and New file. Each can give up 8 px before reflow.
+    private property <length> name-natural-height: root.folder-form ? root.folder-height : root.classic-height;
+    private property <float> name-gaps: root.folder-form ? 4 : 6;
+    private property <length> tightened: root.name-form
+        ? clamp((root.name-natural-height - root.height) / root.name-gaps, 0px, 8px) : 0px;
+    private property <bool> compact: root.height < 280px && (root.name-form
+        ? root.height + 0.5px < root.name-natural-height - root.name-gaps * 8px
+        : root.transfer || (root.confirmation ? root.height + 0.5px < root.confirmation-height
+                                              : root.height + 0.5px < root.classic-height));
+    private property <length> vertical-inset: root.name-form ? max(4px, min(16px - root.tightened,
+        (root.height - header.regular-height - root.name-height - max(32px, Theme.control-height, cancel-button.min-height)
+            - 2 * root.row-spacing - root.name-gap) / 2))
+        : root.short-transfer ? 4px : root.form-padding(root.compact);
+    // The name field keeps the stock field's 32 px and the theme's control height; a
+    // form without a name gives the hidden field no room.
+    private property <length> name-height: !root.has-name ? 0px
+        : Theme.dialog-field-height;
+    // Enter asked for a confirmation that an empty name refused: the form says why
+    // under the field until a name is typed.
+    private property <bool> folder-label-fits: middle.visible-height >= root.name-height
+        + options-heading-measure.preferred-height + root.block-gap;
+    private property <bool> name-requested;
+    private property <bool> name-missing: root.name-requested && root.has-name && name.text == "";
+    private property <string> name-reason: root.creating-folder ? "Type the folder name or path first." : "Type the "
+        + (root.input-label == "" ? "name" : root.input-label.to-lowercase()) + " first.";
+    changed name-missing => {
+        if root.name-missing { root.reveal-middle(name-row.y, name.height + root.row-spacing + Theme.font-size * 3); }
+    }
+    private property <length> regular-row-spacing: 12px;
+    // At minimum height, reclaim vertical gaps so the link choice for a
+    // single-line Copy or Move fits without shrinking any control.
+    private property <bool> short-transfer: root.transfer && root.compact && root.height < 210px;
+    private property <length> row-spacing: root.short-transfer ? 3px : root.compact ? 4px
+        : root.regular-row-spacing - root.tightened;
+    // What the other forms' DialogText draws: the compact layout moves the warning into
+    // the summary, the regular layout shows it separately above.
+    private property <string> summary: (root.compact && root.warning != "" ? root.warning + "\n\n" : "") + root.body;
+    pure function form-padding(is-compact: bool) -> length {
+        return is-compact && !root.name-form ? 8px : 16px;
+    }
+    // The width DialogText draws the summary at: inside the form padding on both
+    // sides, the scroll bar's column, which the form's scroll view leaves free, and
+    // DialogText's 16px: its own bar's column and 2px.
+    pure function summary-width(is-compact: bool) -> length {
+        return max(1px, root.width - 2 * root.form-padding(is-compact)
+            - (root.name-form ? 0px : FluentScrollMetrics.overlay-size) - 16px);
+    }
+    // The Copy/Move form's spacing: 6 px inside a block (the first line and the field, a
+    // control and its note, the options' rows) and 16 px between the destination and the
+    // options. The compact layout tightens both gaps.
+    private property <length> block-gap: root.short-transfer ? 3px : root.compact ? 4px : 6px;
+    private property <length> section-gap: root.short-transfer ? 4px : root.compact ? 8px : 16px;
+    // The transfer form keeps a 16 px right inset for the bar and resize grip.
+    pure function content-width(is-compact: bool) -> length {
+        return max(1px, root.width - root.form-padding(is-compact) - 16px);
+    }
+    private property <bool> any-option: root.transfer || root.links-visible || root.option-visible
+        || root.extended-visible || root.streams-visible || root.wait-visible;
+    private property <string> verification-label: "Verify entire copied file with SHA-256 (recommended)";
+    private property <string> wait-label: "Wait for earlier transfers";
+    private property <string> extended-label: "Copy extended attributes and permissions";
+    private property <string> streams-label: "Ignore alternate data streams";
+    // The link choice's box is as wide as its longest entry: the Fluent box's 11 px
+    // padding on either side, its 12 px arrow and the 8 px before it, 12 px to spare, and
+    // its 160 px minimum.
+    private property <length> combo-width: max(160px,
+        max(first-choice-measure.preferred-width, second-choice-measure.preferred-width) + 54px);
+    private property <length> combo-height: max(32px, Theme.control-height);
+    // The tallest height the dialog asks for: 640 px, or sixteen lines of the font where
+    // that is taller (fonts differ in line height), so that its regular layout still fits
+    // without scrolling at 32 px.
+    private property <length> tallest-height: max(640px, 16 * Theme.text-line);
+    // The one note the Copy/Move form shows, first of: why Enter with an empty
+    // destination did nothing, why the form does not start (`warning`), and what keeping
+    // links does where none can be stored.
+    private property <string> note-text: root.name-missing ? root.name-reason
+        : root.warning != "" ? root.warning
+        : root.links-visible ? root.link-warning : "";
+    // A note about the link choice sits under it (in the regular layout); the others,
+    // and every note of the compact layout, under the destination, near the top.
+    private property <bool> links-note: root.transfer && root.note-text != "" && root.links-visible
+        && !root.name-missing && (root.warning == "" || root.warning-about-links);
+    private property <bool> note-under-links: root.links-note && !root.compact;
+    private property <bool> field-note: root.transfer && root.note-text != "" && !root.note-under-links;
+    // Notes about the link choice warn; the others refuse.
+    private property <bool> note-error: !root.links-note;
+    // A note's glyph, as FormNote sizes it, and the width that glyph and the note's insets
+    // take from its text (8 px before the glyph, after it and at the end).
+    private property <length> note-glyph: max(16px, round(Theme.font-size * 1.1 / 1px) * 1px);
+    private property <length> note-chrome: root.note-glyph + 24px;
+    changed note-text => {
+        if root.transfer && root.note-text != "" {
+            if root.note-under-links {
+                root.reveal-middle(options.y + links-box.y,
+                    links-box.height + root.block-gap + note-measure.preferred-height + 12px);
+            } else {
+                root.reveal-middle(name-row.y,
+                    name.height + root.block-gap + note-measure.preferred-height + 12px);
+            }
+            // The keyboard stays where it was: Slint drops the focus of a control
+            // scrolled out of view at the next key.
+            root.reveal-focused();
+        }
+    }
+    function reveal-middle(top: length, extent: length) {
+        if top < -middle.content-y { middle.content-y = -top; }
+        else if top + extent > -middle.content-y + middle.visible-height {
+            middle.content-y = middle.visible-height - top - extent;
+        }
+        middle.content-y = clamp(middle.content-y,
+            min(0px, middle.visible-height - middle.content-height), 0px);
+    }
+    function focus-name() {
+        root.reveal-middle(name-row.y + name-row.gap, name.height);
+        name.focus();
+    }
+    function focus-option() {
+        root.reveal-middle(options.y + option-box.y, option-box.height);
+        option.focus();
+    }
+    function focus-directory-links() {
+        root.reveal-middle(options.y + links-box.y + follow-links.y, follow-links.height);
+        follow-links.focus();
+    }
+    function reveal-verification() {
+        // With a large font the caption can exceed the viewport. Keep the indicator
+        // and its focus ring in view even where the full caption cannot fit.
+        root.reveal-middle(options.y + verify-box.y + verify.y + verify.height / 2 - 12px, 24px);
+    }
+    function focus-extended() {
+        root.reveal-middle(options.y + extended-box.y + extended-option.y + extended-option.height / 2 - 12px, 24px);
+        extended-option.focus();
+    }
+    function focus-streams() {
+        root.reveal-middle(options.y + streams-box.y + streams-option.y + streams-option.height / 2 - 12px, 24px);
+        streams-option.focus();
+    }
+    function focus-verification() {
+        root.reveal-verification();
+        verify.focus();
+    }
+    function focus-wait() {
+        root.reveal-middle(options.y + wait-box.y, wait-box.height);
+        wait-option.focus();
+    }
+    function reveal-focused() {
+        if name.has-focus || browse.has-focus { root.reveal-middle(name-row.y + name-row.gap, name.height); }
+        else if follow-links.has-focus { root.reveal-middle(options.y + links-box.y + follow-links.y, follow-links.height); }
+        else if option.has-focus { root.reveal-middle(options.y + option-box.y, option-box.height); }
+        else if extended-option.has-focus { root.reveal-middle(options.y + extended-box.y + extended-option.y + extended-option.height / 2 - 12px, 24px); }
+        else if streams-option.has-focus { root.reveal-middle(options.y + streams-box.y + streams-option.y + streams-option.height / 2 - 12px, 24px); }
+        else if verify.has-focus { root.reveal-verification(); }
+        else if wait-option.has-focus { root.reveal-middle(options.y + wait-box.y, wait-box.height); }
+    }
+    function focus-primary() {
+        // A Fluent button's zero-width focus point sits at its left edge.
+        // Keep keyboard input outside the scrolled content when that edge can
+        // be clipped; Slint drops keys before ancestor capture in that case.
+        primary-focus.focus();
+    }
+    // The form's own Tab cycle, in the order the controls are shown: 0 the header's
+    // close button, name, Browse, link choice, option, extended attributes, streams,
+    // verification, wait option, Cancel (9) and primary action (10).
+    pure function stop-available(stop: int) -> bool {
+        return stop == 0 ? header.close-focusable
+            : stop == 1 ? root.has-name && !root.picking-destination
+            : stop == 2 ? root.transfer && browse.enabled
+            : stop == 3 ? root.links-visible
+            : stop == 4 ? root.option-visible && root.option-enabled
+            : stop == 5 ? root.extended-visible
+            : stop == 6 ? root.streams-visible
+            : stop == 7 ? root.transfer
+            : stop == 8 ? root.wait-visible
+            : stop == 9 || (stop == 10 && confirm-button.enabled);
+    }
+    // The first stop at or after `start`, or -1. Cancel is always a stop.
+    pure function stop-from(start: int) -> int {
+        return start <= 0 && root.stop-available(0) ? 0
+            : start <= 1 && root.stop-available(1) ? 1
+            : start <= 2 && root.stop-available(2) ? 2
+            : start <= 3 && root.stop-available(3) ? 3
+            : start <= 4 && root.stop-available(4) ? 4
+            : start <= 5 && root.stop-available(5) ? 5
+            : start <= 6 && root.stop-available(6) ? 6
+            : start <= 7 && root.stop-available(7) ? 7
+            : start <= 8 && root.stop-available(8) ? 8
+            : start <= 9 ? 9
+            : start <= 10 && root.stop-available(10) ? 10 : -1;
+    }
+    // The last stop at or before `end`, or -1.
+    pure function stop-until(end: int) -> int {
+        return end >= 10 && root.stop-available(10) ? 10
+            : end >= 9 ? 9
+            : end >= 8 && root.stop-available(8) ? 8
+            : end >= 7 && root.stop-available(7) ? 7
+            : end >= 6 && root.stop-available(6) ? 6
+            : end >= 5 && root.stop-available(5) ? 5
+            : end >= 4 && root.stop-available(4) ? 4
+            : end >= 3 && root.stop-available(3) ? 3
+            : end >= 2 && root.stop-available(2) ? 2
+            : end >= 1 && root.stop-available(1) ? 1
+            : end >= 0 && root.stop-available(0) ? 0 : -1;
+    }
+    pure function focused-stop() -> int {
+        return header.close-has-focus ? 0 : name.has-focus ? 1 : browse.has-focus ? 2
+            : follow-links.has-focus ? 3 : option.has-focus ? 4
+            : extended-option.has-focus ? 5 : streams-option.has-focus ? 6
+            : verify.has-focus ? 7 : wait-option.has-focus ? 8
+            : cancel-button.has-focus ? 9 : primary-focus.has-focus ? 10 : -1;
+    }
+    function focus-stop(stop: int) {
+        if stop == 0 { header.focus-close(); }
+        else if stop == 1 { root.focus-name(); }
+        else if stop == 2 { root.reveal-middle(name-row.y + name-row.gap, name.height); browse.focus(); }
+        else if stop == 3 { root.focus-directory-links(); }
+        else if stop == 4 { root.focus-option(); }
+        else if stop == 5 { root.focus-extended(); }
+        else if stop == 6 { root.focus-streams(); }
+        else if stop == 7 { root.focus-verification(); }
+        else if stop == 8 { root.focus-wait(); }
+        else if stop == 10 { root.focus-primary(); }
+        else { cancel-button.focus(); }
+    }
+    // Tab and Shift+Tab move to the next or previous stop and wrap around.
+    function move-focus(forward: bool) {
+        let current = root.focused-stop();
+        let next = forward ? root.stop-from(current + 1) : root.stop-until(current - 1);
+        root.focus-stop(next >= 0 ? next : forward ? root.stop-from(0) : root.stop-until(10));
+    }
+    // Size the initial presentation from its actual wrapped text, measured at the
+    // regular layout's width: the compact layout follows the height it decides.
+    // Resizing remains independent in DialogFrame; editing never recreates the input.
+    out property <length> preferred-dialog-height: root.transfer ? root.transfer-height
+        : root.folder-form ? root.folder-height
+        : root.confirmation ? root.confirmation-height : root.classic-height;
+    private property <length> folder-height: 2 * root.form-padding(false) + header.regular-height
+        + 2 * root.regular-row-spacing + options-heading-measure.preferred-height + 6px
+        + root.name-height + 8px + location-measure.preferred-height
+        + (root.name-missing ? 6px + max(root.note-glyph, note-measure.preferred-height) + 12px : 0px)
+        + max(32px, Theme.control-height, cancel-button.min-height);
+    // A confirmation in its regular layout: the padding, the header and the gaps around
+    // the middle, the question, warning and details at the regular width, and the actions
+    // (as tall as Cancel: the primary action's size follows `compact`, which follows this).
+    private property <length> confirmation-height: clamp(
+        2 * root.form-padding(false) + header.regular-height + 2 * root.regular-row-spacing
+        + confirmation-measure.preferred-height
+        + max(32px, Theme.control-height, cancel-button.min-height),
+        180px, root.tallest-height);
+    // A single-field form (Rename) in its regular layout, block by block as the form lays
+    // it out: the padding, the header and the gaps around the middle; the summary (a
+    // warning included, as `summary-measure` counts it); the field's label and the field,
+    // each with the gap above it; and the actions' row. Nothing is left over below the
+    // field, and nothing is missing above it.
+    private property <length> classic-height: clamp(
+        2 * root.form-padding(false) + header.regular-height + 2 * root.regular-row-spacing
+        + min(280px, summary-measure.preferred-height)
+        + (root.has-name ? root.regular-row-spacing + root.name-height : 0px)
+        + (root.has-name && root.input-label != ""
+            ? root.regular-row-spacing + input-label-measure.preferred-height : 0px)
+        + max(32px, Theme.control-height, cancel-button.min-height),
+        180px, root.tallest-height);
+    // The Copy/Move form in its regular layout, block by block as the form lays it out:
+    // the padding, the header and the gaps around the middle; the first line and its
+    // gap, the field and its note; the options' heading after its gap, then each shown
+    // row with the gap above it; and the actions' row.
+    // The extended attributes and streams check boxes, beyond the tallest height as the
+    // verification row is.
+    private property <length> extras-rows-height:
+        (root.extended-visible ? 6px + max(Theme.control-height, extended-caption-measure.preferred-height) : 0px)
+        + (root.streams-visible ? 6px + max(Theme.control-height, streams-caption-measure.preferred-height) : 0px);
+    // A rule above the verification option, where options of what is copied are shown
+    // above it. It is drawn inside the options' gap, taking no height of its own, so that
+    // the column keeps one gap (the polish gate's U-K39).
+    private property <bool> verify-ruled: root.transfer
+        && (root.links-visible || root.option-visible || root.extended-visible || root.streams-visible);
+    private property <length> verification-row-height:
+        6px + max(Theme.control-height, verification-caption-measure.preferred-height);
+    private property <length> transfer-height: clamp(
+        2 * root.form-padding(false) + header.regular-height + 2 * root.regular-row-spacing
+        + first-line-measure.preferred-height + 6px + root.name-height
+        + (root.transfer && root.note-text != "" && !root.links-note
+            ? 6px + max(root.note-glyph, note-measure.preferred-height) + 12px : 0px)
+        + (root.any-option ? 16px + options-heading-measure.preferred-height : 0px)
+        + (root.links-visible ? 6px + root.combo-height
+            + (root.links-note ? 6px + max(root.note-glyph, note-measure.preferred-height) + 12px : 0px) : 0px)
+        + (root.option-visible ? 6px + max(Theme.control-height, option-caption-measure.preferred-height) : 0px)
+        + root.extras-rows-height
+        + root.verification-row-height
+        + (root.wait-visible ? 6px + max(Theme.control-height, wait-caption-measure.preferred-height) : 0px)
+        + max(32px, Theme.control-height, cancel-button.min-height, confirm-button.preferred-height),
+        220px, root.tallest-height + root.verification-row-height + root.extras-rows-height);
+    // The dialog height counts the summary at its regular-layout width, a warning
+    // included as the compact layout draws it (standing in for the separate warning
+    // text). It cannot follow `compact`, which depends on that height.
+    summary-measure := Text {
+        visible: false; accessible-role: none;
+        width: root.summary-width(false);
+        text: (root.warning != "" ? root.warning + "\n\n" : "") + root.body;
+        font-size: Theme.font-size; wrap: word-wrap;
+    }
+    // The summary box fits exactly what DialogText draws, in either layout; nothing
+    // that decides the dialog height reads this measure.
+    drawn-summary := Text {
+        visible: false; accessible-role: none;
+        width: root.summary-width(root.compact);
+        text: root.summary;
+        font-size: Theme.font-size; wrap: word-wrap;
+    }
+    // The single-field form's label above its field, as the regular layout draws it.
+    input-label-measure := Text {
+        visible: false; accessible-role: none;
+        text: root.input-label; font-size: Theme.font-size;
+    }
+    // The Copy/Move form's texts at the regular layout's width (a note's glyph and
+    // insets take `note-chrome` of it; a note under the destination and one under the
+    // link box are equally wide).
+    first-line-measure := Text {
+        visible: false; accessible-role: none;
+        width: root.content-width(false);
+        text: root.body; font-size: Theme.font-size; wrap: word-wrap;
+    }
+    note-measure := Text {
+        visible: false; accessible-role: none;
+        width: max(1px, root.content-width(false) - root.note-chrome);
+        text: root.note-text; font-size: Theme.font-size; wrap: word-wrap;
+    }
+    options-heading-measure := Text {
+        visible: false; accessible-role: none;
+        text: "Options"; font-size: Theme.font-size; font-weight: 600;
+    }
+    location-measure := Text {
+        visible: false; accessible-role: none;
+        text: "Location"; font-size: Theme.small-font;
+    }
+    first-choice-measure := Text {
+        visible: false; accessible-role: none;
+        text: root.link-choices[0]; font-size: Theme.font-size;
+    }
+    second-choice-measure := Text {
+        visible: false; accessible-role: none;
+        text: root.link-choices[1]; font-size: Theme.font-size;
+    }
+    // A check box's caption wraps beside its 24 px box and 6 px gap.
+    option-caption-measure := Text {
+        visible: false; accessible-role: none;
+        width: max(1px, root.content-width(false) - 30px);
+        text: root.option-label; font-size: Theme.font-size; wrap: word-wrap;
+    }
+    verification-caption-measure := Text {
+        visible: false; accessible-role: none;
+        width: max(1px, root.content-width(false) - 30px);
+        text: root.verification-label; font-size: Theme.font-size; wrap: word-wrap;
+    }
+    extended-caption-measure := Text {
+        visible: false; accessible-role: none;
+        width: max(1px, root.content-width(false) - 30px);
+        text: root.extended-label; font-size: Theme.font-size; wrap: word-wrap;
+    }
+    streams-caption-measure := Text {
+        visible: false; accessible-role: none;
+        width: max(1px, root.content-width(false) - 30px);
+        text: root.streams-label; font-size: Theme.font-size; wrap: word-wrap;
+    }
+    wait-caption-measure := Text {
+        visible: false; accessible-role: none;
+        width: max(1px, root.content-width(false) - 30px);
+        text: root.wait-label; font-size: Theme.font-size; wrap: word-wrap;
+    }
+    background: Theme.surface; border-color: Theme.active-frame; border-width: 1px; border-radius: 6px;
+    public function begin() {
+        middle.content-y = 0px;
+        root.name-requested = false;
+        name.text = root.initial-name;
+        if root.has-name { root.focus-name(); name.set-selection-offsets(0, root.selection-end); }
+        else { root.focus-primary(); }
+    }
+    scope := FocusScope {
+        capture-key-pressed(event) => {
+            if event.text == Key.Escape { root.cancel(); return accept; }
+            // A held key confirms nothing: only a new press answers a question.
+            if event.repeat && ((event.text == Key.Return && !cancel-button.has-focus)
+                    || (event.text == Key.Space && primary-focus.has-focus)) {
+                return accept;
+            }
+            // Enter confirms from the input, option or primary action. Keep
+            // focused Cancel and the header close button's own key handlers.
+            if (event.text == Key.Return && (primary-focus.has-focus || (name.has-focus && !root.replace-armed)
+                    || option.has-focus || extended-option.has-focus || streams-option.has-focus
+                    || follow-links.has-focus || verify.has-focus || wait-option.has-focus || confirm-button.has-focus))
+                || (event.text == Key.Space && primary-focus.has-focus) {
+                if confirm-button.enabled { root.confirm(name.text); }
+                // An empty name cannot be confirmed: say so, where it is typed.
+                else if root.has-name && name.text == "" { root.name-requested = true; root.focus-name(); }
+                return accept;
+            }
+            // Enter in the name field of an armed replacement waits for the button.
+            if event.text == Key.Return && name.has-focus { return accept; }
+            if event.text == Key.Tab || event.text == Key.Backtab {
+                root.move-focus(!event.modifiers.shift && event.text != Key.Backtab);
+                return accept;
+            }
+            reject
+        }
+        VerticalLayout {
+            padding: root.form-padding(root.compact);
+            padding-top: root.vertical-inset;
+            padding-bottom: root.vertical-inset;
+            spacing: root.row-spacing;
+            header := DialogHeader {
+                title: root.title; native-icon: root.native-icon; fallback-icon: root.fallback-icon;
+                // Compress the heading only if a full field and both actions
+                // would otherwise no longer fit in the viewport.
+                compact: root.name-form ? root.height < header.regular-height + root.name-height
+                    + max(32px, Theme.control-height, cancel-button.min-height) + root.name-gap + 16px
+                    : root.compact;
+                available-height: root.name-form ? 0px : root.height;
+                // Reserve the icon, close button and gaps before fitting the title.
+                text-size: root.name-form ? min(Theme.font-size * 1.2,
+                    max(14px, floor(Theme.font-size * 1.2 / 1px
+                        * max(1px, root.width - 84px - max(30px, Theme.font-size + 8px))
+                        / max(1px, title-measure.preferred-width)) * 1px)) : Theme.font-size * 1.2;
+                foreground: root.dangerous ? Theme.error-text : Theme.text;
+                close => { root.cancel(); }
+                dragged(dx, dy) => { root.move-dialog(dx, dy); }
+            }
+            middle := VScrollView {
+                min-height: 0px; min-width: 0px; vertical-stretch: 1;
+                // Use the outer inset for the bar so confirmations wrap at
+                // the same width as the summary used to size their dialog.
+                scrollbar-room: root.name-form || root.transfer || root.confirmation
+                    ? root.form-padding(root.compact) - 2px : 0px;
+                content-width: self.visible-width;
+                content-height: max(self.visible-height, form.min-height);
+                changed height => { root.reveal-focused(); }
+                changed content-height => { root.reveal-focused(); }
+                form := VerticalLayout {
+                    height: middle.content-height;
+                    // Every form spaces its blocks itself, each block carrying its gap, so
+                    // a block that a form leaves out (the Copy/Move options in Rename) adds
+                    // no gap either; a confirmation has one block.
+                    spacing: 0px; alignment: start;
+                    if root.classic && root.warning != "" && !root.compact : VerticalLayout {
+                        padding-bottom: root.row-spacing;
+                        Text {
+                            text: root.warning; color: Theme.error-text; font-weight: 600;
+                            font-size: Theme.font-size; wrap: word-wrap;
+                        }
+                    }
+                    if root.confirmation : ConfirmationSummary {
+                        question: root.question; warning: root.warning; danger: root.dangerous;
+                        details: root.details; labels: root.detail-labels; compact: root.compact;
+                        path-parts: root.path-parts;
+                    }
+                    if !root.transfer && !root.confirmation && !root.folder-form : Rectangle {
+                        height: min(280px, drawn-summary.preferred-height);
+                        background: transparent; clip: true;
+                        DialogText {
+                            x: 0px;
+                            y: 0px; width: parent.width; height: parent.height;
+                            text: root.summary;
+                            min-height: 0px;
+                        }
+                    }
+                    // Copy/Move: what is copied, ending where the destination field
+                    // takes over ("Copy “report.pdf” (1.2 MiB) to:").
+                    if root.transfer : VerticalLayout {
+                        padding-bottom: root.block-gap;
+                        Text {
+                            text: root.body; color: Theme.text;
+                            font-size: Theme.font-size; wrap: word-wrap;
+                            // Every wrapped line counts in the scrolled extent.
+                            min-height: self.preferred-height;
+                            accessible-description: root.body-hint;
+                            Tip { text: root.body-hint; }
+                        }
+                    }
+                    if !root.transfer && !root.folder-form && root.has-name && root.input-label != "" && !root.compact : VerticalLayout {
+                        padding-top: root.row-spacing;
+                        Text {
+                            text: root.input-label; color: Theme.text; font-size: Theme.font-size;
+                        }
+                    }
+                    if root.folder-form && root.folder-label-fits : VerticalLayout {
+                        padding-bottom: root.block-gap;
+                        Text {
+                            text: root.input-label; color: Theme.strong-text;
+                            font-size: Theme.font-size; font-weight: 600;
+                        }
+                    }
+                    // The themed field: its selected text uses the theme's selection
+                    // colours, which the stock LineEdit does not let a host set.
+                    name-row := Rectangle {
+                        // On initial reveal, show whole lines of the current path above
+                        // the edit. The scroll view still holds the entire description.
+                        private property <length> line: max(1px, input-label-measure.preferred-height);
+                        private property <length> room: max(0px, middle.visible-height - root.name-height - root.name-gap);
+                        out property <length> gap: root.name-gap + (root.name-form && root.classic && root.compact
+                            && drawn-summary.preferred-height > self.room
+                            ? self.room - floor(self.room / self.line) * self.line : 0px);
+                        visible: root.has-name; height: root.name-height + self.gap;
+                        // Only transfers have a Browse button. Hiding a fixed-width
+                        // child in a layout would still reserve its column.
+                        name := ThemedLineEdit {
+                            x: 0px; y: name-row.gap; height: root.name-height;
+                            width: root.transfer ? max(0px, middle.visible-width - browse.width - 6px)
+                                : middle.visible-width;
+                            clear-button: true; enabled: !root.picking-destination;
+                            placeholder-text: root.creating-folder ? "Name or nested path" : "";
+                            accessible-label: root.input-label == "" ? root.title : root.input-label;
+                            accessible-description: root.name-missing ? root.name-reason
+                                : root.field-note && !root.links-note ? root.note-text : "";
+                            edited(text) => { if root.transfer { root.destination-edited(text); } }
+                            changed has-focus => { if self.has-focus { root.reveal-middle(name-row.y + name-row.gap, self.height); } }
+                            // Enter here is the scope's: its capture-key-pressed confirms, or
+                            // waits for the button of an armed replacement.
+                        }
+                        // A field's Browse button: the drawn folder-with-ellipsis icon, centred,
+                        // as in Checksums and Find (a font's "…" sits off the button's centre).
+                        browse := FieldButton {
+                            visible: root.transfer; enabled: root.transfer && !root.picking-destination;
+                            x: root.transfer ? name.width + 6px : 0px; y: root.name-gap;
+                            text: "Browse…"; fallback-icon: FallbackIcons.browse;
+                            hint: "Browse for the destination folder.";
+                            width: root.name-height; height: root.name-height;
+                            accessible-label: "Browse for destination folder";
+                            clicked => { root.browse-destination(name.text); }
+                        }
+                    }
+                    if !root.transfer && !root.folder-form && root.name-missing : VerticalLayout {
+                        padding-top: root.row-spacing;
+                        Text {
+                            text: root.name-reason; color: Theme.error-text;
+                            font-size: Theme.font-size; wrap: word-wrap;
+                        }
+                    }
+                    if root.field-note || (root.folder-form && root.name-missing) : VerticalLayout {
+                        padding-top: root.block-gap;
+                        FormNote { text: root.note-text; error: root.note-error; }
+                    }
+                    if root.folder-form : HorizontalLayout {
+                        // Do not expose a sliver of the next row at the largest font.
+                        padding-top: !root.folder-label-fits && !root.name-missing
+                            ? max(4px, middle.visible-height - root.name-height) : root.compact ? 4px : 8px;
+                        spacing: 8px; alignment: start;
+                        Text {
+                            text: "Location"; color: Theme.muted-text; font-size: Theme.small-font;
+                        }
+                        PathTrailText {
+                            horizontal-stretch: 1;
+                            parts: root.path-parts; text: root.folder-location;
+                            foreground: Theme.secondary-text; font-size: Theme.small-font;
+                            Tip { text: root.folder-location; }
+                        }
+                    }
+                    // Copy/Move: the options, one group in one column under its heading,
+                    // every control at the form's left edge. The link box has no caption:
+                    // both its entries name links, and its accessible name is "Links". A
+                    // form without options keeps no room for it.
+                    options := VerticalLayout {
+                        // Each row carries the gap above it, so a row left out keeps
+                        // no gap either.
+                        padding-top: root.any-option ? root.section-gap : 0px;
+                        if root.any-option : Text {
+                            text: "Options"; color: Theme.strong-text;
+                            font-size: Theme.font-size; font-weight: 600;
+                            min-height: self.preferred-height;
+                        }
+                        links-box := Rectangle {
+                            visible: root.links-visible;
+                            height: root.links-visible ? root.block-gap + root.combo-height : 0px;
+                            follow-links := HintedComboBox {
+                                x: 0px; y: root.block-gap;
+                                width: min(root.combo-width, parent.width);
+                                height: root.combo-height;
+                                model: root.link-choices;
+                                current-index <=> root.link-choice;
+                                hint: root.link-hint;
+                                enabled: root.links-visible;
+                                accessible-label: "Links";
+                                accessible-description: root.link-warning != "" ? root.link-warning : root.link-reason;
+                                selected => { root.link-chosen(self.current-index); }
+                                changed has-focus => { if self.has-focus { root.reveal-middle(options.y + links-box.y + self.y, self.height); } }
+                            }
+                        }
+                        if root.note-under-links : VerticalLayout {
+                            padding-top: root.block-gap;
+                            FormNote { text: root.note-text; error: false; }
+                        }
+                        option-box := Rectangle {
+                            visible: root.option-visible;
+                            height: root.option-visible ? root.block-gap + option.height : 0px;
+                            option := WrappingCheckBox {
+                                x: 0px; y: root.block-gap;
+                                width: parent.width;
+                                text: root.option-label; hint: root.option-hint;
+                                enabled: root.option-visible && root.option-enabled;
+                                checked <=> root.option-checked;
+                                changed has-focus => { if self.has-focus { root.reveal-middle(options.y + option-box.y, option-box.height); } }
+                            }
+                        }
+                        extended-box := Rectangle {
+                            visible: root.extended-visible;
+                            height: root.extended-visible ? root.block-gap + extended-option.height : 0px;
+                            extended-option := WrappingCheckBox {
+                                x: 0px; y: root.block-gap;
+                                width: parent.width;
+                                text: root.extended-label;
+                                hint: "Also give each copy its source's extended attributes, owner, group and permissions (Windows: NTFS extended attributes and the permissions set on the item itself, while inherited ones come from the destination folder; Linux: extended attributes and ACLs). Another owner needs administrator rights. When cleared, a file whose extended attributes would be lost is asked about first. What the destination cannot take is a warning of the job.";
+                                enabled: root.extended-visible;
+                                checked <=> root.extended-checked;
+                                changed has-focus => { if self.has-focus { root.reveal-middle(options.y + extended-box.y + extended-option.y + extended-option.height / 2 - 12px, 24px); } }
+                            }
+                        }
+                        streams-box := Rectangle {
+                            visible: root.streams-visible;
+                            height: root.streams-visible ? root.block-gap + streams-option.height : 0px;
+                            streams-option := WrappingCheckBox {
+                                x: 0px; y: root.block-gap;
+                                width: parent.width;
+                                text: root.streams-label;
+                                hint: "Copy only each file's main data, without its alternate data streams (NTFS), for a copy without them or a faster copy to a slow share. When cleared, streams are copied; where the destination cannot store them the file is asked about first, and a download's Zone.Identifier mark is left behind without asking.";
+                                enabled: root.streams-visible;
+                                checked <=> root.streams-ignored;
+                                changed has-focus => { if self.has-focus { root.reveal-middle(options.y + streams-box.y + streams-option.y + streams-option.height / 2 - 12px, 24px); } }
+                            }
+                        }
+                        verify-box := Rectangle {
+                            visible: root.transfer;
+                            height: root.transfer ? root.block-gap + verify.height : 0px;
+                            // A rule parts what is copied from how the copy is checked.
+                            if root.verify-ruled : Rectangle {
+                                x: 0px; y: floor((root.block-gap - 1px) / 2 / 1px) * 1px; width: parent.width; height: 1px;
+                                background: Theme.frame;
+                            }
+                            verify := WrappingCheckBox {
+                                x: 0px; y: root.block-gap;
+                                width: parent.width;
+                                text: root.verification-label;
+                                hint: "When cleared, verify the length and the first, middle and last 64 KiB. Files up to 192 KiB are compared entirely. Bytes between samples are not checked.";
+                                enabled: root.transfer;
+                                checked <=> root.full-verification;
+                                changed has-focus => { if self.has-focus { root.reveal-verification(); } }
+                            }
+                        }
+                        wait-box := Rectangle {
+                            visible: root.wait-visible;
+                            height: root.wait-visible ? root.block-gap + wait-option.height : 0px;
+                            wait-option := WrappingCheckBox {
+                                x: 0px; y: root.block-gap;
+                                width: parent.width;
+                                text: root.wait-label;
+                                hint: "Start only after the Copy and Move jobs that are unfinished when you confirm. Later jobs and Delete do not hold it back.";
+                                enabled: root.wait-visible;
+                                checked <=> root.wait-checked;
+                                changed has-focus => { if self.has-focus { root.reveal-middle(options.y + wait-box.y, wait-box.height); } }
+                            }
+                        }
+                    }
+                }
+            }
+            // The compact layout's narrower padding would put the primary action against
+            // the resize grip in the corner: the actions keep 16 px from the right edge.
+            HorizontalLayout {
+                spacing: 8px;
+                alignment: root.name-form ? end : stretch;
+                padding-right: root.compact ? 16px - root.form-padding(true) : 0px;
+                cancel-button := HintedActionButton {
+                    compact: root.narrow-actions; text-only: root.narrow-actions; font-size: root.action-size;
+                    text: "Cancel"; hint: "Leave files unchanged (Escape)."; clicked => { root.cancel(); } }
+                confirm-room := Rectangle {
+                    // The primary action with its caption: its padding, glyph and caption as
+                    // the button lays them out. Narrower room shows Copy's or Move's glyph
+                    // alone (see below).
+                    private property <length> captioned: max(32px, (confirm-button.compact ? 8px : 24px)
+                        + (root.narrow-actions ? 0px : round(Theme.icon-size / 1phx) * 1phx + 4px)
+                        + ceil(confirm-measure.preferred-width / 1px) * 1px);
+                    horizontal-stretch: root.name-form ? 0 : 1; min-width: 0px;
+                    preferred-width: root.name-form ? self.captioned : 0px;
+                    confirm-measure := ActionCaptionMeasure { x: 0px; y: 0px; primary: true; text: root.confirm-text; font-size: root.action-size; }
+                    height: max(32px, Theme.control-height + (root.compact && !root.name-form ? 12px : 0px), confirm-button.preferred-height);
+                    primary-scroll := HScrollView {
+                        // Positioned, so that its minimum size stays out of the parent's layout info.
+                        x: 0px; y: 0px; width: parent.width; height: parent.height;
+                        // A caption wider than its room pans with the wheel; a bar would
+                        // cover the button.
+                        horizontal-scrollbar-policy: always-off;
+                        HorizontalLayout { alignment: end;
+                            confirm-button := HintedActionButton {
+                                primary: true; destructive: root.dangerous;
+                                // The operation's own glyph, as in the dialog header; a
+                                // compact form trims the padding that the glyph needs. A
+                                // confirmation keeps its caption's padding.
+                                fallback-icon: root.fallback-icon; compact: root.narrow-actions || (root.compact && !root.confirmation);
+                                text-only: root.narrow-actions; font-size: root.action-size;
+                                // Other forms keep their (longer) caption and scroll it instead.
+                                glyph-only: root.transfer && confirm-room.width + 0.5px < confirm-room.captioned;
+                                text: root.confirm-text; enabled: root.confirm-enabled && (!root.has-name || name.text != "");
+                                accessible-role: none;
+                                // Copy/Move: what the job verifies, which its policy says.
+                                hint: root.transfer && root.policy != "" ? root.policy
+                                    : !root.dangerous ? root.confirm-text
+                                    : root.has-name ? "Replace the existing file with an empty file."
+                                    : "Permanently delete the confirmed targets. This cannot be undone.";
+                                clicked => { primary-focus.focus(); root.confirm(name.text); }
+                            }
+                        }
+                    }
+                    primary-focus := FocusScope {
+                        x: max(0px, parent.width - confirm-button.width);
+                        width: min(parent.width, confirm-button.width); height: parent.height;
+                        enabled: confirm-button.enabled;
+                        focus-on-click: false; focus-on-tab-navigation: false;
+                        // This stationary semantic button owns keyboard focus
+                        // and accessibility; the native caption owns pointer input.
+                        accessible-role: button;
+                        accessible-label: root.confirm-text;
+                        accessible-enabled: confirm-button.enabled;
+                        accessible-action-default => { if confirm-button.enabled { primary-focus.focus(); root.confirm(name.text); } }
+                    }
+                    Rectangle {
+                        x: primary-focus.x;
+                        width: primary-focus.width; height: parent.height;
+                        background: transparent; border-radius: 3px;
+                        border-width: primary-focus.has-focus ? 2px : 0px;
+                        border-color: confirm-button.focus-border; accessible-role: none;
+                    }
+                }
+            }
+        }
+    }
+    // The confirmation at the regular layout's width; nothing it measures follows `compact`.
+    // After the form, so that a search for a shown text meets the shown one first.
+    confirmation-measure := ConfirmationSummary {
+        visible: false; accessible-role: none;
+        x: 0px; y: 0px; width: root.content-width(false);
+        // Empty in other forms: its hidden texts must not stand in for the shown ones.
+        question: root.question; warning: root.confirmation ? root.warning : ""; danger: root.dangerous;
+        details: root.details; labels: root.detail-labels; path-parts: root.path-parts;
+    }
+}

@@ -1,0 +1,160 @@
+import { ScrollStrip } from "scroll-strip.slint";
+import { Theme } from "theme.slint";
+import { Tip } from "controls.slint";
+import { DetailRow } from "navigation-models.slint";
+import { NameText } from "path-text.slint";
+
+component DetailField inherits Rectangle {
+    in property <DetailRow> field;
+    in property <int> revision;
+    in property <bool> primary;
+    out property <length> natural-width: value.preferred-width + 16px;
+    callback copy-field(string);
+    private property <string> copy-hint: "Click to copy this value."
+        + (field.label == "Name" ? "\nRight-click or Ctrl+click to copy the full path when a native path is available." : "");
+    background: area.has-hover ? Theme.hover : transparent;
+    border-width: 1px;
+    border-color: focus.has-focus ? Theme.active-frame : transparent;
+    accessible-role: button;
+    accessible-label: field.label + ": " + field.value + ". Copy to clipboard";
+    accessible-description: (field.explanation == "" ? "" : field.explanation + "\n") + root.copy-hint;
+    accessible-action-default => { root.copy-field(field.identity); }
+    forward-focus: focus;
+    value := Text {
+        x: 7px; width: max(0px, parent.width - 14px); height: parent.height;
+        // A name stays left to right; other values (sizes, dates) are shown as they are.
+        text: field.label == "Name" ? NameText.ltr(field.value) : field.value;
+        accessible-label: field.value; font-size: Theme.small-font;
+        color: root.primary ? Theme.text : Theme.secondary-text;
+        vertical-alignment: center; overflow: elide;
+    }
+    // The first field has no separator. A transparent one paints nothing and
+    // needs no generated component per field.
+    Rectangle {
+        x: 0px; y: 5px; width: 1px; height: max(0px, parent.height - 10px);
+        background: root.primary ? transparent : Theme.frame;
+    }
+    // A click copies and leaves keyboard focus where it was (normally the file list),
+    // as the path bar's right click does; only Tab moves focus here.
+    focus := FocusScope {
+        focus-on-click: false;
+        key-pressed(event) => {
+            if !event.modifiers.control && !event.modifiers.alt
+                && !event.modifiers.shift && !event.modifiers.meta
+                && (event.text == Key.Return || event.text == Key.Space) {
+                root.copy-field(field.identity); return accept;
+            }
+            reject
+        }
+        area := TouchArea {
+            private property <string> pressed-id;
+            private property <int> pressed-revision;
+            private property <bool> pressed-full-path;
+            // A right click on the name copies the full path, as Ctrl+click does. It counts
+            // when it is released over the field that it pressed, before the model changes.
+            private property <string> right-pressed-id;
+            private property <int> right-pressed-revision;
+            pointer-event(event) => {
+                if event.kind == PointerEventKind.down && event.button == PointerEventButton.left {
+                    self.pressed-id = field.identity;
+                    self.pressed-revision = root.revision;
+                    self.pressed-full-path = event.modifiers.control && field.label == "Name";
+                } else if event.kind == PointerEventKind.down && event.button == PointerEventButton.right {
+                    self.right-pressed-id = field.label == "Name" ? field.identity : "";
+                    self.right-pressed-revision = root.revision;
+                } else if event.kind == PointerEventKind.up && event.button == PointerEventButton.right {
+                    if self.right-pressed-id != "" && self.right-pressed-id == field.identity
+                        && self.right-pressed-revision == root.revision
+                        && self.mouse-x >= 0px && self.mouse-x < self.width
+                        && self.mouse-y >= 0px && self.mouse-y < self.height {
+                        root.copy-field("path:" + self.right-pressed-id);
+                    }
+                    self.right-pressed-id = "";
+                } else if event.kind == PointerEventKind.cancel {
+                    self.pressed-id = "";
+                    self.right-pressed-id = "";
+                }
+            }
+            clicked => {
+                if self.pressed-id == field.identity && self.pressed-revision == root.revision {
+                    root.copy-field(self.pressed-full-path ? "path:" + self.pressed-id : self.pressed-id);
+                }
+            }
+        }
+    }
+    Tip {
+        text: field.label + ": " + field.value
+            + (field.explanation == "" ? "" : "\n" + field.explanation)
+            + "\n" + root.copy-hint;
+    }
+}
+
+// Give the filename (or selection summary) its natural width first. Other
+// details use the remainder; their clipping never changes the clipboard value.
+export component PanelDetails inherits Rectangle {
+    in property <[DetailRow]> model;
+    in property <string> free-space;
+    callback copy-field(string);
+    private property <int> revision;
+    private property <length> remaining: max(0px, root.width - primary.width - 2px);
+    changed model => { root.revision += 1; }
+    height: Theme.status-height;
+    background: Theme.secondary-surface;
+    Rectangle { x: 0px; y: 0px; width: parent.width; height: 1px; background: Theme.frame; }
+    primary := DetailField {
+        x: 1px; y: 1px; height: root.height - 2px;
+        width: root.model.length == 0 ? 0px : min(self.natural-width, max(0px, root.width - 2px));
+        visible: root.model.length > 0;
+        field: root.model[0]; revision: root.revision; primary: true;
+        copy-field(identity) => { root.copy-field(identity); }
+    }
+    capacity := Rectangle {
+        width: root.free-space == "" ? 0px
+            : min(root.remaining, min(root.width * 0.38, capacity-text.preferred-width + 16px));
+        x: root.width - self.width; y: 1px; height: root.height - 1px;
+        clip: true;
+        visible: self.width > 16px;
+        background: capacity-area.has-hover ? Theme.hover : Theme.secondary-surface;
+        accessible-role: button;
+        accessible-label: root.free-space + ". Copy to clipboard";
+        accessible-action-default => { root.copy-field("capacity:" + root.free-space); }
+        Rectangle { x: 0px; y: 5px; width: 1px; height: parent.height - 10px; background: Theme.frame; }
+        capacity-text := Text {
+            x: 8px; width: max(0px, parent.width - 16px); height: parent.height;
+            text: root.free-space; font-size: Theme.small-font; color: Theme.secondary-text;
+            horizontal-alignment: right; vertical-alignment: center; overflow: elide;
+            accessible-role: text; accessible-label: root.free-space;
+        }
+        capacity-area := TouchArea {
+            private property <string> pressed-value;
+            pointer-event(event) => {
+                if event.kind == PointerEventKind.down && event.button == PointerEventButton.left {
+                    self.pressed-value = root.free-space;
+                }
+            }
+            clicked => {
+                if self.pressed-value == root.free-space { root.copy-field("capacity:" + self.pressed-value); }
+            }
+        }
+        Tip { text: root.free-space + "\nClick to copy this value."; }
+    }
+    strip := ScrollStrip {
+        x: primary.x + primary.width; y: 1px;
+        width: max(0px, root.remaining - capacity.width); height: parent.height - 2px;
+        mouse-drag-pan-enabled: true;
+        HorizontalLayout {
+            spacing: 0px; alignment: start;
+            for field[index] in root.model : DetailField {
+                // Whole fields only: one that an edge of the strip would cut shows once
+                // scrolling brings all of it into view. A field wider than the strip
+                // is shortened to it; its tooltip holds the whole value.
+                visible: index > 0 && self.width > 0px && self.x + strip.content-x >= -0.5px
+                    && self.x + strip.content-x + self.width <= strip.visible-width + 0.5px;
+                width: index == 0 ? 0px : min(self.natural-width, strip.visible-width);
+                height: Theme.status-height - 2px;
+                field: field; revision: root.revision;
+                copy-field(identity) => { root.copy-field(identity); }
+            }
+        }
+    }
+}

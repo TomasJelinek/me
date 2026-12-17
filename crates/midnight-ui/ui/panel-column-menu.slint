@@ -1,0 +1,78 @@
+import { MenuCheck } from "checksum-controls.slint";
+import { PanelChoices } from "select-mask-dialog.slint";
+import { Theme } from "theme.slint";
+import { TooltipPlacement } from "tooltip-placement.slint";
+
+export component PanelColumnMenu inherits Rectangle {
+    private property <length> menu-x;
+    private property <length> menu-y;
+    private property <length> row-height: max(Theme.control-height, Theme.text-line + 8px);
+    private property <int> current;
+    private property <[string]> columns: ["Attributes", "Creation time", "File type", "Link target"];
+    private property <[bool]> shown: [PanelChoices.show-attributes-column, PanelChoices.show-creation-time-column,
+        PanelChoices.show-file-type-column, PanelChoices.show-link-target-column];
+    callback opening();
+    callback dismissed();
+    public function open(x: length, y: length) {
+        root.opening();
+        root.current = 0;
+        root.menu-x = x;
+        root.menu-y = y;
+        menu.show();
+    }
+    function toggle(index: int) {
+        root.current = index;
+        PanelChoices.detailed-column-toggled(index);
+    }
+    width: 0px; height: 0px;
+    menu := PopupWindow {
+        width: min(max(160px, Theme.font-size * 13), max(1px, TooltipPlacement.surface-width - 8px));
+        height: root.row-height * root.columns.length + 8px;
+        x: clamp(root.menu-x, 4px, max(4px, TooltipPlacement.surface-width - self.width - 4px))
+            - root.absolute-position.x;
+        y: clamp(root.menu-y, 4px, max(4px, TooltipPlacement.surface-height - self.height - 4px))
+            - root.absolute-position.y;
+        close-policy: close-on-click-outside;
+        forward-focus: keyboard;
+        keyboard := FocusScope {
+            key-pressed(event) => {
+                if event.text == Key.DownArrow { root.current = min(root.columns.length - 1, root.current + 1); return accept; }
+                if event.text == Key.UpArrow { root.current = max(0, root.current - 1); return accept; }
+                if event.text == Key.Home { root.current = 0; return accept; }
+                if event.text == Key.End { root.current = root.columns.length - 1; return accept; }
+                if event.text == " " || event.text == Key.Return { root.toggle(root.current); return accept; }
+                if event.text == Key.Escape || event.text == Key.Tab {
+                    menu.close();
+                    root.dismissed();
+                    return accept;
+                }
+                reject
+            }
+            Rectangle {
+                background: Theme.surface;
+                border-width: 1px; border-color: Theme.active-frame; border-radius: 4px;
+            }
+            VerticalLayout {
+                padding: 4px;
+                for column[index] in root.columns : Rectangle {
+                    height: root.row-height; border-radius: 3px;
+                    background: pointer.has-hover || (index == root.current && keyboard.has-focus) ? Theme.hover : transparent;
+                    accessible-role: checkbox;
+                    accessible-label: column;
+                    accessible-checkable: true;
+                    accessible-checked: root.shown[index];
+                    accessible-action-default => { root.toggle(index); }
+                    HorizontalLayout {
+                        padding-left: 8px; padding-right: 8px; spacing: 8px; cross-axis-alignment: center;
+                        MenuCheck { checked: root.shown[index]; }
+                        Text {
+                            text: column; color: Theme.text; font-size: Theme.font-size;
+                            vertical-alignment: center; overflow: elide; horizontal-stretch: 1;
+                        }
+                    }
+                    pointer := TouchArea { clicked => { root.toggle(index); } }
+                }
+            }
+        }
+    }
+}

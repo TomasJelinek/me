@@ -1,0 +1,1669 @@
+import { ClassicClipboard } from "classic-clipboard.slint";
+import { DialogFrame, DialogHeader, PopupFocus } from "dialog-frame.slint";
+import { EmbeddedPanelFilter, PanelFilterPresentation, PanelChoices, ArchivePasswords, NetworkSignIn } from "embedded-panel-filter.slint";
+import { EmbeddedHotPaths, HotPathsPresentation } from "embedded-hot-paths.slint";
+import { EmbeddedOperation, OperationPresentation } from "embedded-operation.slint";
+import { EmbeddedFileList, FileListPresentation } from "embedded-file-list.slint";
+import { EmbeddedNotice, NoticePresentation } from "embedded-notice.slint";
+import { InstallationNotice, InstallationNoticePresentation } from "installation-notice.slint";
+import { EmbeddedUpdate, UpdateState } from "update-controls.slint";
+export { PanelFilterPresentation, PanelChoices, ArchivePasswords, HotPathsPresentation, OperationPresentation, FileListPresentation, NoticePresentation, InstallationNoticePresentation, PopupFocus, UpdateState }
+export { NetworkSignIn }
+export { StartupSplash } from "startup-splash.slint";
+export { FindWindow, FindRow, FindDraft, FindRootRow, FindColumnWidths } from "find-window.slint";
+export { FindLogWindow, FindLogRow } from "find-log-window.slint";
+export { ChecksumWindow, ChecksumDisplayRow, ChecksumDraft, ChecksumColumnWidths } from "checksum-window.slint";
+import { UserCommandToolbar, UserCommandRow } from "user-command-toolbar.slint";
+export { UserCommandRow }
+import { ShortcutHints } from "shortcut-hints.slint";
+export { ShortcutHints }
+import { HelpWindow } from "help-window.slint";
+import { AboutDialog, AboutView, LicenseRow } from "about-dialog.slint";
+export { HelpWindow, AboutView, LicenseRow }
+import { JobProgressWindow } from "job-progress-window.slint";
+export { JobProgressWindow }
+import { JobsWindow } from "jobs-window.slint";
+import { DecisionWindow, ConflictDetails } from "decision-window.slint";
+export { JobsWindow, DecisionWindow, ConflictDetails }
+export * from "command-output-window.slint";
+
+import { HintedActionButton } from "hinted-inputs.slint";
+import { Palette } from "std-widgets.slint";
+import { ScrollStrip } from "scroll-strip.slint";
+import { UserMenuBody } from "command-menu.slint";
+import { MainMenuBody } from "main-menu.slint";
+import { Theme, ThemeLineProbe } from "theme.slint";
+import { InlineRename, InlineRenameDraft } from "inline-rename.slint";
+export { InlineRename, InlineRenameDraft }
+import { AppBranding } from "app-branding.slint";
+export { AppBranding }
+export { PreviewFit } from "preview-fit.slint";
+import { Tip, CompactPicker, TooltipPlacement } from "controls.slint";
+import { FileActionMenu } from "file-menu.slint";
+import { BriefLayout, BriefSample, DirectoryLinkTooltip, FileRow } from "file-models.slint";
+export { BriefLayout, BriefSample, FileRow }
+import { TabRow, BookmarkRow, PathPartRow, DetailRow, NavigationChoiceRow, LocationRole, LocationRow } from "navigation-models.slint";
+import { ActionIcons, FallbackIcons } from "action-icons.slint";
+import { PanelSplitter } from "panel-splitter.slint";
+import { TerminalControl } from "terminal-control.slint";
+import { OptionsBody } from "options-dialog.slint";
+import { OptionsPopups } from "options-popups.slint";
+export { EditorOptionsView, EditorOptionsDraft } from "editor-options.slint";
+export { ComparatorOptionsView, ComparatorOptionsDraft } from "comparator-options.slint";
+import { UserCommandSettingsView, UserCommandSettingsRow, UserCommandSettingsForm } from "user-command-options.slint";
+export { UserCommandSettingsView, UserCommandSettingsRow, UserCommandSettingsForm }
+export { KeyboardEditorView, ShortcutCommandRow } from "keyboard-editor.slint";
+export { ViewerPluginsView, ViewerPluginRow } from "plugin-options.slint";
+import { ArchiveOptionsView, ArchiveAssociationRow } from "archive-options.slint";
+export { ArchiveOptionsView, ArchiveAssociationRow }
+import { ArgumentEditing } from "argument-editor.slint";
+import { ColorOptionsView, FilenameColorDraft } from "color-options.slint";
+export { ColorOptionsView, FilenameColorDraft }
+import { SettingsFileView, KeptSettingRow } from "settings-file-options.slint";
+export { SettingsFileView, KeptSettingRow }
+import { FilenameColorPresentation } from "filename-colors.slint";
+export { FilenameColorPresentation }
+
+import { OperationRow, JobIssue, JobsView } from "jobs-dialog.slint";
+import { SpeedChartData } from "operation-speed-chart.slint";
+export { SpeedChartData, JobsView, JobIssue }
+import { MetadataDialog, MetadataDraft } from "metadata-controls.slint";
+export { MetadataDraft }
+export { MetadataTimeCodec, MetadataTimeDraft, MetadataTimeValue, MetadataTimeStep, MetadataMonthView, MetadataEditFormat } from "metadata-time-field.slint";
+export { UnixPermissionsCodec, UnixPermissionBits, UnixPermissionView } from "unix-permissions.slint";
+import { ComparisonView, ComparisonChoices, CompareDirectoriesDialog } from "comparison-dialog.slint";
+import { PanelFilterHistoryItem, PanelFilterView } from "panel-filter-dialog.slint";
+export { ComparisonView, PanelFilterView, PanelFilterHistoryItem, OperationRow }
+import { SearchTextEdit } from "panel-search.slint";
+export { TabRow, BookmarkRow, PathPartRow, DetailRow, Theme }
+export { ActionIcons, NavigationChoiceRow, LocationRole, LocationRow }
+export { SearchTextEdit, TooltipPlacement }
+
+import { FilePane } from "file-pane.slint";
+import { PanelHold } from "panel-hold.slint";
+import { FindFeedPanel, FeedRow, FeedView, FeedPresentation } from "find-feed.slint";
+export { FeedRow, FeedView, FeedPresentation }
+import { DragBadge } from "drag-feedback.slint";
+import { SharedToolbar } from "shared-toolbar.slint";
+import { NavigationFocus } from "navigation-controls.slint";
+import { OmissionText } from "path-text.slint";
+import { PathPasteView } from "path-editor.slint";
+import { SelectionRectangle } from "selection-rectangle.slint";
+export { PathPasteView, SelectionRectangle }
+import { FunctionButton } from "function-button.slint";
+import { FunctionBar } from "function-bar.slint";
+export { FunctionSlot } from "function-models.slint";
+export { CompareBadges } from "compare-badge.slint";
+
+export component MainWindow inherits Window {
+    in property <bool> dialog-input-blocked;
+    // Per panel, how its input waits for a file job's change (`PanelHold`).
+    in property <int> left-mutation-hold;
+    in property <int> right-mutation-hold;
+    // The running job, as a held panel describes it.
+    in property <string> mutation-job-text;
+    // Escape ended the panel's current wait (`hold-key`).
+    in-out property <bool> left-hold-released;
+    in-out property <bool> right-hold-released;
+    out property <bool> left-input-held: left-hold.held;
+    out property <bool> right-input-held: right-hold.held;
+    out property <string> left-hold-status: left-hold.status;
+    out property <string> right-hold-status: right-hold.status;
+    // Keys typed into a held panel that still wait to be replayed.
+    in property <bool> held-keys-pending;
+    out property <bool> mutation-input-blocked: root.left-input-held || root.right-input-held || root.held-keys-pending;
+    // Returns whether a key event waits for its held panel; called for every key.
+    callback hold-key(KeyEvent, bool) -> bool;
+    // A panel's hold ended: replay its waiting keys.
+    callback release-held-keys();
+    out property <bool> modal-overlay-open: filter-overlay.active || hot-paths-overlay.active
+        || operation-overlay.active || file-list-overlay.active || notice-overlay.active || update-overlay.active;
+    out property <bool> embedded-modal-open: root.modal-overlay-open
+        || root.options-open || root.about-open || root.comparison-open || root.metadata-token != "";
+    changed embedded-modal-open => {
+        if root.embedded-modal-open {
+            root.drag-invalidate-targets();
+            root.cancel-function-press();
+            SelectionRectangle.cancel();
+        }
+        // A dialog opened by a chord (Ctrl+F2) receives that chord's modifier release,
+        // so without native modifier state the footer would stay on the Ctrl layer
+        // behind it. Opening and closing a dialog return the footer to the base layer.
+        if !root.native-shortcuts-authoritative {
+            root.function-modifiers = 0;
+            root.control-layer = false;
+        }
+    }
+    callback open-help-window();
+    callback open-notice-window();
+    callback refresh-information-windows();
+    callback close-information-windows();
+    in property <bool> left-native-filesystem: true;
+    in property <bool> right-native-filesystem: true;
+    in property <bool> left-can-measure-folders: root.left-native-filesystem;
+    in property <bool> right-can-measure-folders: root.right-native-filesystem;
+    in property <bool> left-can-target-cursor;
+    in property <bool> right-can-target-cursor;
+    in property <bool> left-can-target-selection;
+    in property <bool> right-can-target-selection;
+    callback thumbnail-clear-cache();
+    callback thumbnail-options-changed(bool, bool, bool, int);
+    callback thumbnail-size-changed(int);
+    in-out property <bool> thumbnails-enabled: true;
+    in-out property <bool> thumbnails-network: false;
+    in-out property <bool> thumbnails-archives: true;
+    in property <int> thumbnail-size: 96;
+    in property <string> thumbnail-cache-location;
+    callback row-drag(int, int, string, float, float) -> bool;
+    callback drag-moved(float, float);
+    callback drag-modifiers(bool, bool, bool);
+    callback drag-released(float, float);
+    callback drag-cancel();
+    callback drag-escape() -> bool;
+    callback drag-host-closed();
+    callback drag-invalidate-targets();
+    in property <bool> drag-active;
+    in property <int> drag-feedback-state;
+    in property <length> drag-x: -1px;
+    in property <length> drag-y: -1px;
+    in-out property <bool> touch-contact;
+    callback release-drag-input();
+    in property <int> drag-hover-pane: -1;
+    in property <int> drag-hover-row: -1;
+    in property <string> drag-label;
+    callback window-key(KeyEvent) -> bool;
+    callback window-key-release(KeyEvent);
+    callback function-action(string, int);
+    callback view-file(int, bool);
+    callback compare-files(int);
+    callback compare-conflict(string) -> string;
+    callback find-files(int);
+    callback refresh-find-windows();
+    callback close-find-windows();
+    callback calculate-checksums(int);
+    callback make-file-list(int);
+    callback refresh-file-list-window();
+    callback close-file-list-window();
+    callback refresh-file-list-viewer();
+    callback refresh-content-appearance();
+    callback refresh-checksum-windows();
+    callback close-checksum-windows();
+    callback edit-file(int);
+    in-out property <bool> control-layer;
+    in-out property <int> function-modifiers;
+    callback volume-key(KeyEvent) -> int;
+    callback physical-shortcut(string, bool, bool, bool, bool) -> bool;
+    in property <bool> native-alt-gr;
+    in property <bool> native-digit-event;
+    // The text of the key the native window hook handles: a held panel keeps it
+    // with the key's `physical-shortcut` and types it if, once replayed, the
+    // shortcut no longer applies.
+    in property <string> native-key-text;
+    out property <int> volume-popup-pane: left.volume-popup-open ? 0 : right.volume-popup-open ? 1 : toolbar.hot-path-popup-open ? root.active-pane : -1;
+    out property <int> hot-path-popup-pane: toolbar.hot-path-popup-open ? root.active-pane : -1;
+    in property <string> file-menu-token;
+    in property <length> file-menu-x;
+    in property <length> file-menu-y;
+    in property <bool> file-menu-mutable;
+    callback file-menu-action(string, int);
+    callback file-menu-dismissed(string);
+    changed file-menu-token => {
+        if root.file-menu-token != "" { root.drag-invalidate-targets(); file-menu.show(); }
+        else { file-menu.close(); }
+    }
+    in property <[OperationRow]> operations;
+    in property <string> operation-token;
+    in property <string> operation-title;
+    in property <string> operation-body;
+    in property <string> operation-name;
+    in property <int> operation-selection-end;
+    in property <bool> operation-has-name;
+    in property <bool> operation-dangerous;
+    in property <image> operation-icon;
+    in property <int> operation-kind;
+    in property <string> operation-warning;
+    in property <bool> network-available;
+    in property <bool> network-discovery-available;
+    callback mutation(int, int);
+    callback cancel-job(string);
+    callback pause-job(string, bool);
+    callback copy-job-details(string);
+    callback clear-finished-jobs(bool);
+    callback network-connections(bool);
+    callback refresh-operation-windows();
+    callback close-operation-windows();
+    out property <bool> operations-visible;
+    callback open-job-progress(string);
+    callback refresh-jobs-window(bool);
+    callback close-jobs-window();
+    callback open-decision-window(bool, bool);
+    callback refresh-decision-windows();
+    callback close-decision-window(bool);
+    callback close-decision-windows();
+    public function show-operations() {
+        root.operations-visible = true; root.refresh-jobs-window(true);
+    }
+    public function close-operations() {
+        root.operations-visible = false;
+        root.refresh-jobs-window(false);
+    }
+    in property <string> copy-token;
+    in property <string> copy-body;
+    in property <string> copy-name;
+    in property <bool> copy-can-replace;
+    in property <bool> copy-can-merge;
+    in property <bool> copy-is-failure;
+    in property <bool> copy-can-retry;
+    in property <bool> copy-can-skip;
+    in property <ConflictDetails> copy-source-details;
+    in property <ConflictDetails> copy-target-details;
+    in property <bool> copy-conflict-move;
+    callback visible-copy-conflict() -> string;
+    callback resolve-copy(string);
+    public function show-copy-conflict() { root.open-decision-window(false, false); }
+    public function close-copy-conflict() { root.close-decision-window(false); }
+    in property <string> copy-draft-token;
+    in property <bool> copy-draft-move;
+    // The Copy/Move dialog's first line ("Copy “report.pdf” (1.2 MiB) to:") and where its
+    // items come from (the line's tooltip).
+    in property <string> copy-draft-body;
+    in property <string> copy-draft-source;
+    in property <string> copy-draft-destination;
+    in property <int> copy-draft-selection-end;
+    in property <string> copy-draft-error;
+    // The error is about the link choice: the dialog shows it under that choice.
+    in property <bool> copy-draft-error-links;
+    in property <bool> copy-draft-metadata-enabled;
+    in property <string> metadata-conflict-token;
+    in property <string> metadata-conflict-body;
+    public function show-metadata-conflict() { root.open-decision-window(true, false); }
+    public function close-metadata-conflict() { root.close-decision-window(true); }
+    in property <string> metadata-token;
+    callback dismiss-metadata-hints();
+    in property <string> metadata-revision;
+    in property <bool> metadata-start-case;
+    in property <bool> metadata-review-default: true;
+    in property <string> metadata-summary;
+    in property <string> metadata-preview-text;
+    in property <string> metadata-list-status;
+    in property <bool> metadata-preview-current;
+    in property <string> metadata-error;
+    in property <bool> metadata-ready;
+    in property <bool> metadata-busy;
+    in property <bool> metadata-can-windows;
+    in property <int> metadata-windows-mask;
+    in property <int> metadata-windows-set;
+    in property <int> metadata-windows-clear;
+    in property <bool> metadata-windows-complete;
+    in property <bool> metadata-can-unix;
+    in property <int> metadata-unix-current-mode;
+    in property <int> metadata-unix-known-mask;
+    in property <int> metadata-unix-supported-mask;
+    in property <bool> metadata-can-compress;
+    in property <bool> metadata-can-created;
+    in property <bool> metadata-can-modified;
+    in property <bool> metadata-can-accessed;
+    in property <bool> metadata-can-rename;
+    callback open-metadata(int, bool);
+    callback preview-metadata(string, MetadataDraft);
+    callback dirty-metadata(string);
+    callback remember-metadata-review(bool);
+    callback confirm-metadata(string, string, int);
+    callback cancel-metadata(string);
+    changed metadata-token => {
+        PopupFocus.update();
+        if root.metadata-token != "" { root.drag-invalidate-targets(); metadata-popup.show(); }
+        else { metadata-popup.close(); }
+        PopupFocus.update();
+    }
+    callback open-comparison();
+    callback open-panel-filter(int);
+    callback refresh-panel-filter-window();
+    callback close-panel-filter-window();
+    callback open-hot-paths-window(int);
+    callback refresh-hot-paths-window();
+    callback close-hot-paths-window();
+    in property <ComparisonView> comparison-view;
+    in property <PanelFilterView> panel-filter-view;
+    in property <string> left-filter-label;
+    in property <string> right-filter-label;
+    callback submit-comparison(ComparisonChoices);
+    callback cancel-comparison();
+    callback clear-panel-filter(int);
+    private property <bool> comparison-open: root.comparison-view.open;
+    changed comparison-open => {
+        PopupFocus.update();
+        if root.comparison-open { root.drag-invalidate-targets(); comparison-popup.show(); } else { comparison-popup.close(); }
+        PopupFocus.update();
+    }
+
+    in property <ActionIcons> action-icons;
+    in property <[NavigationChoiceRow]> navigation-choices;
+    in property <int> navigation-revision;
+    in property <int> left-navigation-index: -1;
+    in property <int> right-navigation-index: -1;
+    in property <string> application-version;
+    in-out property <bool> panels-swapped;
+    in-out property <float> panel-ratio: 0.5;
+    // A separate saved value prevents routine refreshes resetting a live drag.
+    in property <float> restored-panel-ratio: 0.5;
+    changed restored-panel-ratio => { root.panel-ratio = root.restored-panel-ratio; }
+    callback panel-split-changed(float);
+    in-out property <bool> panel-zoomed;
+    public function toggle-panel-zoom(pane: int) {
+        root.drag-invalidate-targets();
+        root.activate(pane);
+        root.panel-zoomed = !root.panel-zoomed;
+        if pane == 0 { left.focus-list(); } else { right.focus-list(); }
+    }
+    public function swap-panels() {
+        root.drag-invalidate-targets(); root.panels-swapped = !root.panels-swapped; root.focus-files();
+    }
+    title: "Midnight Explorer" + (root.application-version == "" ? "" : " " + root.application-version) + " — File Manager";
+    in-out property <int> app-icon-index <=> AppBranding.icon-index;
+    icon: AppBranding.image-for(AppBranding.icon-index);
+    out property <image> current-app-icon: root.icon;
+    callback content-icon-changed(image);
+    changed app-icon-index => { root.content-icon-changed(root.icon); }
+    preferred-width: 1340px; preferred-height: 820px;
+    min-width: 320px; min-height: 200px;
+    // Switch presentation before fixed chrome consumes the usable file area.
+    // Density and fonts never increase the native 320×200 minimum.
+    private property <length> fixed-layout-height: 2 * Theme.window-padding
+        + Theme.bottom-height + 2 * Theme.gap + Theme.command-height
+        + Theme.control-height + 2 * Theme.toolbar-height + Theme.path-height
+        + Theme.column-height + Theme.row-height + Theme.status-height + 12px
+        + (Theme.touch ? Theme.control-height : 0px)
+        // A panel's filter line, as FilePane sizes it.
+        + (root.left-filter-label != "" || root.right-filter-label != ""
+            ? max(Theme.hint-font + 8px, ceil(Theme.text-line * (Theme.hint-font / Theme.font-size) / 1px) * 1px + 4px) : 0px);
+    out property <length> effective-minimum-height: 200px;
+    out property <bool> compact-window: root.width < 640px || root.height < 360px
+        || root.height < root.fixed-layout-height;
+    private property <bool> single-panel: root.panel-zoomed || root.compact-window;
+    background: Theme.window-background;
+    default-font-family: Theme.effective-font-family;
+    default-font-size: Theme.font-size;
+    init => { Palette.color-scheme = ColorScheme.dark; }
+    in property <int> active-pane;
+    in property <bool> native-shortcuts-authoritative;
+    in property <[TabRow]> left-tabs;
+    in property <[TabRow]> right-tabs;
+    in property <[BookmarkRow]> bookmarks;
+    in property <[NavigationChoiceRow]> hot-path-choices;
+    in property <[NavigationChoiceRow]> left-back-history;
+    in property <[NavigationChoiceRow]> right-back-history;
+    in property <[NavigationChoiceRow]> left-forward-history;
+    in property <[NavigationChoiceRow]> right-forward-history;
+    in property <int> history-revision;
+    in property <[PathPartRow]> left-path-parts;
+    in property <[PathPartRow]> right-path-parts;
+    // The part each path keeps whole when it shortens: an archive's name (-1: none).
+    in property <int> left-path-anchor: -1;
+    in property <int> right-path-anchor: -1;
+    in property <[DetailRow]> left-details;
+    in property <[DetailRow]> right-details;
+    in property <string> left-free-space;
+    in property <string> right-free-space;
+    in property <string> left-bookmark-name;
+    in property <string> right-bookmark-name;
+    in property <bool> left-path-saved;
+    in property <bool> right-path-saved;
+    in property <bool> scroll-interaction-active;
+    // The system asks for less motion (Windows: animation effects off).
+    in property <bool> reduce-motion;
+    // Options › Appearance › Scrolling glide as a scale (1 default, 0 off).
+    in property <float> glide-scale: 1;
+    in-out property <int> theme-index <=> Theme.scheme;
+    in-out property <int> dark-theme-index;
+    in-out property <int> light-theme-index: 2;
+    in-out property <int> left-view-mode;
+    in-out property <int> right-view-mode;
+    out property <int> left-view-columns: left.view-columns;
+    out property <int> right-view-columns: right.view-columns;
+    out property <int> left-view-rows: left.view-rows;
+    out property <int> right-view-rows: right.view-rows;
+    out property <length> left-view-row-height: left.row-height;
+    out property <length> right-view-row-height: right.row-height;
+    callback view-mode(int, int);
+    in-out property <int> density-index <=> Theme.density;
+    in property <[string]> font-choices;
+    in property <int> font-index;
+    in property <bool> font-list-ready;
+    in-out property <int> desktop-font-size <=> Theme.desktop-font-size;
+    in-out property <int> touch-font-size <=> Theme.touch-font-size;
+    in property <bool> preferences-unsaved;
+    in property <bool> preferences-saving;
+    in property <bool> preferences-ready;
+    in property <bool> preferences-save-failed;
+    in property <string> preferences-save-status;
+    out property <int> focused-pane: left.list-focused ? 0 : right.list-focused ? 1 : -1;
+    // The panel whose search results (Feed to panel) have the keyboard: shortcuts,
+    // native-hook keys among them, resolve as that panel's file keys.
+    out property <int> feed-focused-pane: left-feed-panel.list-focused ? 0 : right-feed-panel.list-focused ? 1 : -1;
+    out property <bool> shell-focused: shortcuts.has-focus;
+    out property <length> left-pane-left: left.absolute-position.x;
+    out property <length> left-pane-top: left.absolute-position.y;
+    out property <length> left-pane-width: left.width;
+    out property <length> left-pane-height: left.height;
+    out property <length> right-pane-left: right.absolute-position.x;
+    out property <length> right-pane-top: right.absolute-position.y;
+    out property <length> right-pane-width: right.width;
+    out property <length> right-pane-height: right.height;
+    out property <int> left-visible-row-start: left.visible-row-start;
+    out property <string> left-hovered-row: left.hovered-row;
+    out property <string> right-hovered-row: right.hovered-row;
+    in property <DirectoryLinkTooltip> directory-link-tooltip;
+    callback read-directory-link-target(int, string);
+    callback directory-link-hover-changed(int, string);
+    out property <int> left-thumbnail-row-start: left.thumbnail-row-start;
+    out property <int> left-thumbnail-row-end: left.thumbnail-row-end;
+    out property <int> right-thumbnail-row-start: right.thumbnail-row-start;
+    out property <int> right-thumbnail-row-end: right.thumbnail-row-end;
+    // Thumbnail targets and the tree viewport follow these without a presenter refresh.
+    changed left-thumbnail-row-start => { root.presentation-changed(); }
+    changed left-thumbnail-row-end => { root.presentation-changed(); }
+    changed right-thumbnail-row-start => { root.presentation-changed(); }
+    changed right-thumbnail-row-end => { root.presentation-changed(); }
+    out property <length> left-preview-edge: left.preview-edge;
+    out property <length> right-preview-edge: right.preview-edge;
+    changed left-preview-edge => { root.presentation-changed(); }
+    changed right-preview-edge => { root.presentation-changed(); }
+    changed left-hovered-row => {
+        root.directory-link-hover-changed(0, root.left-hovered-row);
+        root.presentation-changed();
+    }
+    changed right-hovered-row => {
+        root.directory-link-hover-changed(1, root.right-hovered-row);
+        root.presentation-changed();
+    }
+    changed active-pane => {
+        if InlineRename.pane != root.active-pane { InlineRename.cancel(); }
+        root.presentation-changed();
+    }
+    changed panel-zoomed => { root.presentation-changed(); }
+    out property <int> left-visible-row-end: left.visible-row-end;
+    out property <int> right-visible-row-start: right.visible-row-start;
+    out property <int> right-visible-row-end: right.visible-row-end;
+    out property <length> left-list-visible-height: left.list-visible-height;
+    out property <length> right-list-visible-height: right.list-visible-height;
+    out property <length> left-list-left: left.list-left;
+    out property <length> left-list-top: left.list-top;
+    out property <length> left-list-width: left.list-width;
+    out property <length> left-list-height: left.list-visible-height;
+    out property <length> right-list-left: right.list-left;
+    out property <length> right-list-top: right.list-top;
+    out property <length> right-list-width: right.list-width;
+    out property <length> right-list-height: right.list-visible-height;
+    out property <length> left-list-content-y: left.list-content-y;
+    out property <length> right-list-content-y: right.list-content-y;
+    out property <length> left-list-content-x: left.list-content-x;
+    out property <length> right-list-content-x: right.list-content-x;
+    out property <length> left-list-grid-width: left.list-grid-width;
+    out property <length> right-list-grid-width: right.list-grid-width;
+    out property <length> left-list-row-offset-y: left.list-row-offset-y;
+    out property <length> right-list-row-offset-y: right.list-row-offset-y;
+    public function file-row-band-visible(pane: int, y: length) -> bool {
+        return pane == 0 ? left.row-band-visible-at(y) : right.row-band-visible-at(y);
+    }
+    public function remember-navigation-viewport(pane: int) {
+        if pane == 0 { left.remember-navigation-viewport(); }
+        else { right.remember-navigation-viewport(); }
+    }
+    public function finish-navigation-viewport(pane: int, failed: bool) {
+        if pane == 0 { left.finish-navigation-viewport(failed); }
+        else { right.finish-navigation-viewport(failed); }
+    }
+    public function scroll-selection(pane: int, delta: float) {
+        if pane == 0 { left.scroll-selection(delta); }
+        else { right.scroll-selection(delta); }
+    }
+    changed left-list-left => { root.drag-invalidate-targets(); }
+    changed left-list-top => { root.drag-invalidate-targets(); }
+    changed left-list-width => { root.drag-invalidate-targets(); }
+    changed left-list-height => { root.drag-invalidate-targets(); }
+    changed right-list-left => { root.drag-invalidate-targets(); }
+    changed right-list-top => { root.drag-invalidate-targets(); }
+    changed right-list-width => { root.drag-invalidate-targets(); }
+    changed right-list-height => { root.drag-invalidate-targets(); }
+    // The drag bridge's other region inputs (`rectangles`): a change wakes it.
+    private property <bool> drag-regions-open: !dialog-input-blocked && !embedded-modal-open
+        && copy-draft-token == "" && operation-token == "" && !(scroll-interaction-active && !drag-active);
+    private property <int> drag-regions-shape: (panel-zoomed ? 1 + active-pane : 0)
+        + (FeedPresentation.left.open ? 4 : 0) + (FeedPresentation.right.open ? 8 : 0);
+    changed drag-regions-open => { root.drag-invalidate-targets(); }
+    changed drag-regions-shape => { root.drag-invalidate-targets(); }
+    out property <length> left-path-left: left.path-left;
+    out property <length> left-path-top: left.path-top;
+    out property <length> left-path-width: left.path-width;
+    out property <length> left-path-control-height: left.path-control-height;
+    out property <string> left-path-draft: left.path-draft;
+    out property <string> right-path-draft: right.path-draft;
+    out property <string> left-highlighted-path: left.highlighted-path;
+    out property <length> left-details-top: left.details-top;
+    out property <length> left-details-left: left.details-left;
+    in property <[FileRow]> left-rows;
+    in property <[FileRow]> right-rows;
+    in property <[LocationRow]> left-locations;
+    in property <[LocationRow]> right-locations;
+    in property <[string]> volumes;
+    in property <[image]> volume-icons;
+    in property <[string]> volume-short-labels;
+    in property <[string]> volume-tooltips;
+    in property <int> volumes-revision;
+    in property <string> left-path;
+    in property <string> right-path;
+    in property <int> left-volume: -1;
+    in property <int> right-volume: -1;
+    in property <string> left-status;
+    in property <string> right-status;
+    // Non-modal watch status of the pane's current view (panel-diagnostics.md).
+    in property <string> left-watch-status;
+    in property <string> right-watch-status;
+    in property <string> left-watch-details;
+    in property <string> right-watch-details;
+    in property <bool> left-can-elevate;
+    in property <bool> right-can-elevate;
+    callback retry-directory-elevated(int);
+    in property <string> left-error;
+    in property <string> right-error;
+    in property <string> left-error-revision;
+    in property <string> right-error-revision;
+    in property <bool> left-loading;
+    in property <bool> right-loading;
+    in property <int> left-cursor: -1;
+    in property <int> right-cursor: -1;
+    in-out property <string> left-search-query;
+    in-out property <string> right-search-query;
+    in property <string> left-search-context;
+    in property <string> right-search-context;
+    in property <bool> left-search-pending;
+    in property <bool> right-search-pending;
+    in property <int> left-search-count;
+    in property <int> right-search-count;
+    in-out property <bool> quick-search-filter;
+    in-out property <bool> show-system-folders: true;
+    in-out property <bool> keep-replaced-files: false;
+    in-out property <bool> sizes-in-bytes;
+    in property <string> metadata-column-revision;
+    // A scratch label for measuring the bounded sample by rendered width.
+    brief-probe := Text { visible: false; font-size: Theme.font-size; font-weight: 600; }
+    public function measure-brief-name(name: string) -> length {
+        brief-probe.text = name;
+        return brief-probe.preferred-width;
+    }
+    in property <bool> left-brief-files-only;
+    in property <bool> right-brief-files-only;
+    in property <[BriefSample]> left-brief-samples;
+    out property <[length]> left-brief-edges: left.brief-edges;
+    in property <[BriefSample]> right-brief-samples;
+    out property <[length]> right-brief-edges: right.brief-edges;
+    in property <string> left-size-column-sample;
+    in property <string> left-date-column-sample;
+    in property <string> left-time-column-sample;
+    in property <string> right-size-column-sample;
+    in property <string> right-date-column-sample;
+    in property <string> right-time-column-sample;
+    // What each panel says below `..` while it shows no entry (empty, hidden, filtered).
+    in property <string> left-empty-message;
+    in property <string> right-empty-message;
+    in-out property <bool> remember-command-history: true;
+    in-out property <int> disk-io-concurrency-index;
+    in-out property <int> glyph-fitting-index;
+    in property <int> scroll-glide-index: 3;
+    in property <int> wheel-speed-index: 2;
+    in-out property <int> options-topic-index;
+    in property <[UserCommandRow]> user-commands;
+    in property <string> command-preview-token;
+    callback execute-user-command(string, string);
+    callback user-command-icon-visible(string, string, bool);
+    changed command-preview-token => {
+        if root.command-preview-token != "" {
+            root.show-operations();
+        }
+    }
+    out property <bool> left-search-active: left.search-active;
+    out property <bool> right-search-active: right.search-active;
+    out property <string> left-search-preedit: left.search-preedit;
+    out property <string> right-search-preedit: right.search-preedit;
+    in property <int> left-sort;
+    in property <int> right-sort;
+    in property <bool> left-descending;
+    in property <bool> right-descending;
+    in property <bool> terminal-ready;
+    in property <bool> terminal-available;
+    in property <[string]> terminal-choices;
+    in property <bool> windows-shells;
+    in property <int> terminal-index;
+    in property <[NavigationChoiceRow]> command-history;
+    in property <int> command-history-revision;
+    in property <string> command-hint;
+    in property <string> desktop-status;
+    in property <bool> desktop-feedback-important;
+    in property <string> message-title;
+    in property <string> message-body;
+    in property <string> message-path;
+    in property <string> message-details;
+    in property <bool> message-can-authorize;
+    callback authorize-message(int);
+    // A notice's own actions above its Close, which then cancels (an archive to close).
+    in property <[string]> message-choices;
+    in property <[string]> message-choice-hints;
+    in property <bool> message-cancel;
+    callback choose-message(int, int);
+    in property <bool> message-error;
+    callback copy-message();
+    callback diagnostic-notice-closed(int);
+    callback copy-panel-error(int, string);
+    in property <int> message-generation;
+    // A new generation shows the Hot Paths confirmation, even when the text repeats.
+    in property <string> toast-text;
+    in property <int> toast-generation;
+    in-out property <string> command-text <=> command-input.text;
+    in property <string> archive-command-directory;
+    out property <string> command-directory: root.active-pane == 0
+        ? (root.left-native-filesystem ? root.left-path : root.archive-command-directory)
+        : (root.right-native-filesystem ? root.right-path : root.archive-command-directory);
+    out property <string> command-prompt: root.command-directory == "" ? "" : root.command-directory + ">";
+    changed command-directory => { cwd-scroll.content-x = min(0px, cwd-scroll.visible-width - cwd-scroll.content-width); }
+    out property <length> command-path-natural-width: full-cwd.preferred-width + 8px;
+    out property <length> command-path-content-width: cwd-scroll.content-width;
+    out property <length> command-path-width: cwd-scroll.width;
+    out property <length> command-path-height: cwd-scroll.height;
+    out property <length> command-path-left: cwd-scroll.absolute-position.x;
+    out property <length> command-path-top: cwd-scroll.absolute-position.y;
+    out property <length> command-path-text-left: full-cwd.absolute-position.x;
+    out property <length> command-bar-top: command-bar.absolute-position.y;
+    out property <length> command-bar-height: command-bar.height;
+    out property <length> command-bar-left: command-bar.absolute-position.x;
+    out property <length> command-bar-border-width: command-bar.border-width;
+    out property <length> command-input-left: command-slot.absolute-position.x;
+    out property <length> command-input-width: command-slot.width;
+    out property <length> command-input-top: command-slot.absolute-position.y;
+    out property <length> command-input-height: command-slot.height;
+    out property <length> command-history-left: command-history-picker.absolute-position.x;
+    out property <length> command-history-top: command-history-picker.absolute-position.y;
+    out property <length> command-history-width: command-history-picker.width;
+    out property <length> command-history-height: command-history-picker.height;
+    out property <length> options-left: (root.width - root.options-width) / 2;
+    out property <length> options-top: (root.height - root.options-height) / 2;
+    out property <length> options-width: min(root.width - 24px, max(840px, Theme.font-size * 28));
+    out property <length> options-height: min(root.height - 24px, max(660px, Theme.font-size * 23));
+    out property <bool> command-focused: command-input.has-focus;
+    // Slint 1.18.1 exposes these internal UTF-8 offsets; keep the pinned SDK and
+    // the actual-key Unicode selection tests together when upgrading Slint.
+    out property <int> command-anchor: command-input.anchor-position-byte-offset;
+    out property <int> command-cursor: command-input.cursor-position-byte-offset;
+    callback backend-ready();
+    // Invoked at the end of every presenter refresh and when thumbnail or tree-viewport
+    // inputs change without one; hosts wake demand-gated work. Never borrow Presenter.
+    callback presentation-changed();
+    callback action(int, int);
+    callback navigate(int, string);
+    callback volume(int, int);
+    callback sort(int, int);
+    callback row-click(int, int, bool, bool);
+    callback tree-disclosure(int, string);
+    callback tree-disclosure-recursive(int, string);
+    callback panel-warning-details(int, string, bool);
+    callback panel-error-details(int, string);
+    callback refresh-warning-viewer();
+    callback refresh-find-viewer();
+    // View image from clipboard: read it, then open the viewer once it arrives.
+    callback view-clipboard-image();
+    callback refresh-clipboard-viewer();
+    callback row-context-menu(int, int, float, float, bool, bool);
+    callback drive-context-menu(int, string, float, float, bool, bool);
+    callback file-clipboard(int, int);
+    callback open(int, int);
+    callback key(int, int);
+    callback bulk-selection(int, int);
+    callback activate(int);
+    callback location(int, int);
+    callback navigation-choice(int, string);
+    callback path-part(int, string);
+    callback path-copy(int, string);
+    callback history-choice(int, bool, string);
+    callback detail-copy(int, string);
+    callback properties(int);
+    callback folder-sizes(int);
+    callback drive-letter(int, string) -> bool;
+    callback search-edited(int, string);
+    callback files-key(int, KeyEvent, bool, bool) -> int;
+    callback search-backspace(string, int, int) -> SearchTextEdit;
+    callback search-filter-changed(bool);
+    callback sizes-format-changed(bool);
+    callback remember-command-history-changed(bool);
+    callback show-system-folders-changed(bool);
+    callback keep-replaced-files-changed(bool);
+    callback disk-io-concurrency-changed(bool, int);
+    callback glyph-fitting-changed(int);
+    callback scroll-glide-changed(int);
+    callback wheel-speed-changed(int);
+    callback insert-path(int);
+    callback insert-name();
+    callback insert-full-path();
+    callback tab-new(int);
+    callback tab-select(int, string);
+    callback tab-close(int, string);
+    callback tab-close-active(int);
+    callback tab-reopen(int);
+    callback tab-cycle(int, int);
+    callback tab-number(int, int);
+    callback bookmark-add(int, string, int);
+    callback bookmark-open(int, string);
+    callback bookmark-remove(string);
+    callback bookmark-slot(int, int);
+    callback bookmark-jump(int, int);
+    callback drive-info(int);
+    callback submit-command(string) -> bool;
+    callback command-history-choice(string);
+    callback command-history-step(bool);
+    callback command-history-reset();
+    callback command-history-clear();
+    callback exit();
+    callback preferences-changed(int, int, int);
+    callback app-icon-changed(int);
+    callback font-options-changed(int, int, int, int);
+    callback options-opened();
+    callback options-accepted();
+    callback options-cancelled();
+    callback options-reset();
+    in-out property <bool> options-open;
+    in property <bool> options-busy;
+    in property <bool> options-committing;
+    in-out property <string> options-feedback-revision;
+    changed options-open => {
+        PopupFocus.update();
+        if root.options-open { options.show(); }
+        else { ColorOptionsView.picker-field = -1; options.close(); root.focus-files(); }
+        PopupFocus.update();
+    }
+    callback terminal-changed(int);
+    callback open-terminal();
+    // The terminal button's Ctrl+click: the selected shell, elevated.
+    callback open-terminal-elevated();
+    callback command-edited(bool);
+    public function apply-preferences(theme: int, density: int) {
+        Theme.scheme = theme;
+        Theme.density = density;
+        Palette.color-scheme = Theme.light ? ColorScheme.light : ColorScheme.dark;
+    }
+    public function apply-fonts(family: string, desktop: int, touch: int) {
+        Theme.font-family = family;
+        Theme.desktop-font-size = desktop;
+        Theme.touch-font-size = touch;
+    }
+    public function focus-files() {
+        if root.embedded-modal-open { return; }
+        if root.active-pane == 0 {
+            if FeedPresentation.left.open { left-feed-panel.focus-list(); } else { left.focus-list(); }
+        } else {
+            if FeedPresentation.right.open { right-feed-panel.focus-list(); } else { right.focus-list(); }
+        }
+    }
+    // A key of search results fed to a panel (`find_feed::dispatch`).
+    function feed-key(pane: int, event: KeyEvent) -> bool {
+        let result = root.files-key(pane, event, false, false);
+        if result >= 2 { root.apply-file-input-action(pane, result); }
+        return result != 0;
+    }
+    public function reset-files-input(pane: int) {
+        if pane == 0 { left.reset-search-context(); } else { right.reset-search-context(); }
+    }
+    public function reveal-left() { left.reveal-cursor(); }
+    public function reveal-right() { right.reveal-cursor(); }
+    public function set-command(text: string, offset: int) {
+        root.command-history-reset();
+        root.set-history-command(text, offset);
+    }
+    public function set-history-command(text: string, offset: int) {
+        command-input.text = text;
+        if !root.embedded-modal-open { command-input.focus(); }
+        command-input.set-selection-offsets(offset, offset);
+    }
+    public function focus-command() { if !root.embedded-modal-open { command-input.focus(); } }
+    public function execute-command() {
+        if root.submit-command(root.command-text) { root.command-text = ""; root.command-edited(false); }
+    }
+    public function open-volume-menu(pane: int) {
+        if pane == 0 { left.open-volumes(); } else { right.open-volumes(); }
+    }
+    public function commit-volume-shortcut(pane: int) {
+        if pane == 0 { left.commit-volume-shortcut(); } else { right.commit-volume-shortcut(); }
+    }
+    public function take-location-choice(pane: int, index: int) -> string {
+        if toolbar.hot-path-popup-open {
+            return pane == root.active-pane ? toolbar.take-location-choice(index) : "";
+        }
+        return pane == 0 ? left.take-location-choice(index) : right.take-location-choice(index);
+    }
+    public function apply-file-input-action(pane: int, action: int) {
+        if pane == 0 { left.apply-input-action(action); } else { right.apply-input-action(action); }
+    }
+    public function show-app-menu(menu: int) {
+        root.drag-invalidate-targets();
+        // Each show instantiates the menu popup anew; its init resets it.
+        if menu == 0 { root.open-help-window(); } else if menu == 1 { user-menu.show(); }
+        else { main-menu.show(); }
+    }
+    in-out property <bool> about-open;
+    changed about-open => {
+        PopupFocus.update();
+        if root.about-open { about-popup.show(); } else { about-popup.close(); AboutView.detail-open = false; root.focus-files(); }
+        PopupFocus.update();
+    }
+    public function show-about() { if root.about-open { return; } root.drag-invalidate-targets(); root.about-open = true; }
+    public function show-bookmarks(pane: int) {
+        root.open-hot-paths-window(pane);
+    }
+    private property <string> toolbar-context: root.active-pane + ":" + (root.active-pane == 0 ? root.left-search-context : root.right-search-context);
+    private property <string> custom-command-context;
+    private property <bool> custom-command-popup-open;
+    changed toolbar-context => { if root.custom-command-popup-open { root.close-custom-commands(); } }
+    changed compact-window => {
+        if root.custom-command-popup-open { root.close-custom-commands(); }
+        root.presentation-changed();
+    }
+    function close-custom-commands() {
+        custom-commands-popup.close(); root.custom-command-popup-open = false; root.focus-files();
+    }
+    public function change-view-mode(pane: int, mode: int) {
+        if pane == 0 { root.left-view-mode = mode; } else { root.right-view-mode = mode; }
+        root.view-mode(pane, mode);
+    }
+    public function show-options() {
+        if root.options-open { return; }
+        root.drag-invalidate-targets();
+        ColorOptionsView.picker-field = -1;
+        ArchiveOptionsView.draft = ""; ArchiveOptionsView.adding = false;
+        ArgumentEditing.escape-cancels = false;
+        root.options-opened();
+        root.options-open = true;
+    }
+    public function cancel-options() {
+        if root.options-committing { return; }
+        root.options-cancelled();
+        root.options-open = false;
+    }
+    public function capture-function-press(x: length, y: length) {
+        function-bar.capture-press(x, y); toolbar.capture-press(x, y);
+        // Reuse the native/logical modifier authority at the original press,
+        // before a Flickable can defer delivery to the expander itself.
+        let control = mod(root.function-modifiers, 2) != 0;
+        left.capture-tree-press(x, y, control); right.capture-tree-press(x, y, control);
+    }
+    public function release-function-press() {
+        function-bar.release-press(); toolbar.release-press();
+        left.release-tree-press(); right.release-tree-press();
+    }
+    public function cancel-function-press() {
+        function-bar.cancel-press(); toolbar.cancel-press();
+        left.cancel-tree-press(); right.cancel-tree-press();
+    }
+    changed message-generation => { if root.message-generation != 0 { root.drag-invalidate-targets(); root.open-notice-window(); } }
+    changed command-text => { root.command-edited(root.command-text != ""); }
+    ThemeLineProbe {}
+    Timer {
+        interval: InlineRename.delay;
+        running: InlineRename.pending-row != "";
+        triggered => { InlineRename.open(); }
+    }
+    shortcuts := FocusScope {
+      min-width: 0px; min-height: 0px;
+      preferred-width: 0px; preferred-height: 0px;
+      capture-key-pressed(event) => {
+        InlineRename.pending-row = "";
+        if InlineRename.row != "" { return reject; }
+        NavigationFocus.keyboard = true;
+        if root.hold-key(event, true) { return accept; }
+        if root.dialog-input-blocked { return accept; }
+        if root.modal-overlay-open { return reject; }
+        root.drag-modifiers(event.modifiers.control, event.modifiers.shift, event.modifiers.alt || event.modifiers.meta);
+        if event.text == Key.Escape && SelectionRectangle.cancel() { return accept; }
+        if event.text == Key.Escape && root.drag-escape() { return accept; }
+        if root.window-key(event) { return accept; }
+        reject
+      }
+      capture-key-released(event) => {
+        if root.hold-key(event, false) { return accept; }
+        if root.dialog-input-blocked { return accept; }
+        if root.modal-overlay-open { return reject; }
+        root.drag-modifiers(event.modifiers.control, event.modifiers.shift, event.modifiers.alt || event.modifiers.meta);
+        root.window-key-release(event); reject
+      }
+      VerticalLayout {
+        x: 0px; y: 0px; width: parent.width; height: parent.height;
+        padding: root.compact-window ? 4px : Theme.window-padding;
+        spacing: root.compact-window ? 2px : Theme.gap;
+        toolbar := SharedToolbar {
+            can-measure-folders: root.active-pane == 0 ? root.left-can-measure-folders : root.right-can-measure-folders;
+            pane-id: root.active-pane;
+            input-context: root.active-pane == 0 ? root.left-search-context : root.right-search-context;
+            compact: root.compact-window;
+            native-filesystem: root.active-pane == 0 ? root.left-native-filesystem : root.right-native-filesystem;
+            can-target-selection: root.active-pane == 0 ? root.left-can-target-selection : root.right-can-target-selection;
+            can-compare-directories: root.left-native-filesystem && root.right-native-filesystem;
+            show-custom-commands: root.compact-window && root.user-commands.length > 0;
+            action-icons: root.action-icons;
+            back-history: root.active-pane == 0 ? root.left-back-history : root.right-back-history;
+            forward-history: root.active-pane == 0 ? root.left-forward-history : root.right-forward-history;
+            history-revision: root.history-revision;
+            hot-path-choices: root.hot-path-choices; choice-revision: root.navigation-revision;
+            current-path-saved: root.active-pane == 0 ? root.left-path-saved : root.right-path-saved;
+            action(a) => { root.action(root.active-pane, a); }
+            history-choice(forward, identity) => { root.history-choice(root.active-pane, forward, identity); }
+            mutation(a) => { root.mutation(root.active-pane, a); }
+            attributes => { root.open-metadata(root.active-pane, false); }
+            find-files => { root.find-files(root.active-pane); }
+            compare-files => { root.compare-files(root.active-pane); }
+            compare-directories => { root.open-comparison(); }
+            checksums => { root.calculate-checksums(root.active-pane); }
+            make-file-list => { root.make-file-list(root.active-pane); }
+            folder-sizes => { root.folder-sizes(root.active-pane); }
+            properties => { root.properties(root.active-pane); }
+            view-clipboard-image => { root.view-clipboard-image(); }
+            options => { root.show-options(); }
+            about => { root.show-about(); }
+            custom-commands => {
+                root.custom-command-context = root.toolbar-context;
+                root.custom-command-popup-open = true;
+                custom-commands-popup.show();
+            }
+            bookmark-add => { root.bookmark-add(root.active-pane, root.active-pane == 0 ? root.left-bookmark-name : root.right-bookmark-name, 0); }
+            bookmark-open(identity) => { root.bookmark-open(root.active-pane, identity); }
+            bookmark-manage => { root.show-bookmarks(root.active-pane); }
+            volume-key(event) => { return root.volume-key(event); }
+            focus-files => { root.focus-files(); }
+        }
+        InstallationNotice { available-height: root.height; }
+        panels := Rectangle {
+            vertical-stretch: 1;
+            private property <length> gutter: root.panel-zoomed ? 0px : (Theme.touch ? 12px : 6px);
+            private property <length> usable: max(0px, self.width - self.gutter);
+            private property <length> minimum-pane: min(286px, self.usable / 2);
+            private property <length> rail-width: root.panel-zoomed ? 0px : (Theme.touch ? 44px : 28px);
+            private property <bool> active-on-left: (root.active-pane == 0) != root.panels-swapped;
+            // Whole device pixels: a pane frame between two pixel columns smears its
+            // vertical edges, and so does every framed control aligned to them.
+            private property <length> left-width: root.single-panel
+                ? (self.active-on-left ? self.usable - self.rail-width : self.rail-width)
+                : round(clamp(self.usable * root.panel-ratio, self.minimum-pane, self.usable - self.minimum-pane) / 1phx) * 1phx;
+            private property <length> right-width: self.usable - self.left-width;
+            left := FilePane {
+                directory-link-tooltip: root.directory-link-tooltip;
+                read-directory-link-target(identity) => { root.read-directory-link-target(0, identity); }
+                retire-directory-link-hover => { root.directory-link-hover-changed(0, ""); }
+                minimal: root.compact-window;
+                native-filesystem: root.left-native-filesystem;
+                filter-label: root.left-filter-label;
+                network-discovery-available: root.network-discovery-available;
+                filter => { root.open-panel-filter(0); }
+                clear-filter => { root.clear-panel-filter(0); }
+                visible: !root.single-panel || root.active-pane == 0;
+                view-mode: root.left-view-mode; view-mode-label: "Left panel view mode"; sort-label: "Left panel sort";
+                thumbnail-size: root.thumbnail-size;
+                view-mode-selected(mode) => { root.left-view-mode = mode; root.view-mode(0, mode); }
+                x: root.panels-swapped ? panels.left-width + panels.gutter : 0px;
+                width: root.panels-swapped ? panels.right-width : panels.left-width;
+                y: 0px; height: parent.height;
+                action-icons: root.action-icons; choices: root.navigation-choices;
+                choice-index: root.left-navigation-index; choice-revision: root.navigation-revision;
+                navigation-choice(identity) => { root.navigation-choice(0, identity); }
+                tabs: root.left-tabs;
+                path-parts: root.left-path-parts; path-anchor: root.left-path-anchor; details: root.left-details; free-space: root.left-free-space;
+                brief-samples: root.left-brief-samples;
+                brief-files-only: root.left-brief-files-only;
+                size-column-sample: root.left-size-column-sample;
+                date-column-sample: root.left-date-column-sample;
+                time-column-sample: root.left-time-column-sample;
+                empty-message: root.left-empty-message;
+                path-part(identity) => { root.path-part(0, identity); }
+                path-copy(identity) => { root.path-copy(0, identity); }
+                detail-copy(identity) => { root.detail-copy(0, identity); }
+                copy-error(text) => { root.copy-panel-error(0, text); }
+                tab-new => { root.tab-new(0); } tab-select(id) => { root.tab-select(0, id); } tab-close(id) => { root.tab-close(0, id); }
+                bookmark-manage => { root.open-hot-paths-window(0); }
+                pane-id: 0;
+                active: root.active-pane == 0; rows: root.left-rows; volumes: root.volumes; volume-index: root.left-volume;
+                locations: root.left-locations;
+                volume-short-labels: root.volume-short-labels;
+                volume-icons: root.volume-icons;
+                volume-tooltips: root.volume-tooltips;
+                volumes-revision: root.volumes-revision;
+                path: root.left-path; status: root.left-status; error: root.left-error; error-revision: root.left-error-revision; loading: root.left-loading;
+                watch-status: root.left-hold-status != "" ? root.left-hold-status : root.left-watch-status;
+                watch-details: root.left-hold-status != "" ? "" : root.left-watch-details;
+                cursor-index: root.left-cursor; sort-column: root.left-sort; descending: root.left-descending;
+                action(a) => { root.action(0, a); } navigate(p) => { root.navigate(0, p); } volume(v) => { root.volume(0, v); }
+                sort(c) => { root.sort(0, c); } row-click(r, c, s) => { root.row-click(0, r, c, s); } open(r) => { root.open(0, r); }
+                disclosure(identity) => { root.tree-disclosure(0, identity); }
+                disclosure-recursive(identity) => { root.tree-disclosure-recursive(0, identity); }
+                warning-details(identity, tree) => { root.panel-warning-details(0, identity, tree); }
+                error-details(text) => { root.panel-error-details(0, text); }
+                can-elevate: root.left-can-elevate;
+                retry-directory-elevated => { root.retry-directory-elevated(0); }
+                row-context-menu(r, x, y, c, s) => { root.row-context-menu(0, r, x, y, c, s); }
+                touch-contact: root.touch-contact;
+                scroll-interaction-active: root.scroll-interaction-active; reduce-motion: root.reduce-motion; glide-scale: root.glide-scale;
+                drop-highlight: root.drag-hover-pane == 0; drag-label: root.drag-label;
+                drop-row: root.drag-hover-pane == 0 ? root.drag-hover-row : -1;
+                drag-modifiers(c, s, link) => { root.drag-modifiers(c, s, link); }
+                row-drag(r, identity, x, y) => { return root.row-drag(0, r, identity, x, y); }
+                drag-moved(x, y) => { root.drag-moved(x, y); }
+                drag-released(x, y) => { root.drag-released(x, y); }
+                drag-cancelled => { root.drag-cancel(); }
+                drive-context-menu(t, x, y, c, s) => { root.drive-context-menu(0, t, x, y, c, s); }
+                key(k) => { root.key(0, k); } activate => { if root.active-pane != 0 { root.activate(0); } }
+                location(l) => { root.location(0, l); }
+                search-query <=> root.left-search-query;
+                search-context: root.left-search-context;
+                search-pending: root.left-search-pending; search-count: root.left-search-count;
+                search-edited(text) => { root.search-edited(0, text); }
+                files-key(event, active, composing) => { return root.files-key(0, event, active, composing); }
+                volume-key(event) => { return root.volume-key(event); }
+                search-backspace(text, anchor, cursor) => { return root.search-backspace(text, anchor, cursor); }
+            }
+            right := FilePane {
+                directory-link-tooltip: root.directory-link-tooltip;
+                read-directory-link-target(identity) => { root.read-directory-link-target(1, identity); }
+                retire-directory-link-hover => { root.directory-link-hover-changed(1, ""); }
+                minimal: root.compact-window;
+                native-filesystem: root.right-native-filesystem;
+                filter-label: root.right-filter-label;
+                network-discovery-available: root.network-discovery-available;
+                filter => { root.open-panel-filter(1); }
+                clear-filter => { root.clear-panel-filter(1); }
+                visible: !root.single-panel || root.active-pane == 1;
+                view-mode: root.right-view-mode; view-mode-label: "Right panel view mode"; sort-label: "Right panel sort";
+                thumbnail-size: root.thumbnail-size;
+                view-mode-selected(mode) => { root.right-view-mode = mode; root.view-mode(1, mode); }
+                x: root.panels-swapped ? 0px : panels.left-width + panels.gutter;
+                width: root.panels-swapped ? panels.left-width : panels.right-width;
+                y: 0px; height: parent.height;
+                action-icons: root.action-icons; choices: root.navigation-choices;
+                choice-index: root.right-navigation-index; choice-revision: root.navigation-revision;
+                navigation-choice(identity) => { root.navigation-choice(1, identity); }
+                tabs: root.right-tabs;
+                path-parts: root.right-path-parts; path-anchor: root.right-path-anchor; details: root.right-details; free-space: root.right-free-space;
+                brief-samples: root.right-brief-samples;
+                brief-files-only: root.right-brief-files-only;
+                size-column-sample: root.right-size-column-sample;
+                date-column-sample: root.right-date-column-sample;
+                time-column-sample: root.right-time-column-sample;
+                empty-message: root.right-empty-message;
+                path-part(identity) => { root.path-part(1, identity); }
+                path-copy(identity) => { root.path-copy(1, identity); }
+                detail-copy(identity) => { root.detail-copy(1, identity); }
+                copy-error(text) => { root.copy-panel-error(1, text); }
+                tab-new => { root.tab-new(1); } tab-select(id) => { root.tab-select(1, id); } tab-close(id) => { root.tab-close(1, id); }
+                bookmark-manage => { root.open-hot-paths-window(1); }
+                pane-id: 1;
+                active: root.active-pane == 1; rows: root.right-rows; volumes: root.volumes; volume-index: root.right-volume;
+                locations: root.right-locations;
+                volume-short-labels: root.volume-short-labels;
+                volume-icons: root.volume-icons;
+                volume-tooltips: root.volume-tooltips;
+                volumes-revision: root.volumes-revision;
+                path: root.right-path; status: root.right-status; error: root.right-error; error-revision: root.right-error-revision; loading: root.right-loading;
+                watch-status: root.right-hold-status != "" ? root.right-hold-status : root.right-watch-status;
+                watch-details: root.right-hold-status != "" ? "" : root.right-watch-details;
+                cursor-index: root.right-cursor; sort-column: root.right-sort; descending: root.right-descending;
+                action(a) => { root.action(1, a); } navigate(p) => { root.navigate(1, p); } volume(v) => { root.volume(1, v); }
+                sort(c) => { root.sort(1, c); } row-click(r, c, s) => { root.row-click(1, r, c, s); } open(r) => { root.open(1, r); }
+                disclosure(identity) => { root.tree-disclosure(1, identity); }
+                disclosure-recursive(identity) => { root.tree-disclosure-recursive(1, identity); }
+                warning-details(identity, tree) => { root.panel-warning-details(1, identity, tree); }
+                error-details(text) => { root.panel-error-details(1, text); }
+                can-elevate: root.right-can-elevate;
+                retry-directory-elevated => { root.retry-directory-elevated(1); }
+                row-context-menu(r, x, y, c, s) => { root.row-context-menu(1, r, x, y, c, s); }
+                touch-contact: root.touch-contact;
+                scroll-interaction-active: root.scroll-interaction-active; reduce-motion: root.reduce-motion; glide-scale: root.glide-scale;
+                drop-highlight: root.drag-hover-pane == 1; drag-label: root.drag-label;
+                drop-row: root.drag-hover-pane == 1 ? root.drag-hover-row : -1;
+                drag-modifiers(c, s, link) => { root.drag-modifiers(c, s, link); }
+                row-drag(r, identity, x, y) => { return root.row-drag(1, r, identity, x, y); }
+                drag-moved(x, y) => { root.drag-moved(x, y); }
+                drag-released(x, y) => { root.drag-released(x, y); }
+                drag-cancelled => { root.drag-cancel(); }
+                drive-context-menu(t, x, y, c, s) => { root.drive-context-menu(1, t, x, y, c, s); }
+                key(k) => { root.key(1, k); } activate => { if root.active-pane != 1 { root.activate(1); } }
+                location(l) => { root.location(1, l); }
+                search-query <=> root.right-search-query;
+                search-context: root.right-search-context;
+                search-pending: root.right-search-pending; search-count: root.right-search-count;
+                search-edited(text) => { root.search-edited(1, text); }
+                files-key(event, active, composing) => { return root.files-key(1, event, active, composing); }
+                volume-key(event) => { return root.volume-key(event); }
+                search-backspace(text, anchor, cursor) => { return root.search-backspace(text, anchor, cursor); }
+            }
+            PanelSplitter {
+                visible: !root.single-panel;
+                x: panels.left-width; y: 0px; height: parent.height;
+                fraction <=> root.panel-ratio;
+                available-width: panels.usable; minimum-pane-width: panels.minimum-pane;
+                centered => { root.panel-zoomed = false; }
+                resized => { root.panel-zoomed = false; }
+                committed(ratio) => { root.panel-split-changed(ratio); }
+            }
+            if root.compact-window && !root.panel-zoomed : Rectangle {
+                x: panels.active-on-left ? panels.left-width + panels.gutter : 0px;
+                width: panels.rail-width; height: parent.height;
+                background: rail-touch.has-hover ? Theme.hover : Theme.secondary-surface;
+                border-width: 1px; border-color: rail-focus.has-focus ? Theme.active-frame : Theme.frame;
+                border-radius: 3px; forward-focus: rail-focus;
+                accessible-role: button;
+                accessible-label: root.active-pane == 0 ? "Activate right panel" : "Activate left panel";
+                accessible-action-default => { root.activate(1 - root.active-pane); root.focus-files(); }
+                Text {
+                    text: panels.active-on-left ? "‹" : "›"; color: Theme.text;
+                    font-size: Theme.font-size; horizontal-alignment: center; vertical-alignment: center;
+                }
+                rail-focus := FocusScope {
+                    key-pressed(event) => {
+                        if !event.modifiers.control && !event.modifiers.alt && !event.modifiers.shift
+                            && !event.modifiers.meta && (event.text == Key.Return || event.text == Key.Space) {
+                            root.activate(1 - root.active-pane); root.focus-files(); return accept;
+                        }
+                        reject
+                    }
+                    rail-touch := TouchArea { clicked => { root.activate(1 - root.active-pane); root.focus-files(); } }
+                }
+                Tip { text: "Activate other panel\n" + (root.active-pane == 0 ? root.right-path : root.left-path); }
+            }
+        }
+        if root.user-commands.length > 0 && !root.compact-window: UserCommandToolbar {
+            commands: root.user-commands;
+            execute(id, revision) => { root.execute-user-command(id, revision); }
+            settings(id) => {
+                if id != "" { UserCommandSettingsView.select(id); }
+                root.options-topic-index = 9; root.show-options();
+            }
+            icon-visible(id, revision, visible) => {
+                root.user-command-icon-visible(id, revision, visible);
+                root.presentation-changed();
+            }
+        }
+        command-bar := Rectangle {
+            height: root.compact-window ? min(32px, Theme.command-height) : Theme.command-height;
+            // The field sits on the window background, so it rests with `input-border`
+            // (3:1 against that background in every theme) and shows the keyboard with a
+            // 2 px active frame, drawn over its controls below. Geometry never changes,
+            // so no text moves when the focus does.
+            background: Theme.secondary-surface; border-radius: 4px;
+            border-width: command-input.has-focus ? 2px : 1px;
+            border-color: command-input.has-focus ? Theme.active-frame : Theme.input-border;
+            HorizontalLayout {
+                padding-top: 0px; padding-bottom: 0px;
+                padding-left: Theme.touch ? 6px : 4px; padding-right: Theme.touch ? 6px : 4px;
+                spacing: Theme.touch ? 6px : 5px;
+                cross-axis-alignment: center;
+                terminal-picker := TerminalControl {
+                    height: command-bar.height;
+                    model: root.terminal-choices; current-index: root.terminal-index;
+                    windows-shells: root.windows-shells;
+                    available: root.terminal-available; ready: root.terminal-ready;
+                    action-icons: root.action-icons;
+                    working-directory: root.command-directory; hint: root.command-hint;
+                    selected(index) => { root.terminal-changed(index); root.focus-command(); }
+                    launch => { root.open-terminal(); root.focus-command(); }
+                    launch-elevated => { root.open-terminal-elevated(); root.focus-command(); }
+                    dismissed => { root.focus-command(); }
+                }
+                command-content := Rectangle {
+                    horizontal-stretch: 1; min-width: 0px;
+                    height: command-bar.height;
+                    // Retain the full prompt and useful typing space. A clipped
+                    // prompt starts with its tail visible and explicit omission markers.
+                    private property <length> editor-reserve: min(360px,
+                        max(max(0px, self.width) * 0.5, min(320px, self.width - 120px)));
+                    private property <length> prompt-width: root.command-directory == "" ? 0px
+                        : min(root.command-path-natural-width, max(0px, self.width - self.editor-reserve));
+                    private property <length> cue-width: leading-dots.preferred-width + 4px;
+                    private property <length> leading-inset: cwd-scroll.content-x < -0.5px
+                        && self.prompt-width > self.cue-width + Theme.small-font ? self.cue-width : 0px;
+                    private property <length> trailing-inset: cwd-scroll.content-x > min(0px, cwd-scroll.visible-width - cwd-scroll.content-width) + 0.5px
+                        && self.prompt-width > self.leading-inset + self.cue-width + Theme.small-font ? self.cue-width : 0px;
+                    function scroll-prompt(delta: length) -> bool {
+                        if cwd-scroll.content-width <= cwd-scroll.visible-width || delta == 0px { return false; }
+                        cwd-scroll.content-x = clamp(cwd-scroll.content-x + delta,
+                            min(0px, cwd-scroll.visible-width - cwd-scroll.content-width), 0px);
+                        return true;
+                    }
+                    cwd-scroll := ScrollStrip {
+                        x: 0px; y: 0px;
+                        width: command-content.prompt-width; height: parent.height;
+                        mouse-drag-pan-enabled: true;
+                        content-width: max(self.visible-width, root.command-path-natural-width);
+                        content-height: self.visible-height;
+                        content-x: min(0px, self.visible-width - self.content-width);
+                        changed content-width => { self.content-x = min(0px, self.visible-width - self.content-width); }
+                        Rectangle {
+                            width: cwd-scroll.content-width; height: cwd-scroll.visible-height;
+                            full-cwd := Text {
+                                x: 4px; width: self.preferred-width; height: parent.height;
+                                text: root.command-prompt; wrap: no-wrap; overflow: clip;
+                                color: Theme.secondary-text; font-size: Theme.small-font;
+                                vertical-alignment: center;
+                                accessible-label: "Working folder: " + root.command-directory;
+                            }
+                            TouchArea {
+                                scroll-event(event) => {
+                                    if command-content.scroll-prompt(event.delta-x != 0px ? event.delta-x : event.delta-y) {
+                                        return accept;
+                                    }
+                                    reject
+                                }
+                            }
+                            Tip { text: "Working folder: " + root.command-directory + "\nScroll or drag horizontally to view a long path."; }
+                        }
+                    }
+                    // Clear only the glyphs behind each cue, inside the border. The strip
+                    // receives wheel events, drags and hover across its full width.
+                    Rectangle {
+                        x: 0px; y: 1px; width: command-content.leading-inset; height: parent.height - 2px;
+                        visible: command-content.leading-inset > 0px;
+                        background: Theme.secondary-surface;
+                        leading-dots := OmissionText {
+                            x: 4px; width: self.preferred-width; height: parent.height;
+                            color: Theme.secondary-text; font-size: Theme.small-font; vertical-alignment: center;
+                            accessible-role: text; accessible-label: "Working folder path shortened";
+                        }
+                    }
+                    if command-content.trailing-inset > 0px : Rectangle {
+                        x: cwd-scroll.width - self.width; y: 1px; width: command-content.trailing-inset; height: parent.height - 2px;
+                        background: Theme.secondary-surface;
+                        OmissionText {
+                            x: 0px; width: self.preferred-width; height: parent.height;
+                            color: Theme.secondary-text; font-size: Theme.small-font; vertical-alignment: center;
+                            accessible-role: none;
+                        }
+                    }
+                    command-slot := Rectangle {
+                        x: cwd-scroll.width;
+                        width: max(0px, parent.width - self.x); height: parent.height; clip: true;
+                        command-input := TextInput {
+                            font-size: root.compact-window ? min(28px, Theme.font-size) : Theme.font-size;
+                            private property <length> horizontal-offset;
+                            x: min(0px, max(parent.width - self.width - self.text-cursor-width, self.horizontal-offset));
+                            width: max(parent.width - self.text-cursor-width, self.preferred-width);
+                            height: parent.height;
+                            color: Theme.text; selection-background-color: Theme.selection-background;
+                            selection-foreground-color: Theme.selection-text;
+                            vertical-alignment: center; single-line: true;
+                            accessible-label: "Command line";
+                            cursor-position-changed(position) => {
+                                if position.x + self.horizontal-offset < 0px { self.horizontal-offset = -position.x; }
+                                else if position.x + self.horizontal-offset > parent.width - self.text-cursor-width {
+                                    self.horizontal-offset = parent.width - position.x - self.text-cursor-width;
+                                }
+                            }
+                            edited => { root.command-history-reset(); root.command-edited(self.text != ""); }
+                            key-pressed(event) => {
+                                if ClassicClipboard.copy(event) { self.copy(); return accept; }
+                                if ClassicClipboard.paste(event) { self.paste(); return accept; }
+                                reject
+                            }
+                        }
+                        Tip { text: root.command-hint + "\nWorking folder: " + root.command-directory
+                            + "\n" + ShortcutHints.hint("Run command", "command.execute")
+                            + "\n" + ShortcutHints.hint("Return to files", "command.focus-files")
+                            + "\n" + ShortcutHints.hint("Append focused filename", "command.insert-name")
+                            + "\n" + ShortcutHints.hint("Append focused full path", "command.insert-full-path")
+                            + "\n" + ShortcutHints.hint("Insert active panel path", "command.insert-path")
+                            + "\n" + ShortcutHints.hint("Insert left panel path", "command.insert-left-path")
+                            + "\n" + ShortcutHints.hint("Insert right panel path", "command.insert-right-path"); }
+                    }
+                }
+                command-history-picker := CompactPicker {
+                    width: Theme.touch ? 46px : 34px; minimum-control-width: 0px;
+                    height: command-bar.height;
+                    choices: root.command-history; model-revision: root.command-history-revision;
+                    popup-above: true; popup-width: 620px; popup-align-right: true;
+                    show-row-icons: false;
+                    enabled: root.command-history.length > 0;
+                    accessible-name: "Executed command history";
+                    hint: "Executed command history\nPick a command to fill the editor without running it.";
+                    selected-key(identity) => { root.command-history-choice(identity); root.focus-command(); }
+                    dismissed => { root.focus-command(); }
+                }
+                FunctionButton {
+                    height: command-bar.height; horizontal-stretch: 0;
+                    native-icon: root.action-icons.run; fallback-icon: FallbackIcons.run;
+                    text: root.compact-window ? "" : "Run";
+                    compact-text: root.compact-window ? "" : "Run"; accessible-label: "Run";
+                    enabled: root.terminal-ready && root.command-text != "";
+                    hint: !root.terminal-available ? "A system terminal is unavailable."
+                        : !root.terminal-ready ? "Waiting for the terminal to become ready."
+                        : root.command-text == "" ? "Enter a command to run in the active panel’s folder."
+                        : "Run with " + root.terminal-choices[root.terminal-index]
+                            + "\nWorking folder: " + root.command-directory;
+                    clicked => {
+                        if root.submit-command(root.command-text) {
+                            root.command-text = ""; root.command-edited(false);
+                        }
+                        root.focus-command();
+                    }
+                }
+            }
+            // The shell, history and Run controls fill the row and paint their own
+            // frames over the bar's; the focus frame stays whole around all of them.
+            command-focus-frame := Rectangle {
+                visible: command-input.has-focus;
+                border-radius: command-bar.border-radius;
+                border-width: command-bar.border-width; border-color: command-bar.border-color;
+            }
+        }
+        function-bar := FunctionBar {
+            can-measure-folders: root.active-pane == 0 ? root.left-can-measure-folders : root.right-can-measure-folders;
+            compact: root.compact-window;
+            can-target-cursor: root.active-pane == 0 ? root.left-can-target-cursor : root.right-can-target-cursor;
+            can-target-selection: root.active-pane == 0 ? root.left-can-target-selection : root.right-can-target-selection;
+            native-filesystem: root.active-pane == 0 ? root.left-native-filesystem : root.right-native-filesystem;
+            icons: root.action-icons; pane: root.active-pane;
+            modifiers: root.function-modifiers; network-available: root.network-available;
+            searching: root.active-pane == 0 ? root.left-search-active : root.right-search-active;
+            action(action, pane) => { root.function-action(action, pane); }
+            jobs => { root.show-operations(); }
+        }
+        if !root.compact-window && root.desktop-feedback-important && root.desktop-status != "" : Text {
+            text: root.desktop-status;
+            color: Theme.secondary-text; font-size: Theme.hint-font;
+            height: ceil(Theme.hint-font * 1.5 / 1px) * 1px; overflow: elide;
+            accessible-label: root.desktop-status;
+            Tip { text: root.desktop-status; }
+        }
+      }
+    }
+    custom-commands-popup := PopupWindow {
+        close-policy: no-auto-close;
+        x: 0px; y: 0px; width: root.width; height: root.height;
+        forward-focus: custom-command-focus;
+        TouchArea { clicked => { root.close-custom-commands(); } }
+        Rectangle {
+            x: 4px; y: min(root.height - self.height - 4px, toolbar.absolute-position.y + toolbar.height + 3px);
+            width: max(0px, root.width - 8px); height: Theme.control-height + 8px;
+            background: Theme.surface; border-width: 1px; border-color: Theme.active-frame; border-radius: 4px;
+            custom-command-focus := FocusScope {
+                key-pressed(event) => {
+                    if event.text == Key.Escape { root.close-custom-commands(); return accept; }
+                    reject
+                }
+                UserCommandToolbar {
+                    x: 4px; y: 4px; width: max(0px, parent.width - 8px);
+                    commands: root.user-commands; visible: root.custom-command-popup-open;
+                    execute(id, revision) => {
+                        if root.custom-command-context == root.toolbar-context {
+                            root.close-custom-commands(); root.execute-user-command(id, revision);
+                        }
+                    }
+                    settings(id) => {
+                        if root.custom-command-context == root.toolbar-context {
+                            root.close-custom-commands();
+                            if id != "" { UserCommandSettingsView.select(id); }
+                            root.options-topic-index = 9; root.show-options();
+                        }
+                    }
+                    icon-visible(id, revision, visible) => {
+                        root.user-command-icon-visible(id, revision, visible);
+                        root.presentation-changed();
+                    }
+                }
+            }
+        }
+    }
+    file-menu := PopupWindow {
+        width: min(root.width - 8px, max(230px, Theme.font-size * 12));
+        height: min(root.height - 8px, Theme.control-height * 7 + 12px);
+        x: clamp(root.file-menu-x, 4px, max(4px, root.width - self.width - 4px));
+        y: clamp(root.file-menu-y, 4px, max(4px, root.height - self.height - 4px));
+        close-policy: close-on-click-outside;
+        forward-focus: menu-body;
+        menu-body := FileActionMenu {
+            token: root.file-menu-token;
+            mutable-target: root.file-menu-mutable;
+            action(token, action) => {
+                file-menu.close(); root.file-menu-action(token, action); root.focus-files();
+            }
+            // Focus loss can run while Slint borrows its focus state. The Rust
+            // callback retires this exact token and closes the popup next tick.
+            dismissed(token) => { root.file-menu-dismissed(token); }
+        }
+    }
+    metadata-popup := PopupWindow {
+        close-policy: no-auto-close;
+        x: 0px; y: 0px; width: root.width; height: root.height;
+        metadata-popup-frame := DialogFrame {
+            desired-width: max(640px, Theme.font-size * 28);
+            // Size all tabs for the permissions grid so switching tabs keeps the footer still.
+            desired-height: max(metadata-body.unix-visible ? (Theme.touch ? 632px : 510px) : 440px,
+                Theme.font-size * 20);
+            dismiss-on-outside: false;
+            dismiss => { root.cancel-metadata(root.metadata-token); }
+            metadata-body := MetadataDialog {
+                move-dialog(dx, dy) => { metadata-popup-frame.move-by(dx, dy); }
+                token: root.metadata-token; revision: root.metadata-revision;
+                summary: root.metadata-summary; preview-text: root.metadata-preview-text;
+                list-status: root.metadata-list-status;
+                preview-current: root.metadata-preview-current;
+                error: root.metadata-error; ready: root.metadata-ready; busy: root.metadata-busy;
+                can-windows: root.metadata-can-windows; windows-mask: root.metadata-windows-mask;
+                windows-set: root.metadata-windows-set; windows-clear: root.metadata-windows-clear;
+                windows-complete: root.metadata-windows-complete;
+                can-unix: root.metadata-can-unix; can-compress: root.metadata-can-compress;
+                unix-current-mode: root.metadata-unix-current-mode;
+                unix-known-mask: root.metadata-unix-known-mask;
+                unix-supported-mask: root.metadata-unix-supported-mask;
+                can-created: root.metadata-can-created; can-modified: root.metadata-can-modified;
+                can-accessed: root.metadata-can-accessed; can-rename: root.metadata-can-rename;
+                init => { self.begin(root.metadata-start-case, root.metadata-review-default); }
+                changed token => { if self.token != "" { self.begin(root.metadata-start-case, root.metadata-review-default); } }
+                preview(draft) => { root.preview-metadata(root.metadata-token, draft); }
+                dirty => { root.dirty-metadata(root.metadata-token); }
+                remember-review(enabled) => { root.remember-metadata-review(enabled); }
+                confirm(policy) => { root.confirm-metadata(root.metadata-token, root.metadata-revision, policy); }
+                cancel => { root.cancel-metadata(root.metadata-token); }
+                dismiss-hints => { root.dismiss-metadata-hints(); }
+            }
+        }
+    }
+    // About is embedded like the other dialogs; no OS frame.
+    about-popup := PopupWindow {
+        close-policy: no-auto-close;
+        x: 0px; y: 0px; width: root.width; height: root.height;
+        about-frame := DialogFrame {
+            desired-width: 560px; desired-height: 660px;
+            dismiss-on-outside: true; dim: true;
+            dismiss => { root.about-open = false; }
+            AboutDialog {
+                application-version: root.application-version;
+                reduce-motion: root.reduce-motion;
+                move-dialog(dx, dy) => { about-frame.move-by(dx, dy); }
+                close => { root.about-open = false; }
+            }
+        }
+    }
+    comparison-popup := PopupWindow {
+        close-policy: no-auto-close;
+        x: 0px; y: 0px; width: root.width; height: root.height;
+        comparison-popup-frame := DialogFrame {
+            desired-width: max(720px, Theme.font-size * 30);
+            // The options' height, or while a comparison runs, its progress' own height.
+            desired-height: root.comparison-view.running ? comparison-body.natural-height
+                : max(640px, Theme.font-size * 32);
+            dismiss-on-outside: false;
+            dismiss => { root.cancel-comparison(); }
+            comparison-body := CompareDirectoriesDialog {
+                move-dialog(dx, dy) => { comparison-popup-frame.move-by(dx, dy); }
+                model: root.comparison-view;
+                private property <bool> opened: self.model.open;
+                init => { self.begin(); }
+                changed opened => { if self.opened { self.begin(); } }
+                submit(choices) => { root.submit-comparison(choices); }
+                cancel => { root.cancel-comparison(); }
+            }
+        }
+    }
+
+    options := PopupWindow {
+        close-policy: no-auto-close;
+        x: 0px; y: 0px; width: root.width; height: root.height;
+        options-popups := OptionsPopups {
+            x: 0px; y: 0px; width: root.width; height: root.height;
+            options-open: root.options-open;
+            command-page-open: root.options-open && root.options-topic-index == 9;
+        }
+        options-frame := DialogFrame {
+            desired-width: max(840px, Theme.font-size * 28); desired-height: max(660px, Theme.font-size * 23);
+            changed body-left => { root.options-left = self.body-left; }
+            changed body-top => { root.options-top = self.body-top; }
+            changed body-width => { root.options-width = self.body-width; }
+            changed body-height => { root.options-height = self.body-height; }
+            dismiss-on-outside: false;
+            dismiss => { root.cancel-options(); }
+            options-body := OptionsBody {
+                move-dialog(dx, dy) => { options-frame.move-by(dx, dy); }
+                show-command-help => { options-popups.show-command-help(); }
+                action-icons: root.action-icons;
+                topic-index <=> root.options-topic-index;
+                theme-index: root.theme-index; density-index: root.density-index;
+                dark-theme-index: root.dark-theme-index; light-theme-index: root.light-theme-index;
+                font-choices: root.font-choices; font-index: root.font-index; font-list-ready: root.font-list-ready;
+                desktop-font-size: root.desktop-font-size; touch-font-size: root.touch-font-size;
+                preferences-unsaved: root.preferences-unsaved;
+                options-busy: root.options-busy; options-saving: root.options-committing;
+                preferences-saving: root.preferences-saving; preferences-ready: root.preferences-ready;
+                preferences-save-status: root.preferences-save-status; preferences-save-failed: root.preferences-save-failed;
+                quick-search-filter <=> root.quick-search-filter; sizes-in-bytes <=> root.sizes-in-bytes;
+                show-system-folders <=> root.show-system-folders;
+                keep-replaced-files <=> root.keep-replaced-files;
+                remember-command-history <=> root.remember-command-history;
+                disk-io-concurrency-index: root.disk-io-concurrency-index;
+                glyph-fitting-index: root.glyph-fitting-index;
+                scroll-glide-index: root.scroll-glide-index;
+                wheel-speed-index: root.wheel-speed-index;
+                command-history-empty: root.command-history.length == 0;
+                thumbnails-enabled <=> root.thumbnails-enabled;
+                thumbnails-network <=> root.thumbnails-network;
+                thumbnails-archives <=> root.thumbnails-archives;
+                thumbnail-size: root.thumbnail-size;
+                thumbnail-cache-location: root.thumbnail-cache-location;
+                thumbnail-size-changed(size) => { root.thumbnail-size-changed(size); }
+                thumbnail-options-changed(enabled, network, archives, field) => { root.thumbnail-options-changed(enabled, network, archives, field); }
+                thumbnail-clear-cache => { root.thumbnail-clear-cache(); }
+                preferences-changed(theme, density, field) => { root.preferences-changed(theme, density, field); }
+                app-icon-changed(index) => { root.app-icon-changed(index); }
+                font-options-changed(family, desktop, touch, field) => { root.font-options-changed(family, desktop, touch, field); }
+                search-filter-changed(value) => { root.search-filter-changed(value); }
+                sizes-format-changed(value) => { root.sizes-format-changed(value); }
+                remember-command-history-changed(value) => { root.remember-command-history-changed(value); }
+                show-system-folders-changed(value) => { root.show-system-folders-changed(value); }
+                keep-replaced-files-changed(value) => { root.keep-replaced-files-changed(value); }
+                glyph-fitting-changed(index) => { root.glyph-fitting-changed(index); }
+                scroll-glide-changed(index) => { root.scroll-glide-changed(index); }
+                wheel-speed-changed(index) => { root.wheel-speed-changed(index); }
+                disk-io-concurrency-changed(automatic, maximum) => { root.disk-io-concurrency-changed(automatic, maximum); }
+                command-history-clear => { root.command-history-clear(); }
+                confirm => { root.options-accepted(); }
+                reset => { root.options-reset(); }
+                close => { root.cancel-options(); }
+            }
+        }
+    }
+    user-menu := PopupWindow {
+        close-policy: close-on-click-outside;
+        x: (root.width - self.width) / 2; y: max(4px, root.height - self.height - 75px);
+        width: min(root.width - 24px, max(340px, Theme.font-size * 18 + 24px));
+        // Exactly the title and every row, without scrolling when the window is tall
+        // enough: no floor, so no blank band below Close at small fonts.
+        height: min(root.height - 8px, user-menu-body.natural-height);
+        user-menu-body := UserMenuBody {
+            dismissed => { user-menu.close(); }
+            icons: root.action-icons; commands: root.user-commands;
+            run-command(id, revision) => { user-menu.close(); root.execute-user-command(id, revision); }
+            set-up-commands => {
+                user-menu.close();
+                root.options-topic-index = 9; root.show-options();
+            }
+            selected(index) => {
+                if index == 0 { user-menu.close(); root.focus-command(); }
+                if index == 1 { user-menu.close(); if root.active-pane == 0 { left.open-bookmarks(); } else { right.open-bookmarks(); } }
+                if index == 2 { user-menu.close(); root.properties(root.active-pane); }
+                if index == 3 { user-menu.close(); root.folder-sizes(root.active-pane); }
+                if index == 4 { user-menu.close(); root.calculate-checksums(root.active-pane); }
+                if index == 5 { user-menu.close(); }
+            }
+        }
+    }
+    main-menu := PopupWindow {
+        close-policy: close-on-click-outside;
+        x: 0px; y: 0px; width: root.width; height: root.height;
+        main-menu-frame := DialogFrame {
+            desired-width: max(520px, Theme.font-size * 30); desired-height: 740px;
+            dismiss-on-outside: true; dismiss => { main-menu.close(); root.focus-files(); }
+            main-menu-body := MainMenuBody {
+                can-measure-folders: root.active-pane == 0 ? root.left-can-measure-folders : root.right-can-measure-folders;
+                icons: root.action-icons;
+                can-target-cursor: root.active-pane == 0 ? root.left-can-target-cursor : root.right-can-target-cursor;
+                can-target-selection: root.active-pane == 0 ? root.left-can-target-selection : root.right-can-target-selection;
+                native-filesystem: root.active-pane == 0 ? root.left-native-filesystem : root.right-native-filesystem;
+                network-available: root.network-available;
+                terminal-ready: root.terminal-ready;
+                moved(dx, dy) => { main-menu-frame.move-by(dx, dy); }
+                dismissed => { main-menu.close(); root.focus-files(); }
+                action(action) => { main-menu.close(); root.function-action(action, root.active-pane); }
+            }
+        }
+    }
+    if root.drag-active && root.drag-feedback-state != 0 && !root.dialog-input-blocked
+        && root.drag-x >= 0px && root.drag-y >= 0px && root.drag-x < root.width && root.drag-y < root.height : DragBadge {
+        state: root.drag-feedback-state; label: root.drag-label;
+        width: min(max(0px, root.width - 8px), self.preferred-width);
+        x: max(4px, min(root.drag-x + 16px, root.width - self.width - 4px));
+        y: max(4px, min(root.drag-y + 20px, root.height - self.height - 4px));
+    }
+    // Search results fed to a panel cover that panel until it is left. Hidden,
+    // not conditional, so the focus function can reach them.
+    left-feed-panel := FindFeedPanel {
+        x: root.left-pane-left; y: root.left-pane-top; width: root.left-pane-width; height: root.left-pane-height;
+        pane: 0; active: root.active-pane == 0; shown: !root.single-panel || root.active-pane == 0;
+        key(event) => { return root.feed-key(0, event); }
+        activate => { if root.active-pane != 0 { root.activate(0); } }
+    }
+    right-feed-panel := FindFeedPanel {
+        x: root.right-pane-left; y: root.right-pane-top; width: root.right-pane-width; height: root.right-pane-height;
+        pane: 1; active: root.active-pane == 1; shown: !root.single-panel || root.active-pane == 1;
+        key(event) => { return root.feed-key(1, event); }
+        activate => { if root.active-pane != 1 { root.activate(1); } }
+    }
+    // Native owner-modal dialogs retain the main surface but gate its input.
+    // Disabled instead of conditional (an `if` is one more generated component):
+    // a disabled area passes every event on. The explicit origin keeps it out
+    // of the window's size constraints.
+    TouchArea {
+        enabled: root.dialog-input-blocked;
+        x: 0px; y: 0px; width: root.width; height: root.height;
+        scroll-event(event) => { accept }
+    }
+    left-hold := PanelHold {
+        x: root.left-pane-left; y: root.left-pane-top; width: root.left-pane-width; height: root.left-pane-height;
+        hold: root.left-mutation-hold; job: root.mutation-job-text; dialog-blocked: root.dialog-input-blocked;
+        released <=> root.left-hold-released; ended => { root.release-held-keys(); }
+    }
+    right-hold := PanelHold {
+        x: root.right-pane-left; y: root.right-pane-top; width: root.right-pane-width; height: root.right-pane-height;
+        hold: root.right-mutation-hold; job: root.mutation-job-text; dialog-blocked: root.dialog-input-blocked;
+        released <=> root.right-hold-released; ended => { root.release-held-keys(); }
+    }
+    operation-overlay := EmbeddedOperation { x: 0px; y: 0px; width: root.width; height: root.height; }
+    file-list-overlay := EmbeddedFileList { x: 0px; y: 0px; width: root.width; height: root.height; }
+    filter-overlay := EmbeddedPanelFilter { x: 0px; y: 0px; width: root.width; height: root.height; }
+    hot-paths-overlay := EmbeddedHotPaths {
+        x: 0px; y: 0px; width: root.width; height: root.height;
+        toast-text: root.toast-text; toast-generation: root.toast-generation;
+        toast-right: toolbar.hot-path-right; toast-top: toolbar.hot-path-bottom + 4px;
+    }
+    notice-overlay := EmbeddedNotice { x: 0px; y: 0px; width: root.width; height: root.height; }
+    update-overlay := EmbeddedUpdate { x: 0px; y: 0px; width: root.width; height: root.height; }
+}

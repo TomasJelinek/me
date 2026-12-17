@@ -1,0 +1,99 @@
+import { Theme } from "../../midnight-ui/ui/theme.slint";
+import { ClassicClipboard } from "../../midnight-ui/ui/classic-clipboard.slint";
+import { ActionButton } from "../../midnight-ui/ui/action-icons.slint";
+import { VScrollView } from "../../midnight-ui/ui/scroll-view.slint";
+
+// One row of an image's photo details: "Camera", "Example X100".
+export struct PhotoField { label: string, value: string }
+
+// The Exif panel over an image: its photo details as labelled rows whose values can be
+// selected and copied (Ctrl+C or Ctrl+Insert), and where the photo says it was taken a button that opens the
+// place in Google Maps in the browser. The rows scroll when the window is too short for
+// them. Escape or Close hides it.
+export component PhotoPanel inherits Rectangle {
+    in property <[PhotoField]> fields;
+    // The photo records where it was taken.
+    in property <bool> located;
+    in property <length> font-size;
+    in property <length> control-height;
+    in property <bool> compact;
+    // The room the panel may take: the image area.
+    in property <length> room-width;
+    in property <length> room-height;
+    callback open-map();
+    callback close();
+    private property <length> inset: root.compact ? 8px : 12px;
+    private property <length> label-width: min(root.font-size * 11, self.width * 0.42);
+    private property <length> actions-height: root.control-height;
+
+    width: max(0px, min(root.room-width - 16px, max(280px, root.font-size * 30)));
+    height: min(max(0px, root.room-height - 16px),
+        title.preferred-height + rows.preferred-height + root.actions-height + 4 * root.inset);
+    background: Theme.surface;
+    border-width: 1px; border-color: Theme.frame; border-radius: 6px;
+    clip: true;
+    accessible-role: groupbox;
+    accessible-label: "Photo details";
+
+    title := Text {
+        x: root.inset; y: root.inset;
+        width: max(0px, root.width - 2 * root.inset);
+        text: "Photo details"; font-weight: 600;
+        color: Theme.text; font-size: root.font-size;
+        accessible-role: none;
+    }
+    list := VScrollView {
+        x: root.inset; y: title.y + title.preferred-height + root.inset;
+        width: max(0px, root.width - 2 * root.inset);
+        height: max(0px, root.height - self.y - root.actions-height - 2 * root.inset);
+        content-width: self.visible-width;
+        content-height: max(self.visible-height, rows.preferred-height);
+        rows := VerticalLayout {
+            x: 0px; y: 0px;
+            width: max(0px, list.visible-width - 8px);
+            spacing: 4px;
+            for field in root.fields: HorizontalLayout {
+                spacing: 12px;
+                Text {
+                    width: root.label-width;
+                    text: field.label; color: Theme.muted-text; font-size: root.font-size;
+                    wrap: word-wrap; accessible-role: none;
+                }
+                // Read-only: the pointer or Shift with the arrows selects, Ctrl+A selects
+                // the whole value and Ctrl+C copies it. The viewer's own keys apply only
+                // on its content (`input-key`), so these stay the field's; Escape still
+                // hides the panel. Not the common edit: there is nothing to edit or clear.
+                value := TextInput {
+                    horizontal-stretch: 1;
+                    text: field.value; read-only: true;
+                    single-line: false; wrap: word-wrap;
+                    color: Theme.text; font-size: root.font-size;
+                    selection-foreground-color: Theme.selection-text;
+                    selection-background-color: Theme.selection-background;
+                    accessible-label: field.label;
+                    key-pressed(event) => {
+                        if ClassicClipboard.copy(event) { self.copy(); return accept; }
+                        reject
+                    }
+                }
+            }
+        }
+    }
+    HorizontalLayout {
+        x: root.inset; y: root.height - root.inset - self.height;
+        width: max(0px, root.width - 2 * root.inset); height: root.actions-height;
+        spacing: 8px; alignment: end;
+        if root.located: ActionButton {
+            font-size: root.font-size; control-height: root.control-height; compact: root.compact;
+            text: "Open in Google Maps";
+            accessible-description: "Show where the photo was taken in Google Maps in your browser";
+            clicked => { root.open-map(); }
+        }
+        ActionButton {
+            font-size: root.font-size; control-height: root.control-height; compact: root.compact;
+            text: "Close";
+            accessible-description: "Hide the photo details (Escape)";
+            clicked => { root.close(); }
+        }
+    }
+}

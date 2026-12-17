@@ -1,0 +1,14 @@
+[
+  {
+    "archive": "midnight-plugin-sdk-0.2.3.crate",
+    "bytes": 31933,
+    "cargo_archive_sha256": "b5b8e6394ba646ce01ff9e245f2c1d468a396d901d249fc129f693d78886237c",
+    "sha256": "2bc8e621b14d9ad43b342bb7753468383216c1580e47bc5b930f88e1e8e87e15",
+    "vcs": {
+      "git": {
+        "sha1": "16cc748d0f5ca3f7db7391fbce8d0b9f8e111781"
+      },
+      "path_in_vcs": "api/midnight-plugin-sdk"
+    }
+  }
+]

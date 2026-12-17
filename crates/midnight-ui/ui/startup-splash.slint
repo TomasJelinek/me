@@ -1,0 +1,65 @@
+import { AppBranding } from "app-branding.slint";
+
+export component StartupSplash inherits Window {
+    in property <string> application-version;
+    in property <bool> reduce-motion;
+    private property <angle> twinkle-phase: root.reduce-motion ? 0deg
+        : Math.mod(animation-tick() / 1ms, 2400) / 2400 * 360deg;
+
+    title: "Starting Midnight Explorer";
+    icon: AppBranding.image-for(0);
+    no-frame: true;
+    width: 384px;
+    height: 144px;
+    background: #172131;
+
+    // Keep the light changes in the open sky around the icon and text.
+    for star[i] in [
+        { x: 12px, y: 15px, size: 4px }, { x: 110px, y: 8px, size: 5px },
+        { x: 195px, y: 13px, size: 3px }, { x: 292px, y: 7px, size: 4px },
+        { x: 358px, y: 16px, size: 9px }, { x: 367px, y: 66px, size: 6px },
+        { x: 373px, y: 98px, size: 3px }, { x: 218px, y: 124px, size: 5px },
+        { x: 123px, y: 112px, size: 4px }, { x: 10px, y: 76px, size: 3px },
+    ] : Path {
+        x: star.x; y: star.y; width: star.size; height: star.size;
+        viewbox-width: 12; viewbox-height: 12;
+        commands: "M 6 0 Q 7 5 12 6 Q 7 7 6 12 Q 5 7 0 6 Q 5 5 6 0 Z";
+        fill: Math.mod(i, 3) == 0 ? #ffdc9d : #c4dcff;
+        opacity: 0.53 + 0.37 * Math.sin(root.twinkle-phase + i * 137deg);
+    }
+
+    HorizontalLayout {
+        width: root.width;
+        height: app-icon.height;
+        y: (root.height - self.height) / 2;
+        alignment: center;
+        spacing: 16px;
+        app-icon := Image {
+            width: 96px;
+            height: self.width;
+            source: AppBranding.display-image(self.width / 1phx);
+            image-fit: contain;
+        }
+        VerticalLayout {
+            alignment: end;
+            padding-bottom: app-icon.height * 0.05;
+            spacing: 4px;
+            Text {
+                text: "Midnight Explorer";
+                color: #f4f6fb;
+                font-size: 22px;
+                font-weight: 600;
+            }
+            Text {
+                text: "Version " + root.application-version;
+                color: #c2cee1;
+                font-size: 15px;
+            }
+            Text {
+                text: AppBranding.copyright;
+                color: #c2cee1;
+                font-size: 13px;
+            }
+        }
+    }
+}

@@ -1,0 +1,106 @@
+import { ClassicClipboard } from "classic-clipboard.slint";
+import { Theme } from "theme.slint";
+import { TooltipPlacement } from "tooltip-placement.slint";
+
+export struct InlineRenameDraft { name: string, selection-end: int }
+
+export global InlineRename {
+    in-out property <int> pane: -1;
+    in-out property <duration> delay: 510ms;
+    in-out property <string> pending-row;
+    in-out property <string> row;
+    in-out property <string> name;
+    in-out property <int> selection-end;
+    in-out property <length> left;
+    in-out property <length> top;
+    in-out property <length> width;
+    in-out property <length> height;
+    callback draft(int, string) -> InlineRenameDraft;
+    callback submit(int, string, string) -> bool;
+    callback restore-focus();
+
+    public function queue(pane: int, identity: string) {
+        if self.row == "" {
+            self.pane = pane;
+            self.pending-row = identity;
+        }
+    }
+    public function open() {
+        let identity = self.pending-row;
+        self.pending-row = "";
+        if identity == "" { return; }
+        let edit = self.draft(self.pane, identity);
+        if edit.name != "" {
+            TooltipPlacement.close-shown();
+            self.name = edit.name;
+            self.selection-end = edit.selection-end;
+            self.row = identity;
+        }
+    }
+    public function cancel() {
+        self.pending-row = "";
+        self.row = "";
+        self.pane = -1;
+    }
+    public function cancel-pane(pane: int) -> bool {
+        if self.pane != pane { return false; }
+        let editing = self.row != "";
+        self.cancel();
+        return editing;
+    }
+    public function commit() -> bool {
+        if self.row != "" && !self.submit(self.pane, self.row, self.name) { return false; }
+        self.cancel();
+        return true;
+    }
+}
+
+export component InlineRenameEditor inherits Rectangle {
+    background: Theme.surface;
+    border-color: Theme.active-frame;
+    border-width: 1phx;
+    clip: true;
+    preferred-width: max(Theme.font-size * 8, editor.preferred-width + 8px);
+    function update-bounds() {
+        InlineRename.left = root.absolute-position.x;
+        InlineRename.top = root.absolute-position.y;
+        InlineRename.width = root.width;
+        InlineRename.height = root.height;
+    }
+    private property <length> screen-x: root.absolute-position.x;
+    private property <length> screen-y: root.absolute-position.y;
+    changed screen-x => { root.update-bounds(); }
+    changed screen-y => { root.update-bounds(); }
+    changed width => { root.update-bounds(); }
+    changed height => { root.update-bounds(); }
+    init => {
+        root.update-bounds();
+        editor.focus();
+        editor.set-selection-offsets(0, InlineRename.selection-end);
+    }
+    FocusScope {
+        width: parent.width; height: parent.height;
+        capture-key-pressed(event) => {
+            if event.text == Key.Escape || event.text == Key.Tab {
+                InlineRename.cancel(); InlineRename.restore-focus(); return accept;
+            }
+            reject
+        }
+        editor := TextInput {
+            x: 4px; width: max(1px, parent.width - 8px); height: parent.height;
+            text <=> InlineRename.name; single-line: true;
+            font-size: Theme.font-size; color: Theme.text;
+            selection-background-color: Theme.selection-background;
+            selection-foreground-color: Theme.selection-text;
+            vertical-alignment: center; accessible-label: "Rename";
+            accepted => {
+                if InlineRename.commit() { InlineRename.restore-focus(); }
+            }
+            key-pressed(event) => {
+                if ClassicClipboard.copy(event) { self.copy(); return accept; }
+                if ClassicClipboard.paste(event) { self.paste(); return accept; }
+                reject
+            }
+        }
+    }
+}

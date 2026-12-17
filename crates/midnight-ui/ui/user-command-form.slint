@@ -1,0 +1,243 @@
+import { ClassicClipboard } from "classic-clipboard.slint";
+import { FallbackIcons } from "action-icons.slint";
+import { TextEdit } from "std-widgets.slint";
+import { HintedComboBox, HintedLineEdit, HintedActionButton } from "hinted-inputs.slint";
+import { CommandSection } from "user-command-section.slint";
+import { UserCommandRunSettings } from "user-command-run-settings.slint";
+import { UserCommandArguments } from "user-command-arguments.slint";
+import { UserCommandSettingsView } from "user-command-models.slint";
+import { Theme } from "theme.slint";
+import { ErrorNotice } from "error-notice.slint";
+import { DialogText } from "dialog-text.slint";
+import { WrappingCheckBox } from "wrapping-check-box.slint";
+
+export component UserCommandForm inherits VerticalLayout {
+    callback error-dismissed();
+    in property <bool> narrow;
+    in property <length> viewport-left;
+    in property <length> viewport-top;
+    in property <length> viewport-width;
+    in property <length> viewport-height;
+    callback edited();
+    private property <int> script-value;
+    private property <bool> show-details: true;
+    private property <bool> show-run;
+    private property <bool> show-appearance;
+    private property <bool> show-variables;
+    private property <string> selected-id: UserCommandSettingsView.draft.id;
+    changed selected-id => {
+        root.show-details = true; root.show-run = false;
+        root.show-appearance = false; root.show-variables = false;
+    }
+
+    spacing: 6px; alignment: start;
+    CommandSection {
+        title: "Command details"; summary: UserCommandSettingsView.draft.name;
+        narrow: root.narrow; expanded <=> root.show-details;
+        show-enabled: UserCommandSettingsView.draft.kind != 2;
+        command-enabled <=> UserCommandSettingsView.draft.enabled;
+        toggled-enabled => { root.edited(); }
+    }
+    if root.show-details : GridLayout {
+        spacing: 6px;
+        VerticalLayout {
+            row: 0; col: 0; spacing: 3px; horizontal-stretch: 1;
+            Text { text: "Command name"; color: Theme.text; wrap: word-wrap; }
+            HintedLineEdit {
+                text <=> UserCommandSettingsView.draft.name; accessible-label: "Command name";
+                min-width: 0px; height: Theme.dialog-field-height;
+                hint: "The name shown in the F9 User menu and used by default on the toolbar.";
+                edited => { root.edited(); }
+            }
+        }
+        VerticalLayout {
+            row: root.narrow ? 1 : 0; col: root.narrow ? 0 : 1; spacing: 3px; horizontal-stretch: 1;
+            Text { text: "Command type"; color: Theme.text; wrap: word-wrap; }
+            HintedComboBox {
+                model: ["Run directly", "Run in terminal", "Separator"]; current-index <=> UserCommandSettingsView.draft.kind;
+                min-width: 0px; height: Theme.dialog-field-height; accessible-label: "Custom Command execution";
+                hint: "Choose a program, write a terminal script, or add a separator between commands.";
+                selected => { root.edited(); }
+            }
+        }
+    }
+    if root.show-details && UserCommandSettingsView.draft.kind == 2 : Text {
+        text: "A separator groups commands on the toolbar and in the F9 User menu.";
+        color: Theme.secondary-text; font-size: Theme.small-font; wrap: word-wrap;
+    }
+    if root.show-details && UserCommandSettingsView.draft.kind == 0 : VerticalLayout {
+        spacing: 4px; alignment: start;
+        Text { text: "Program"; color: Theme.text; wrap: word-wrap; }
+        GridLayout {
+            spacing: 6px;
+            HintedLineEdit { text <=> UserCommandSettingsView.draft.executable;
+                row: 0; col: 0;
+                accessible-label: "Program executable (absolute path)"; placeholder-text: "Full path to program";
+                hint: "Choose a program or enter its complete path.";
+                min-width: 0px; horizontal-stretch: 1;
+                edited => { UserCommandSettingsView.draft.executable-edited = true; root.edited(); } }
+            HintedActionButton { text: "Browse…"; accessible-label: "Browse command executable";
+                hint: "Choose the program this command runs.";
+                row: root.narrow ? 1 : 0; col: root.narrow ? 0 : 1;
+                enabled: !UserCommandSettingsView.busy; clicked => { UserCommandSettingsView.browse(0); } }
+        }
+        UserCommandArguments {
+            narrow: root.narrow; viewport-left: root.viewport-left; viewport-top: root.viewport-top;
+            viewport-width: root.viewport-width; viewport-height: root.viewport-height;
+            edited => { root.edited(); }
+        }
+    }
+    if root.show-details && UserCommandSettingsView.draft.kind == 1 : VerticalLayout {
+        spacing: 6px; alignment: start;
+        Text { text: "Terminal script"; color: Theme.text; font-size: Theme.font-size; }
+        HintedComboBox { model: ["PowerShell", "POSIX shell", "Command Prompt"];
+            current-index <=> UserCommandSettingsView.draft.shell; accessible-label: "Custom Command shell";
+            hint: UserCommandSettingsView.draft.shell == 2
+                ? "Command Prompt uses one command line. Inserted values are complete external-program arguments. Keep delayed expansion on. CALL, batch files and nested shells may parse them again; builtins require their own syntax."
+                : "Choose the language used by your script."; selected(value) => { root.edited(); } }
+        TextEdit { text <=> UserCommandSettingsView.draft.script; accessible-label: "Custom Command script";
+            height: max(90px, Theme.font-size * 5); font-size: Theme.font-size;
+            edited => { root.edited(); }
+            key-pressed(event) => {
+                if ClassicClipboard.copy(event) { self.copy(); return accept; }
+                if ClassicClipboard.paste(event) { self.paste(); return accept; }
+                reject
+            } }
+        Text { text: "Script text runs literally. Choose which captured values it needs below.";
+            color: Theme.secondary-text; font-size: Theme.small-font; wrap: word-wrap; }
+        GridLayout {
+            spacing: 6px;
+            HintedComboBox { current-index <=> root.script-value; accessible-label: "Terminal script value";
+                row: 0; col: 0;
+                model: ["Active folder", "Other folder", "File path", "File name", "Name without extension", "Extension"];
+                hint: UserCommandSettingsView.draft.shell == 2
+                    ? "Insert a complete external-program argument. Do not add quotes around the !ME_*_ARG! reference or use it with CALL. Builtins use raw ME_* values with their own syntax."
+                    : "Insert a quoted reference and require its captured value."; min-width: 0px; horizontal-stretch: 1; }
+            HintedActionButton { text: "Insert value"; accessible-label: "Insert terminal script value";
+                hint: "Insert the selected file or folder value into the script.";
+                row: root.narrow ? 1 : 0; col: root.narrow ? 0 : 1;
+                clicked => { if UserCommandSettingsView.insert-variable(UserCommandSettingsView.token, UserCommandSettingsView.draft, 2, root.script-value) { root.edited(); } } }
+        }
+        HorizontalLayout {
+            alignment: start;
+            HintedActionButton { text: "Required captured values";
+                fallback-icon: root.show-variables ? FallbackIcons.chevron-down : FallbackIcons.chevron-right;
+                accessible-label: "Required captured values"; compact: true;
+                accessible-expandable: true; accessible-expanded: root.show-variables;
+                hint: "Review which captured values the script requires. Inserting a value declares it automatically.";
+                clicked => { root.show-variables = !root.show-variables; } }
+        }
+        if root.show-variables : GridLayout {
+            spacing: 4px;
+            for label[index] in ["Active folder", "Other folder", "File path", "File name", "Name without extension", "Extension"] : WrappingCheckBox {
+            row: root.narrow ? index : floor(index / 2); col: root.narrow ? 0 : mod(index, 2);
+            text: label + (index < UserCommandSettingsView.variable-references.length ? " · " + UserCommandSettingsView.variable-references[index] : "");
+            // A toggle detaches a one-way binding; Discard and Insert value change
+            // the draft while this list stays open, so follow it explicitly.
+            private property <bool> required: index == 0 ? UserCommandSettingsView.draft.active-path : index == 1 ? UserCommandSettingsView.draft.other-path
+                : index == 2 ? UserCommandSettingsView.draft.file-path : index == 3 ? UserCommandSettingsView.draft.file-name
+                : index == 4 ? UserCommandSettingsView.draft.file-stem : UserCommandSettingsView.draft.file-extension;
+            changed required => { self.checked = self.required; }
+            checked: self.required;
+            hint: UserCommandSettingsView.draft.shell == 2
+                ? "Require this captured value. The shown _ARG reference is a complete external-program argument; raw ME_* values need the builtin's own syntax."
+                : "Require this captured value before the script can run. Use the shown quoted reference in the script.";
+            toggled => {
+                if index == 0 { UserCommandSettingsView.draft.active-path = self.checked; }
+                else if index == 1 { UserCommandSettingsView.draft.other-path = self.checked; }
+                else if index == 2 { UserCommandSettingsView.draft.file-path = self.checked; }
+                else if index == 3 { UserCommandSettingsView.draft.file-name = self.checked; }
+                else if index == 4 { UserCommandSettingsView.draft.file-stem = self.checked; }
+                else { UserCommandSettingsView.draft.file-extension = self.checked; }
+                root.edited();
+                self.checked = self.required;
+            }
+        }
+        }
+
+    }
+    if UserCommandSettingsView.draft.kind != 2 : UserCommandRunSettings {
+        narrow: root.narrow; expanded <=> root.show-run; edited => { root.edited(); }
+    }
+    if UserCommandSettingsView.draft.kind != 2 : CommandSection {
+        title: "Toolbar appearance"; narrow: root.narrow; expanded <=> root.show-appearance;
+        summary: (UserCommandSettingsView.draft.icon == "" ? "Default icon" : "Custom icon")
+            + " · " + UserCommandSettingsView.toolbar-caption;
+    }
+    if root.show-appearance && UserCommandSettingsView.draft.kind != 2 : VerticalLayout {
+        spacing: 6px;
+        Text { text: "Toolbar label (optional)"; color: Theme.text; wrap: word-wrap; }
+        HintedLineEdit {
+            text <=> UserCommandSettingsView.draft.toolbar-label; placeholder-text: UserCommandSettingsView.draft.name;
+            accessible-label: "Toolbar label (optional)"; min-width: 0px;
+            hint: "Leave blank to use the command name. A custom label appears only on the toolbar.";
+            edited => { root.edited(); }
+        }
+        Text {
+            text: UserCommandSettingsView.draft.icon == "" ? "Default command icon" : "Custom icon selected";
+            accessible-label: "Selected command icon"; accessible-description: UserCommandSettingsView.draft.icon;
+            color: Theme.secondary-text; font-size: Theme.small-font; wrap: word-wrap;
+        }
+        GridLayout {
+            spacing: 6px;
+            HintedActionButton { text: "Change icon…"; accessible-label: "Change command icon";
+                row: 0; col: 0;
+                hint: "Choose a system or application icon. An independent 128 × 128 PNG copy is kept for this command.";
+                enabled: !UserCommandSettingsView.busy;
+                clicked => { UserCommandSettingsView.browse(3); } }
+            HintedActionButton { text: "Browse image…"; accessible-label: "Browse command icon";
+                row: root.narrow ? 1 : 0; col: root.narrow ? 0 : 1;
+                hint: "Choose image artwork. An independent 128 × 128 PNG copy is kept, so the original can be moved or deleted.";
+                enabled: !UserCommandSettingsView.busy;
+                clicked => { UserCommandSettingsView.browse(2); } }
+            HintedActionButton { text: "Clear"; accessible-label: "Clear command icon";
+                row: root.narrow ? 2 : 0; col: root.narrow ? 0 : 2;
+                hint: "Return to the default command icon.";
+                enabled: !UserCommandSettingsView.busy && UserCommandSettingsView.draft.icon != "";
+                clicked => { UserCommandSettingsView.draft.icon = ""; UserCommandSettingsView.draft.icon-edited = true; root.edited(); } }
+        }
+    }
+    if UserCommandSettingsView.validation != "" : ErrorNotice {
+        text: UserCommandSettingsView.validation;
+        dismissed => { root.error-dismissed(); }
+    }
+    GridLayout {
+        spacing: 6px;
+        if UserCommandSettingsView.draft.kind != 2 : HintedActionButton {
+            row: root.narrow ? 2 : 0; col: 0;
+            text: "Preview"; accessible-label: "Preview Custom Command"; compact: true; fallback-icon: FallbackIcons.view;
+            hint: "Show what would run for the current selection without starting the command.";
+            enabled: UserCommandSettingsView.ready && UserCommandSettingsView.can-preview && !UserCommandSettingsView.busy;
+            clicked => { UserCommandSettingsView.preview(UserCommandSettingsView.token, UserCommandSettingsView.draft); }
+        }
+        if !root.narrow : Rectangle { row: 0; col: 1; horizontal-stretch: 1; }
+        HintedActionButton {
+            row: root.narrow ? 1 : 0; col: root.narrow ? 0 : 2;
+            text: "Discard changes"; accessible-label: "Cancel Custom Command draft"; compact: true; fallback-icon: FallbackIcons.close;
+            hint: "Discard edits to this command. A new unsaved command is removed.";
+            enabled: UserCommandSettingsView.dirty; clicked => { UserCommandSettingsView.cancel(); }
+        }
+        HintedActionButton {
+            row: 0; col: root.narrow ? 0 : 3;
+            text: "Apply to list"; primary: true; compact: true; fallback-icon: FallbackIcons.done;
+            hint: "Keep these edits in the list so you can edit another command. Choose OK to save.";
+            enabled: UserCommandSettingsView.can-apply && !UserCommandSettingsView.busy;
+            clicked => { UserCommandSettingsView.apply(UserCommandSettingsView.token, UserCommandSettingsView.draft); }
+        }
+    }
+    if UserCommandSettingsView.dirty : Text {
+        text: "Choose OK to save, or Apply to list to edit another command.";
+        color: Theme.secondary-text; font-size: Theme.small-font; wrap: word-wrap;
+    }
+    if UserCommandSettingsView.preview-text != "" : VerticalLayout {
+        spacing: 4px;
+        Text { text: "Command preview"; color: Theme.strong-text; font-size: Theme.font-size; }
+        DialogText {
+            height: max(120px, Theme.font-size * 9);
+            text: UserCommandSettingsView.preview-text;
+            accessible-role: text;
+            accessible-label: "Custom Command preview result";
+            foreground: UserCommandSettingsView.preview-failed ? Theme.error-text : Theme.text;
+        }
+    }
+}

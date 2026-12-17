@@ -1,0 +1,22 @@
+import { Theme } from "theme.slint";
+
+// A floating confirmation that leaves focus and input with the controls beneath it.
+export component Toast inherits Rectangle {
+    in property <string> message;
+    visible: self.opacity > 0;
+    min-width: 0px;
+    preferred-width: caption.preferred-width + 32px;
+    height: max(Theme.control-height, Theme.font-size + 16px);
+    border-width: 1px; border-radius: 6px;
+    border-color: Theme.active-frame;
+    background: Theme.surface;
+    drop-shadow-blur: 8px; drop-shadow-color: #00000040;
+    accessible-role: text; accessible-label: root.message;
+    caption := Text {
+        x: 16px; width: max(0px, parent.width - 32px); height: parent.height;
+        text: root.message; color: Theme.text;
+        font-family: Theme.effective-font-family; font-size: Theme.font-size;
+        horizontal-alignment: center; vertical-alignment: center;
+        overflow: elide;
+    }
+}

@@ -1,0 +1,353 @@
+import { Theme } from "../../midnight-ui/ui/theme.slint";
+import { ActionButton, FallbackIcons } from "../../midnight-ui/ui/action-icons.slint";
+import { TipBody } from "../../midnight-ui/ui/controls.slint";
+
+export struct MediaControlsState {
+    session: string,
+    // The video plays sound: mute and volume are available.
+    audio: bool,
+    // The window's level, 0 to 1 of full volume; kept while muted.
+    volume: float,
+    muted: bool,
+    playing: bool,
+    can-play-pause: bool,
+    can-seek: bool,
+    position: float,
+    time: string,
+    status: string,
+    error: string,
+}
+
+// A horizontal media slider from 0 to 1: the playback position and the volume. The
+// timeline commits a drag when it is released (each seek decodes); a `live` slider
+// commits while it is dragged (a volume change is cheap and should be heard at once).
+component MediaSlider inherits Rectangle {
+    in property <string> session;
+    in property <bool> enabled;
+    in property <float> position;
+    // Shown in the accent colour unless `dimmed` (the volume while muted).
+    in property <bool> dimmed;
+    in property <bool> live;
+    in property <float> step: 0.01;
+    // The arrow keys and a screen reader's increment and decrement step by time instead
+    // of by `step` (the timeline): `timed-step` asks for one step forward or back.
+    in property <bool> timed-steps;
+    in property <string> label;
+    in property <string> description;
+    // The accessible value runs from 0 to this (100 for a percentage).
+    in property <float> value-scale: 1;
+    in property <color> accent;
+    in property <length> control-height;
+    in property <length> preferred: 160px;
+    in property <float> stretch: 1;
+    callback seek(string, float);
+    callback timed-step(string, bool);
+
+    private property <float> current-position: clamp(root.position, 0, 1);
+    private property <string> pressed-session;
+    private property <float> press-position;
+    private property <float> preview-position;
+    private property <length> grab-offset;
+    private property <bool> scrubbing: root.enabled && root.pressed-session != ""
+        && root.pressed-session == root.session;
+    private property <float> shown-position: root.scrubbing
+        ? root.preview-position : root.current-position;
+    private property <length> thumb-size: Theme.touch ? 20px : 16px;
+    private property <length> track-width: max(1px, root.width - root.thumb-size);
+
+    min-width: 44px; preferred-width: root.preferred;
+    min-height: root.control-height; preferred-height: root.control-height;
+    horizontal-stretch: root.stretch; vertical-stretch: 0;
+    forward-focus: keys;
+    accessible-role: slider;
+    accessible-label: root.label;
+    accessible-description: root.description;
+    accessible-enabled: root.enabled;
+    accessible-orientation: horizontal;
+    accessible-value: root.shown-position * root.value-scale;
+    accessible-value-minimum: 0;
+    accessible-value-maximum: root.value-scale;
+    accessible-value-step: root.step * root.value-scale;
+    accessible-action-set-value(value) => {
+        if value.is-float() { root.adjust(value.to-float() / root.value-scale); }
+    }
+    accessible-action-increment => { root.step-by(true); }
+    accessible-action-decrement => { root.step-by(false); }
+
+    changed session => { root.pressed-session = ""; }
+    changed enabled => { if !root.enabled { root.pressed-session = ""; } }
+    changed width => { root.pressed-session = ""; }
+
+    pure function position-at(x: length) -> float {
+        return clamp((x - root.grab-offset) / root.track-width, 0, 1);
+    }
+
+    function step-by(forward: bool) {
+        if root.timed-steps {
+            if root.enabled && !root.scrubbing { root.timed-step(root.session, forward); }
+        } else {
+            root.adjust(root.current-position + (forward ? root.step : -root.step));
+        }
+    }
+
+    function adjust(position: float) {
+        let target = clamp(position, 0, 1);
+        if root.enabled && !root.scrubbing && target >= 0 && target <= 1
+            && target != root.current-position {
+            root.seek(root.session, target);
+        }
+    }
+
+    Rectangle {
+        x: root.thumb-size / 2; y: (root.height - self.height) / 2;
+        width: root.track-width; height: 4px;
+        background: Theme.frame; border-radius: 2px;
+    }
+    Rectangle {
+        x: root.thumb-size / 2; y: (root.height - self.height) / 2;
+        width: root.track-width * root.shown-position; height: 4px;
+        background: root.enabled && !root.dimmed ? root.accent : Theme.muted-text;
+        border-radius: 2px;
+    }
+    Rectangle {
+        x: root.track-width * root.shown-position; y: (root.height - self.height) / 2;
+        width: root.thumb-size; height: self.width; border-radius: self.width / 2;
+        background: Theme.surface;
+        border-color: keys.has-focus ? Theme.active-frame : Theme.frame;
+        border-width: keys.has-focus ? 2px : 1px;
+        Rectangle {
+            x: 4px; y: 4px;
+            width: parent.width - 8px; height: self.width; border-radius: self.width / 2;
+            background: root.enabled && !root.dimmed ? root.accent : Theme.muted-text;
+        }
+    }
+    keys := FocusScope {
+        enabled: root.enabled;
+        key-pressed(event) => {
+            if root.scrubbing || event.modifiers.alt || event.modifiers.control
+                || event.modifiers.meta || event.modifiers.shift {
+                return reject;
+            }
+            if event.text == Key.LeftArrow || event.text == Key.DownArrow {
+                root.step-by(false);
+            } else if event.text == Key.RightArrow || event.text == Key.UpArrow {
+                root.step-by(true);
+            }
+            else if event.text == Key.Home { root.adjust(0); }
+            else if event.text == Key.End { root.adjust(1); }
+            else { return reject; }
+            accept
+        }
+    }
+    area := TouchArea {
+        enabled: root.enabled;
+        pointer-event(event) => {
+            if event.kind == PointerEventKind.cancel {
+                root.pressed-session = "";
+                return;
+            }
+            if event.button != PointerEventButton.left { return; }
+            if event.kind == PointerEventKind.down {
+                keys.focus();
+                let thumb-left = root.track-width * root.current-position;
+                root.grab-offset = self.mouse-x >= thumb-left && self.mouse-x <= thumb-left + root.thumb-size
+                    ? self.mouse-x - thumb-left : root.thumb-size / 2;
+                root.press-position = root.current-position;
+                root.preview-position = root.position-at(self.mouse-x);
+                root.pressed-session = root.session;
+                if root.live { root.seek(root.session, root.preview-position); }
+            } else if event.kind == PointerEventKind.up {
+                let session = root.pressed-session;
+                let commit = root.scrubbing;
+                let target = root.position-at(self.mouse-x);
+                root.pressed-session = "";
+                if commit && (root.live || abs(target - root.press-position) > 0.00001) {
+                    root.seek(session, target);
+                }
+            }
+        }
+        moved => {
+            if self.pressed && root.scrubbing {
+                root.preview-position = root.position-at(self.mouse-x);
+                if root.live { root.seek(root.session, root.preview-position); }
+            }
+        }
+    }
+}
+
+// The mute toggle: the speaker glyph alone, named by its accessible label and tooltip.
+component MuteButton inherits ActionButton {
+    in property <string> tip;
+    Tooltip { TipBody { text: root.tip; } }
+}
+
+// Play/Pause: its caption, or in a compact window its glyph alone, named by its accessible
+// label and tooltip as the speaker button is.
+component PlayButton inherits ActionButton {
+    in property <string> tip;
+    if root.tip != "": Tooltip { TipBody { text: root.tip; } }
+}
+
+// Ten seconds back or forward, as in VLC; Left and Right step three seconds instead
+// (`KEY_STEP`). The caption is its own symbol; the label and tooltip say it in words.
+component SkipButton inherits ActionButton {
+    in property <bool> forward;
+    text: root.forward ? "+10 s" : "−10 s";
+    // Shown alone in a narrow viewer (`glyph-only`); the caption stays the symbol otherwise.
+    fallback-icon: root.forward ? FallbackIcons.skip-forward : FallbackIcons.skip-back;
+    accessible-label: root.forward ? "Forward 10 seconds" : "Back 10 seconds";
+    private property <string> tip: root.forward
+        ? "Forward 10 seconds (Right: 3 seconds)" : "Back 10 seconds (Left: 3 seconds)";
+    Tooltip { TipBody { text: root.tip; } }
+}
+
+// Full screen (`fullscreen.rs`), last in the viewer's footer and in the video's controls:
+// its glyph, caption and tooltip say whether a press enters or leaves it.
+export component FullscreenButton inherits ActionButton {
+    in property <bool> active;
+    glyph-only: true;
+    text: root.active ? "Exit full screen" : "Full screen";
+    fallback-icon: root.active ? FallbackIcons.fullscreen-exit : FallbackIcons.fullscreen;
+    accessible-description: root.active ? "Leave full screen (Alt+Enter or Escape)"
+        : "Show the viewer on the whole screen (Alt+Enter)";
+    private property <string> tip: root.active ? "Exit full screen (Alt+Enter, Escape)"
+        : "Full screen (Alt+Enter)";
+    Tooltip { TipBody { text: root.tip; } }
+}
+
+export component MediaControls inherits Rectangle {
+    in property <MediaControlsState> state;
+    in property <length> available-width;
+    in property <bool> compact;
+    in property <color> accent;
+    in property <length> font-size;
+    in property <length> control-height;
+    // The window is in full screen: the last button leaves it.
+    in property <bool> fullscreen;
+    // In the viewer's footer row, after its file buttons and status: no frame of its own,
+    // and as tall as the row's buttons.
+    in property <bool> inline;
+    // A viewer too narrow for the time and the volume slider beside the timeline: they
+    // leave the row (the timeline's accessible description keeps the time, M mutes).
+    in property <bool> narrow;
+    callback toggle(string);
+    // Ten seconds forward (true) or back.
+    callback skip(string, bool);
+    // Three seconds forward (true) or back: the timeline's arrow keys.
+    callback step(string, bool);
+    callback seek(string, float);
+    callback mute(string);
+    callback volume(string, float);
+    callback toggle-fullscreen();
+    private property <length> inset: root.inline ? 0px : root.compact ? 4px : 6px;
+    private property <length> gap: root.compact ? 4px : 6px;
+    // In the narrow row five glyph buttons share the room left by the timeline
+    // and five gaps. Keep their full height even when touch targets are tall.
+    private property <length> glyph-width: root.narrow && root.compact
+        ? clamp(floor((root.available-width - 2 * root.inset - timeline.min-width - 5 * root.gap) / 5px) * 1px,
+            32px, max(32px, root.control-height))
+        : max(32px, root.control-height);
+
+    background: root.inline ? transparent : Theme.surface;
+    border-width: root.inline ? 0px : 1px; border-color: Theme.frame; border-radius: 4px;
+    // The row takes the remaining width. Its controls depend on that allocation.
+    min-width: 0px; preferred-width: 0px; horizontal-stretch: 1; vertical-stretch: 0;
+    // One row only. The playback status ("Starting playback…", "Pausing…", "Seeking…") and
+    // errors show in the viewer's status line below: a row of their own here either came
+    // and went with each press (moving the video) or stood empty most of the time.
+    min-height: root.control-height + root.inset * 2;
+    preferred-height: self.min-height;
+    VerticalLayout {
+        padding: root.inset;
+        // A compact window (under 500 px) keeps every control, Full screen last, inside its
+        // 320 px minimum: narrower gaps, and Play/Pause as a glyph.
+        HorizontalLayout {
+            height: root.control-height;
+            spacing: root.gap;
+            SkipButton {
+                forward: false; glyph-only: root.compact;
+                width: root.compact ? root.glyph-width : self.preferred-width;
+                font-size: root.font-size; compact: true;
+                control-height: root.control-height; minimum-control-height: root.control-height;
+                enabled: root.state.can-seek;
+                clicked => { root.skip(root.state.session, false); }
+            }
+            PlayButton {
+                width: root.compact ? root.glyph-width
+                    : max(50px, root.font-size * 4 + 24px);
+                font-size: root.font-size; compact: root.compact; glyph-only: root.compact;
+                control-height: root.control-height; minimum-control-height: root.control-height;
+                text: root.state.playing ? "Pause" : "Play";
+                tip: !root.compact ? "" : root.state.playing ? "Pause" : "Play";
+                enabled: root.state.can-play-pause;
+                clicked => { root.toggle(root.state.session); }
+            }
+            SkipButton {
+                forward: true; glyph-only: root.compact;
+                width: root.compact ? root.glyph-width : self.preferred-width;
+                font-size: root.font-size; compact: true;
+                control-height: root.control-height; minimum-control-height: root.control-height;
+                enabled: root.state.can-seek;
+                clicked => { root.skip(root.state.session, true); }
+            }
+            timeline := MediaSlider {
+                session: root.state.session;
+                enabled: root.state.can-seek;
+                position: root.state.position;
+                label: "Playback position";
+                description: root.state.time;
+                timed-steps: true;
+                timed-step(session, forward) => { root.step(session, forward); }
+                accent: root.accent; control-height: root.control-height;
+                seek(session, position) => { root.seek(session, position); }
+            }
+            if root.state.time != "" && !root.narrow : Text {
+                // Intrinsic size cannot depend on the row's allocated width:
+                // that feeds the parent layout's own width calculation.
+                min-width: 0px;
+                preferred-width: root.compact ? max(70px, root.font-size * 8) : max(100px, root.font-size * 11);
+                max-width: self.preferred-width; horizontal-stretch: 0;
+                text: root.state.time;
+                font-size: root.font-size; color: Theme.text;
+                overflow: elide; vertical-alignment: center;
+                accessible-role: text; accessible-label: "Playback time";
+                accessible-value: root.state.time;
+            }
+            // Sound: disabled for a video without it (no audio track, a codec the viewer
+            // cannot decode or no output device; the status line says which).
+            MuteButton {
+                font-size: root.font-size; compact: true; glyph-only: true;
+                width: root.glyph-width;
+                control-height: root.control-height; minimum-control-height: root.control-height;
+                text: root.state.muted ? "Unmute" : "Mute";
+                // While the video opens, whether it has sound is not known yet. Without an
+                // audio track, with one the viewer cannot play or without an output device
+                // there is no sound to control; the status line names the latter two.
+                tip: !root.state.audio && root.state.can-play-pause ? "No sound to control for this video"
+                    : root.state.muted ? "Unmute (M)" : "Mute (M)";
+                enabled: root.state.audio;
+                clicked => { root.mute(root.state.session); }
+            }
+            if !root.narrow : MediaSlider {
+                session: root.state.session;
+                enabled: root.state.audio;
+                position: root.state.volume;
+                dimmed: root.state.muted;
+                live: true; step: 0.05;
+                label: "Volume";
+                description: root.state.muted ? "Muted" : "";
+                value-scale: 100;
+                preferred: root.compact ? 64px : 96px; stretch: 0;
+                accent: root.accent; control-height: root.control-height;
+                seek(session, level) => { root.volume(session, level); }
+            }
+            FullscreenButton {
+                active: root.fullscreen;
+                font-size: root.font-size; compact: true;
+                width: root.glyph-width;
+                control-height: root.control-height; minimum-control-height: root.control-height;
+                clicked => { root.toggle-fullscreen(); }
+            }
+        }
+    }
+}

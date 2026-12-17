@@ -1,0 +1,34 @@
+// Thumbnails previews fitted on the CPU to the device pixels of their box
+// (`preview_fit.rs`): a preview arrives at the thumbnail cache's next size at or above
+// the box (96, 128, 192, 256 ... pixels), and neither renderer filters a reduction.
+export global PreviewFit {
+    // Raised when fits put off to keep drawing (a resize changes every tile's box) are
+    // due: the tiles then ask again.
+    in-out property <int> round;
+    pure callback fitted(image, int, int, int) -> image;
+    // `source` as `width` x `height` device pixels, to be drawn one to one: the host's
+    // copy of that size, or `source` itself when it already has it or no copy is made
+    // yet (the renderer then reduces it until the copy is made).
+    pure public function sharp(source: image, width: int, height: int) -> image {
+        if source.width == width && source.height == height {
+            return source;
+        }
+        let fitted = root.fitted(source, width, height, root.round);
+        return fitted.width == width && fitted.height == height ? fitted : source;
+    }
+    // Host icons (`action-icons.slint`): at most a few dozen pixels, so fitted at once,
+    // outside the tiles' time budget. Every window that draws them installs it.
+    pure callback fitted-icon(image, int, int) -> image;
+    // `source` fitted inside `width` x `height` device pixels, aspect kept, never
+    // enlarged, to be drawn one to one: the host's copy, or `source` until it is made.
+    pure public function icon(source: image, width: int, height: int) -> image {
+        if source.width <= width && source.height <= height {
+            return source;
+        }
+        let scale = min(width / source.width, height / source.height);
+        let w = max(1, Math.round(source.width * scale));
+        let h = max(1, Math.round(source.height * scale));
+        let fitted = root.fitted-icon(source, w, h);
+        return fitted.width == w && fitted.height == h ? fitted : source;
+    }
+}

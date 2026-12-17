@@ -1,0 +1,26 @@
+[
+  {
+    "archive": "midnight-plugin-api-0.2.0.crate",
+    "bytes": 17391,
+    "cargo_archive_sha256": "939bb421cfeedea1e458fca670ee73214e7c671842ab024b82e379a3be068868",
+    "sha256": "2cf88dfe768501bcc4579d27284fe1eeb437a58ad0a786dae2cdaab27208c252",
+    "vcs": {
+      "git": {
+        "sha1": "06e817219cd8a7f69f5c057ccb90312017605b3f"
+      },
+      "path_in_vcs": "api/midnight-plugin-api"
+    }
+  },
+  {
+    "archive": "midnight-plugin-sdk-0.2.1.crate",
+    "bytes": 27081,
+    "cargo_archive_sha256": "0a36fea81607f1663c1ab83f30fbf59b221c796430378d9c9412c4657678ae28",
+    "sha256": "6a8bc05c2b75783ec5f304393e60fc730b45ccf4399ca41012365be75e873dc3",
+    "vcs": {
+      "git": {
+        "sha1": "06e817219cd8a7f69f5c057ccb90312017605b3f"
+      },
+      "path_in_vcs": "api/midnight-plugin-sdk"
+    }
+  }
+]

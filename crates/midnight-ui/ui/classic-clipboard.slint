@@ -1,0 +1,17 @@
+// The old clipboard keys, which every edit field and copyable list takes as Ctrl+C and
+// Ctrl+V: Ctrl+Insert copies and Shift+Insert pastes. Slint's TextInput knows only the
+// letter chords, so each field's own `key-pressed` asks here and calls its `copy()` or
+// `paste()`. The panels and the viewer have them as shortcuts of their Copy and Paste
+// actions instead (the shortcut catalog), where they can be changed.
+export global ClassicClipboard {
+    // Ctrl+Insert, with no other modifier.
+    pure public function copy(event: KeyEvent) -> bool {
+        return event.text == Key.Insert && event.modifiers.control && !event.modifiers.shift
+            && !event.modifiers.alt && !event.modifiers.meta;
+    }
+    // Shift+Insert, with no other modifier.
+    pure public function paste(event: KeyEvent) -> bool {
+        return event.text == Key.Insert && event.modifiers.shift && !event.modifiers.control
+            && !event.modifiers.alt && !event.modifiers.meta;
+    }
+}
