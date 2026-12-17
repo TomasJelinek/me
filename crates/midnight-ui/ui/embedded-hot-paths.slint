@@ -1,0 +1,92 @@
+import { HotPathsDialog } from "hot-paths-dialog.slint";
+import { BookmarkRow } from "navigation-models.slint";
+import { ActionIcons } from "action-icons.slint";
+import { DialogFrame, PopupFocus } from "dialog-frame.slint";
+import { Theme } from "theme.slint";
+import { Toast } from "toast.slint";
+
+export global HotPathsPresentation {
+    in-out property <string> token;
+    in-out property <[BookmarkRow]> model;
+    in-out property <ActionIcons> action-icons;
+    in-out property <string> path;
+    in-out property <string> path-tail;
+    // This system's paths, which the list shows first.
+    in-out property <int> native-count;
+    // The occurrence, the identity, and true to move it down, false up. Both moves
+    // return the row that shows the path once the rows were rebuilt, or -1 when they
+    // were left as they were.
+    callback move-bookmark(string, string, bool) -> int;
+    // The occurrence, the identity and the row it moves to.
+    callback move-bookmark-to(string, string, int) -> int;
+    callback remove-bookmark(string, string);
+    callback add-bookmark(string);
+    callback dismiss(string);
+}
+
+export component EmbeddedHotPaths inherits Rectangle {
+    in property <string> toast-text;
+    in property <int> toast-generation;
+    in property <length> toast-right;
+    in property <length> toast-top;
+    private property <string> token: HotPathsPresentation.token;
+    out property <bool> active: root.token != "";
+    background: transparent;
+
+    // Both layers use one timer so closing the manager preserves the remaining time.
+    private property <float> toast-opacity: hide.running ? 1 : 0;
+    animate toast-opacity { duration: hide.running ? 0ms : 180ms; }
+    changed toast-generation => {
+        if root.toast-generation != 0 { hide.start(); hide.restart(); }
+    }
+    hide := Timer {
+        interval: 3s;
+        running: false;
+        triggered => { self.stop(); }
+    }
+    toolbar-toast := Toast {
+        message: root.toast-text;
+        opacity: root.active ? 0 : root.toast-opacity;
+        width: min(max(0px, root.width - 16px), self.preferred-width);
+        x: max(8px, root.toast-right - self.width); y: root.toast-top;
+    }
+
+    changed token => {
+        PopupFocus.update();
+        if root.token != "" { manager-popup.close(); manager-popup.show(); }
+        else { manager-popup.close(); }
+        PopupFocus.update();
+    }
+    manager-popup := PopupWindow {
+        x: 0px; y: 0px; width: root.width; height: root.height;
+        close-policy: no-auto-close;
+        manager-frame := DialogFrame {
+            x: 0px; y: 0px; width: root.width; height: root.height;
+            // Wide enough for a long path, its buttons and its row's keys side by side.
+            desired-width: max(780px, Theme.font-size * 36);
+            // The manager's own measure at the dialog's width.
+            desired-height: max(320px, manager.natural-height);
+            dim: true; dismiss-on-outside: false;
+            init => { self.reset(); }
+            manager := HotPathsDialog {
+                model: HotPathsPresentation.model;
+                action-icons: HotPathsPresentation.action-icons;
+                path: HotPathsPresentation.path;
+                path-tail: HotPathsPresentation.path-tail;
+                native-count: HotPathsPresentation.native-count;
+                private property <string> occurrence;
+                init => { self.occurrence = HotPathsPresentation.token; self.begin(); }
+                move-dialog(dx, dy) => { manager-frame.move-by(dx, dy); }
+                remove-bookmark(identity) => { HotPathsPresentation.remove-bookmark(self.occurrence, identity); }
+                move-bookmark(identity, down) => { HotPathsPresentation.move-bookmark(self.occurrence, identity, down) }
+                move-bookmark-to(identity, place) => { HotPathsPresentation.move-bookmark-to(self.occurrence, identity, place) }
+                add-bookmark => { HotPathsPresentation.add-bookmark(self.occurrence); }
+                dismiss => { HotPathsPresentation.dismiss(self.occurrence); }
+            }
+        }
+        Toast {
+            message: root.toast-text; opacity: root.toast-opacity;
+            x: toolbar-toast.x; y: toolbar-toast.y; width: toolbar-toast.width;
+        }
+    }
+}

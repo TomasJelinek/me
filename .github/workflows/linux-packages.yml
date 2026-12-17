@@ -1,0 +1,78 @@
+name: linux-packages
+
+# Builds the .deb, .rpm, AppImage and Snap of a published release's Linux archive
+# (scripts/package-linux.py; docs/release-build.md, "Linux packages"). It runs the .deb,
+# .rpm and AppImage smoke tests in throwaway containers (scripts/test-linux-packages.py).
+# Run it by hand with the release tag. The archive
+# must match its line in the release's signed SHA256SUMS. The packages are uploaded as
+# an artifact; the release itself publishes the ones built and signed with the archive.
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: The release tag, such as v0.6.7
+        required: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}-${{ inputs.tag }}
+  cancel-in-progress: true
+
+env:
+  PYTHONUTF8: "1"
+
+jobs:
+  packages:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v7
+      - name: Release archive checked against the signed checksums
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+          TAG: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+          case "$TAG" in v[0-9]*.[0-9]*.[0-9]*) ;; *) echo "Not a release tag: $TAG" >&2; exit 1 ;; esac
+          version=${TAG#v}
+          folder=_build/linux-packages/$version
+          mkdir -p "$folder"
+          archive="midnight-explorer-$version-x86_64-unknown-linux-gnu.tar.gz"
+          gh release download "$TAG" --repo "$REPOSITORY" --dir "$folder" \
+            --pattern "$archive" --pattern SHA256SUMS --pattern SHA256SUMS.minisig
+          python3 -B scripts/release-signing.py verify --version "$version" "$folder/SHA256SUMS"
+          (cd "$folder" && grep -F "  $archive" SHA256SUMS | sha256sum --check --strict -)
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+          echo "ARCHIVE=$folder/$archive" >> "$GITHUB_ENV"
+      - name: Packaging tools
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          # rpmbuild (Ubuntu's rpm package), mksquashfs and the metadata validators.
+          sudo apt-get install -y --no-install-recommends rpm squashfs-tools desktop-file-utils appstream snapd
+      - name: Build the .deb, .rpm, AppImage and Snap
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 -B scripts/package-linux.py build --archive "$ARCHIVE" --formats deb,rpm,appimage,snap \
+            --output "_build/linux-packages/out"
+          (cd _build/linux-packages/out && sha256sum -- * > SHA256SUMS.packages && cat SHA256SUMS.packages)
+      - name: Smoke-test the .deb, .rpm and AppImage in containers
+        shell: bash
+        run: |
+          set -euo pipefail
+          out=_build/linux-packages/out
+          name="midnight-explorer-$VERSION-x86_64-unknown-linux-gnu"
+          python3 -B scripts/test-linux-packages.py --deb "$out/$name.deb" --rpm "$out/$name.rpm" \
+            --appimage "$out/$name.AppImage"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: linux-packages-${{ env.VERSION }}
+          path: _build/linux-packages/out/
+          if-no-files-found: error
+          retention-days: 14

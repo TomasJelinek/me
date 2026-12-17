@@ -1,0 +1,1185 @@
+import { Button, Palette } from "std-widgets.slint";
+import { Theme } from "../../midnight-ui/ui/theme.slint";
+import { ActionButton, ActionGlyph, FallbackIcons } from "../../midnight-ui/ui/action-icons.slint";
+import { HintedActionButton } from "../../midnight-ui/ui/hinted-inputs.slint";
+import { VScrollView } from "../../midnight-ui/ui/scroll-view.slint";
+import { WrappingCheckBox } from "../../midnight-ui/ui/wrapping-check-box.slint";
+import { CompactPicker, Tip, TipBody, TooltipPlacement } from "../../midnight-ui/ui/controls.slint";
+import { ThemedLineEdit, ThemedSpinBox } from "../../midnight-ui/ui/content-controls.slint";
+
+import { PositionBar } from "viewer-position-bar.slint";
+import { FindBar, FindButton } from "../../midnight-ui/ui/find-bar.slint";
+import { FullscreenButton, MediaControls, MediaControlsState } from "viewer-media-controls.slint";
+import { PhotoPanel, PhotoField } from "viewer-photo-panel.slint";
+import { SourceMarkButton } from "viewer-source-mark.slint";
+import { FileButtons } from "viewer-file-buttons.slint";
+export { MediaControlsState, PhotoField, TooltipPlacement }
+export struct ViewerRasterTile { image: image, x: float, y: float, width: float, height: float }
+// An image tile by its edges: a tile's `right` and `bottom` are bit for bit its neighbours'
+// `x` and `y`, so both round a shared edge to the same physical pixel.
+export struct ViewerImageTile { image: image, x: float, y: float, right: float, bottom: float }
+
+// An icon-only action whose tooltip names it and its key. Declared once here: a Tooltip
+// written at each use would make the compiler copy the button and a popup into every use.
+component TippedActionButton inherits ActionButton {
+    in property <string> tip;
+    Tooltip { TipBody { text: root.tip; } }
+}
+
+// Measure the label independently of the space reserved for it in the footer.
+component ViewerStatusLine inherits Rectangle {
+    in property <string> text;
+    in property <length> font-size;
+    in property <color> text-color: Theme.text;
+    in property <bool> video;
+    min-width: 0px;
+    label := Text {
+        width: parent.width; height: parent.height;
+        text: root.text; font-size: root.font-size; color: root.text-color;
+        overflow: elide; vertical-alignment: center;
+    }
+    Tip {
+        text: root.video && label.preferred-width > label.width ? root.text : "";
+    }
+}
+
+// The image footer's Copy, Paste and Save as: a glyph-only button whose glyph, like the
+// previous and next file buttons' (`viewer-file-buttons.slint`), sits on the device pixel
+// nearest the button's centre at the action glyph's whole-pixel size, so a fractional
+// scale never resamples it. The site names it with `accessible-label`.
+component GlyphButton inherits ActionButton {
+    in property <image> glyph;
+    in property <string> tip;
+    private property <length> glyph-size: round(Theme.icon-size / 1phx) * 1phx;
+    glyph-only: true;
+    Image {
+        source: root.glyph;
+        image-fit: contain;
+        width: root.glyph-size; height: root.glyph-size;
+        x: round((root.absolute-position.x + (root.width - self.width) / 2) / 1phx) * 1phx - root.absolute-position.x;
+        y: round((root.absolute-position.y + (root.height - self.height) / 2) / 1phx) * 1phx - root.absolute-position.y;
+        colorize: ActionGlyph.tint(root.enabled);
+        accessible-role: none;
+    }
+    Tooltip { TipBody { text: root.tip; } }
+}
+
+// The zoom percentage of images, PDF documents and HTML. A click or Ctrl+Y turns it into a
+// field: Enter applies a typed percentage, Escape or leaving the field keeps the zoom. The
+// hint above it says why a value was refused or limited; the HTML row, at the top of the
+// window where the content below would cover a hint, shows it beside the field instead
+// (`show-hint: false`).
+component ZoomField inherits Rectangle {
+    in property <string> shown;
+    in property <bool> editing;
+    in-out property <string> entry;
+    in property <string> hint;
+    in property <bool> show-hint: true;
+    in property <length> font-size;
+    in property <length> control-height;
+    in property <string> label;
+    callback begin();
+    callback commit(string);
+    callback cancel();
+    // As wide as the shown percentage, like the plain label it replaces, and wide enough to
+    // type into.
+    metrics := Text { visible: false; text: root.shown; accessible-role: none; }
+    min-width: max(48px, metrics.preferred-width + 4px);
+    preferred-width: max(64px, metrics.preferred-width + 16px);
+    // Its preferred width at most: a Rectangle stretches by default, which handed the
+    // footer's spare width to the zoom row and widened every zoom button with it.
+    horizontal-stretch: 0;
+    max-width: self.preferred-width;
+    height: root.control-height;
+    if !root.editing: TouchArea {
+        mouse-cursor: MouseCursor.text;
+        accessible-role: button;
+        accessible-label: root.label;
+        accessible-value: root.shown;
+        accessible-description: "Type a zoom percentage (Ctrl+Y)";
+        accessible-action-default => { root.begin(); }
+        clicked => { root.begin(); }
+        Text {
+            text: root.shown;
+            color: Theme.text;
+            vertical-alignment: center; horizontal-alignment: center;
+        }
+        Tooltip { TipBody { text: "Type a zoom percentage (Ctrl+Y)"; } }
+    }
+    if root.editing: ThemedLineEdit {
+        text <=> root.entry;
+        font-size: root.font-size; control-height: root.control-height;
+        horizontal-alignment: center;
+        accessible-description: "Zoom percentage: Enter applies, Escape keeps the zoom";
+        init => { self.focus-value(); self.select-all(); }
+        accepted(text) => { root.commit(text); }
+        changed has-focus => { if !self.has-focus { root.cancel(); } }
+    }
+    if root.show-hint && root.hint != "": Rectangle {
+        x: (parent.width - self.width) / 2;
+        y: -self.height - 4px;
+        width: hint-text.preferred-width + 16px;
+        height: hint-text.preferred-height + 8px;
+        background: Theme.surface;
+        border-width: 1px; border-color: Theme.frame; border-radius: 4px;
+        hint-text := Text {
+            x: 8px; y: 4px;
+            text: root.hint; color: Theme.text; font-size: root.font-size;
+            accessible-role: text;
+        }
+    }
+}
+
+export component ViewerWindow inherits Window {
+    title: root.caption;
+    in property <image> app-icon;
+    icon: root.app-icon;
+    preferred-width: 1000px; preferred-height: 720px; min-width: 320px; min-height: 200px;
+    in property <bool> compact;
+    in property <string> caption: "Viewer — Midnight Explorer";
+    in property <string> status: "Opening…";
+    in property <MediaControlsState> media-controls;
+    // The shown image's photo details (`photo_panel.rs`): the Exif button shows while there
+    // are any, and opens the panel of them. `photo-located` offers the map.
+    in property <[PhotoField]> photo-fields;
+    in property <bool> photo-located;
+    in-out property <bool> photo-open;
+    // Where the open panel lies over the image, its top right corner `photo-panel-margin`
+    // inside the image area: the native wheel routing (`image_motion::content_target`)
+    // leaves a wheel there to the panel's rows instead of moving the image.
+    out property <bool> photo-panel-shown: root.photo-open && root.photo-fields.length > 0
+        && root.image-mode && !root.media-visible;
+    out property <length> photo-panel-margin: 8px;
+    out property <length> photo-panel-width;
+    out property <length> photo-panel-height;
+    // The Exif button's tooltip: the most important details, one per line (when, camera
+    // and lens, exposure, dimensions, place), as the viewer worker summarises them.
+    in property <string> photo-tip;
+    // The image's tooltip: its size and, when the photo records it, when it was taken.
+    in property <string> image-tip;
+    callback open-photo-map();
+    private property <bool> media-visible: root.media-controls.session != "";
+    // Full-screen video: the controls and the status line lie over the foot of the picture
+    // and hide 2 s after the pointer last moved over the window, but never while it is over
+    // them. Any move shows them again.
+    private property <bool> chrome-overlay: root.media-visible && root.full-screen;
+    private property <bool> chrome-idle;
+    out property <bool> chrome-shown: !root.chrome-overlay || !root.chrome-idle || chrome-area.has-hover;
+    function wake-chrome() {
+        root.chrome-idle = false;
+        if root.chrome-overlay { chrome-timer.start(); chrome-timer.restart(); } else { chrome-timer.stop(); }
+    }
+    changed chrome-overlay => { root.wake-chrome(); }
+    // The mouse pointer hides and shows with them (`media_controls.rs`): Slint sets the
+    // pointer only at a mouse event, and they hide while the mouse rests.
+    callback pointer-shown(bool);
+    changed chrome-shown => { root.pointer-shown(self.chrome-shown); }
+    chrome-timer := Timer {
+        interval: 2s;
+        running: false;
+        triggered => {
+            self.stop();
+            if root.chrome-overlay && !chrome-area.has-hover { root.chrome-idle = true; }
+        }
+    }
+    // Full screen (`fullscreen.rs`), in every mode: the last button of the footer or of the
+    // video's controls, and a double click on an image, a PDF page or a video. The window's
+    // own `full-screen` says whether it is.
+    callback toggle-fullscreen();
+    in property <image> surface;
+    in property <bool> tiled;
+    in property <bool> retained-raster;
+    in property <image> raster-gutter;
+    in property <float> raster-gutter-width;
+    in property <float> raster-width;
+    in property <float> raster-height;
+    // Keep the frame's logical viewport while mode controls change the canvas.
+    in property <length> raster-viewport-width: canvas.width;
+    in property <length> raster-viewport-height: canvas.height;
+    // Sub-pixel phase of the canvas origin, within half a physical pixel. Raster
+    // images subtract it so that their texels start on whole physical pixels: at
+    // a half-pixel origin, rounding noise otherwise lets the software renderer
+    // grow an image by one row or column, which repeats a row of texels.
+    private property <physical-length> canvas-left: canvas.absolute-position.x;
+    private property <physical-length> canvas-top: canvas.absolute-position.y;
+    private property <length> canvas-phase-x: (root.canvas-left / 1phx - round(root.canvas-left / 1phx)) * 1phx;
+    private property <length> canvas-phase-y: (root.canvas-top / 1phx - round(root.canvas-top / 1phx)) * 1phx;
+    in property <float> raster-offset-x;
+    in property <float> raster-offset-y;
+    in property <int> raster-upload-count;
+    // Prepared text: strips of the body and of the pinned gutter, each at its height below
+    // a base that `raster-bands-origin` places below the frame's raster origin, moved
+    // together by the raster offsets. Rows stay while their strips are shown.
+    in property <[ViewerRasterTile]> raster-bands;
+    in property <[ViewerRasterTile]> raster-gutter-bands;
+    in property <float> raster-bands-origin;
+    // Frame dimensions are physical pixels; the canvas is in logical pixels.
+    in property <float> image-viewport-width;
+    in property <float> image-viewport-height;
+    in property <float> image-pixel-scale: 1;
+    in property <bool> image-native-pixels;
+    private property <length> image-width: root.image-viewport-width * root.image-pixel-scale * 1px;
+    private property <length> image-height: root.image-viewport-height * root.image-pixel-scale * 1px;
+    in property <[ViewerImageTile]> image-tiles;
+    in property <float> tile-offset-x;
+    in property <float> tile-offset-y;
+    // A zoom step shows the retained tiles at the new zoom (scaled around its anchor,
+    // offset in logical pixels) until the new surface's tiles arrive.
+    in property <float> tile-preview-scale: 1;
+    in property <float> tile-preview-x;
+    in property <float> tile-preview-y;
+    in property <int> tile-upload-count;
+    // Where a normalized tile edge falls in the canvas, rounded to a whole physical pixel
+    // past the canvas's sub-pixel phase. A tile's position and size are not rounded apart:
+    // the renderer would round each on its own and could leave a row of the canvas showing
+    // between two tiles (a dark line across the image).
+    pure function tile-edge-x(edge: float) -> length {
+        round(((round((canvas.width - root.image-width) / 2 / 1phx) * 1phx + (edge - root.tile-offset-x) * root.image-width) * root.tile-preview-scale + root.tile-preview-x * 1px) / 1phx) * 1phx - root.canvas-phase-x
+    }
+    pure function tile-edge-y(edge: float) -> length {
+        round(((round((canvas.height - root.image-height) / 2 / 1phx) * 1phx + (edge - root.tile-offset-y) * root.image-height) * root.tile-preview-scale + root.tile-preview-y * 1px) / 1phx) * 1phx - root.canvas-phase-y
+    }
+    in property <string> position-context;
+    in property <bool> position-pending;
+    in property <string> accessible-text;
+    in-out property <color> foreground: #dddddd;
+    in-out property <color> background-color: #202020;
+    in-out property <color> accent: #8bb7ef;
+    // The applied tool theme's text selection, which document pages paint selected
+    // text on (the application captures it from the same Theme for their palette),
+    // and the dimmer pair that replaces it while this window is inactive.
+    out property <color> selection-background: Theme.selection-background;
+    out property <color> selection-text: Theme.selection-text;
+    out property <color> inactive-selection-background: Theme.inactive-selection-background;
+    out property <color> inactive-selection-text: Theme.inactive-selection-text;
+    in property <float> position;
+    in property <float> displayed-position;
+    out property <float> vertical-thumb-position: vbar.shown-position;
+    out property <length> vertical-bar-left: vbar.absolute-position.x;
+    out property <length> vertical-bar-top: vbar.absolute-position.y;
+    out property <length> vertical-bar-width: vbar.width;
+    out property <length> vertical-bar-height: vbar.height;
+    in property <float> vertical-extent: 1;
+    in property <float> horizontal-position;
+    in property <float> horizontal-extent: 1;
+    in property <[string]> modes;
+    // Widgets that assign their own value (ComboBox selection, CheckBox toggle,
+    // model resets) drop one-way bindings. These stay two-way bound, and Rust
+    // re-sets them to the state actually in force after every change.
+    in-out property <int> mode-index;
+    in-out property <bool> wrap-enabled;
+    in property <bool> wrap-available;
+    in property <bool> image-mode;
+    in property <bool> web-mode;
+    in-out property <bool> web-network;
+    in-out property <bool> web-scripts;
+    in property <bool> web-policy-change-allowed: false;
+    in property <bool> web-loading;
+    // Shown in the page's place when the system refused the HTML viewer's browser its
+    // sandbox, or a document failed with diagnostic details. The backend decides the text
+    // and whether Install… is offered; Copy details copies `sandbox-details` when set.
+    in property <bool> sandbox-notice-visible;
+    in property <string> sandbox-notice;
+    in property <bool> sandbox-installable;
+    in property <bool> sandbox-installing;
+    in property <string> sandbox-details;
+    callback install-sandbox-permission();
+    callback copy-sandbox-details();
+    // A question of the application answered with Replace or Cancel: whether Save as
+    // replaces an existing file (`host_requests.rs`); empty when none shows. Escape
+    // answers Cancel.
+    in property <string> question;
+    callback answer-question(bool);
+    in property <bool> source-mode;
+    in property <bool> markdown-mode;
+    in property <bool> font-available: true;
+    in-out property <bool> line-numbers: true;
+    in-out property <bool> typography-visible;
+    in-out property <string> viewer-font-family: "monospace";
+    in property <[string]> font-families: ["sans-serif", "serif", "monospace"];
+    in-out property <int> font-family-index: 2;
+    in-out property <int> viewer-font-size: 14;
+    in-out property <int> markdown-preset;
+    // The Markdown preset uses the whole window width instead of its reading column.
+    in-out property <bool> markdown-full-width;
+    in property <bool> narrow-typography: root.compact;
+    in property <float> zoom-percent: 100;
+    // The zoom as the footer and the HTML row show it: the typed field's number in the
+    // user's number format ("62,5%" with a decimal comma), set with `zoom-percent`.
+    in property <string> zoom-text: "100%";
+    // The typed zoom (`ZoomField`): open while editing, its text, and the hint that says
+    // why a value was refused or limited.
+    in-out property <bool> zoom-editing;
+    in-out property <string> zoom-entry;
+    in property <string> zoom-hint;
+    in property <int> document-page;
+    in property <int> document-pages;
+    // -1 is an ordinary image; document values come only from published frames.
+    in property <int> document-layout: -1;
+    in-out property <length> ui-font-size: Theme.font-size;
+    in-out property <string> ui-font-family: Theme.effective-font-family;
+    default-font-size: compact ? min(ui-font-size, 12px) : ui-font-size;
+    default-font-family: root.ui-font-family != "" ? root.ui-font-family : "Segoe UI";
+    // Keep compact controls readable at the minimum window size. Normal rows
+    // follow the selected UI font and the active native widget metrics.
+    private property <length> effective-ui-size: root.compact ? min(root.ui-font-size, 12px) : root.ui-font-size;
+    private property <length> control-height: max(max(Theme.touch ? 40px : 28px, root.effective-ui-size + 14px),
+        max(control-metrics.min-height, control-metrics.preferred-height));
+    // In very narrow video windows keep the status wide enough to hover.
+    private property <bool> compact-status: root.media-visible
+        ? root.inline-status-width < root.status-size * 3
+        : root.compact && (root.image-mode || root.source-mode);
+    private property <bool> stacked-image-footer:
+        !root.media-visible && root.image-mode && root.document-page > 0
+        && (root.compact || root.width < root.effective-ui-size * 32 + 260px);
+    // The image footer's Copy, Paste and Save as buttons, in a window wide enough to keep
+    // the zoom actions beside them; the keys work in every window. Planned from the
+    // window's logical size, like the rows above the content.
+    private property <bool> image-clipboard-shown: !root.compact && !root.web-mode
+        && root.document-page == 0
+        && root.available-width >= root.effective-ui-size * 24 + 360px;
+    // The file and playback buttons share one row. Narrow windows use glyphs for
+    // −10 s, Play and +10 s, then omit the time and volume slider. The status and
+    // timeline share extra space in wide windows. This budget depends only on the
+    // window and font sizes, so a changing status never moves the controls.
+    private property <length> media-full-controls-width: root.effective-ui-size * 24 + 560px;
+    private property <bool> media-compact: root.compact || root.available-width < root.media-full-controls-width;
+    private property <bool> media-narrow: root.available-width < root.effective-ui-size * 16 + 420px;
+    private property <length> inline-status-width: root.media-narrow
+        ? max(0px, min(root.status-size * 9, root.available-width - 400px))
+        : root.media-compact ? max(60px, root.status-size * 5)
+        : max(110px, root.status-size * 9) + (root.available-width - root.media-full-controls-width) * 0.4;
+    private property <length> status-size: max(11px, root.effective-ui-size - 1px);
+    // A row that holds the Select button is as tall as the button.
+    private property <length> status-row-height: root.source-mark > 0
+        ? root.control-height : max(18px, root.status-size + 6px);
+    private property <length> layout-padding: root.compact && root.document-layout >= 0 ? 4px : 6px;
+    private property <length> layout-spacing: root.compact && root.document-layout >= 0 ? 2px : 4px;
+    private property <length> tool-row-height: max(32px, root.control-height);
+    // The window's logical size whenever the viewer applies `compact` (0 before then). The
+    // rows are planned from it, not from the window's own size, which depends on them.
+    in property <length> available-width;
+    in property <length> available-height;
+    // Rows of controls above the text, and above an open Find bar.
+    private property <bool> web-row-requested: !root.media-visible && root.web-mode;
+    private property <bool> typography-requested: !root.media-visible && !root.image-mode
+        && root.font-available && (root.typography-visible || root.markdown-mode || root.source-mode);
+    // A window too short for an open Find bar, those rows, the rows below the text and one
+    // control height of text hides those rows first: the Find bar, the status and the
+    // footer keep their places. The Find bar's × (and text mode's Aa) brings the rows
+    // back, Ctrl+F opens Find again, and the HTML zoom keys keep working.
+    private property <bool> find-displaces-rows: find-bar.visible
+        && (root.web-row-requested || root.typography-requested)
+        && root.available-height > 0px
+        && root.available-height < 2 * root.layout-padding + find-bar.row-height
+            + (root.web-row-requested ? root.tool-row-height + root.layout-spacing : 0px)
+            + (root.typography-requested ? root.tool-row-height + root.layout-spacing : 0px)
+            + 2 * root.control-height + 16px + 3 * root.layout-spacing
+            + (root.compact-status ? root.status-row-height + root.layout-spacing : 0px);
+    // Find, as in the file comparison: its button ends the first row above the text, or a
+    // row of its own that the open Find bar takes over, and the bar sits just above the
+    // text. Text and Hex have no other row.
+    private property <bool> find-available: !root.media-visible && !root.image-mode;
+    private property <bool> web-row-shown: root.web-row-requested && !root.find-displaces-rows;
+    private property <bool> typography-shown: root.typography-requested && !root.find-displaces-rows;
+    private property <bool> find-row-shown: root.find-available && !find-bar.visible
+        && !root.web-row-shown && !root.typography-shown;
+    control-metrics := Button { visible: false; text: "Aa"; }
+    in-out property <bool> search-visible;
+    // The Find bar shows: Escape closes it before anything else of the window.
+    out property <bool> find-shown: find-bar.visible;
+    in-out property <string> query;
+    in-out property <bool> case-sensitive;
+    in-out property <bool> whole-words;
+    in property <bool> whole-words-available;
+    out property <length> content-width: canvas.width;
+    out property <length> content-height: canvas.height;
+    // The window or its canvas changed size: the viewer measures its geometry again.
+    callback geometry-changed();
+    changed content-width => { root.geometry-changed(); }
+    changed content-height => { root.geometry-changed(); }
+    changed width => { root.geometry-changed(); }
+    changed height => { root.geometry-changed(); }
+    out property <length> content-left: canvas.absolute-position.x;
+    out property <length> content-top: canvas.absolute-position.y;
+    out property <bool> content-focused: content-focus.has-focus;
+    callback media-toggle(string);
+    // A press on a video's picture (left: the left button) and a click on it, which plays
+    // or pauses the video once no double click follows (`media_click.rs`).
+    callback media-press(bool, float, float);
+    callback media-click(float, float);
+    callback media-skip(string, bool);
+    // Three seconds forward (true) or back: Left and Right in the video or on its timeline.
+    callback media-step(string, bool);
+    callback media-seek(string, float);
+    callback media-mute(string);
+    callback media-volume(string, float);
+    callback input-key(KeyEvent, bool) -> bool;
+    callback scroll(float, float) -> bool;
+    // Scrollbar seeks: drag-seek(horizontal, position) arrives between
+    // position-drag-began and position-drag-ended, which settles the position.
+    callback position-drag-began(bool);
+    callback position-drag-ended(bool);
+    callback drag-seek(bool, float);
+    callback select-point(float, float, bool);
+    // Links (`links.rs`): the pointer over the text, its release, and the mouse's Back and
+    // Forward buttons. While the pointer is on a link the cursor is a pointer and the
+    // status line says where the link leads.
+    callback hover-point(float, float);
+    callback hover-exit();
+    callback release-point(float, float);
+    callback link-history(bool);
+    // Whether Back and Forward have a document to go to (the HTML row's buttons), and
+    // Reload, which reads the shown file again (F5, Ctrl+R).
+    in property <bool> link-back-available;
+    in property <bool> link-forward-available;
+    callback reload();
+    in property <bool> link-hover;
+    in property <string> link-status;
+    // A video's playback status and errors take the status line's front, so the media bar
+    // stays one row and nothing above it moves while a command is in flight. The viewer
+    // also reports a failed video as its own status; that sentence shows once.
+    private property <bool> media-error: root.media-visible && root.media-controls.error != "";
+    private property <string> media-message: !root.media-visible ? ""
+        : root.media-error ? root.media-controls.error : root.media-controls.status;
+    private property <string> media-line: root.status == "" || root.status == root.media-message
+        ? root.media-message : root.media-message + " · " + root.status;
+    private property <string> shown-status: root.link-status != "" ? root.link-status
+        : root.media-message != "" ? root.media-line
+        : root.position-pending ? "Loading requested position… · " + root.status : root.status;
+    // The viewed file's mark where the viewer came from: 0 none, 1 unselected, 2 selected
+    // (`source_mark.rs`); a click on it toggles it, as Insert does.
+    in property <int> source-mark;
+    in property <string> source-mark-tip;
+    callback toggle-source-mark();
+    // The footer's previous and next file buttons (`file_buttons.rs`): whether the order
+    // holds another file, whether the viewer came from a panel or Find window (their tips
+    // then name Ctrl+Backspace and Ctrl+Space), and a press (true: previous).
+    in property <bool> other-files;
+    in property <bool> selected-keys;
+    callback open-other-file(bool);
+    callback find();
+    callback search(bool);
+    callback clear-search();
+    // Aa or Whole words changed: the query is searched again with them.
+    callback search-options-changed();
+    callback change-mode(int);
+    callback change-wrap(bool);
+    callback change-case-sensitive(bool);
+    callback change-line-numbers(bool);
+    callback change-font-family(string);
+    callback change-font-size(int);
+    callback change-markdown-preset(int);
+    callback change-markdown-full-width(bool);
+    callback image-command(int);
+    callback zoom-edit-begin();
+    callback zoom-entered(string);
+    callback zoom-edit-cancelled();
+    callback image-zoom(float, float, float);
+    callback image-drag(float, float);
+    callback document-turn(int);
+    callback change-document-layout(int);
+    callback web-policy(bool, bool);
+    callback deliver-output();
+    callback frame-presented();
+    public function focus-search() {
+        if !root.media-visible { root.search-visible = true; find-bar.focus-query(); }
+    }
+    // The Find bar's × and Escape: the bar closes and the text has the keyboard. The query
+    // and the match found stay; Find, Ctrl+F or F3 goes on from them.
+    public function close-find() { root.search-visible = false; content-focus.focus(); }
+    public function focus-content() { content-focus.focus(); }
+    public function apply-palette(light: bool) {
+        Theme.font-family = root.ui-font-family;
+        Palette.color-scheme = light ? ColorScheme.light : ColorScheme.dark;
+    }
+    public function apply-tool-theme(scheme: int, density: int, family: string, desktop: int, touch: int) {
+        Theme.scheme = scheme; Theme.density = density; Theme.font-family = family;
+        Theme.desktop-font-size = desktop; Theme.touch-font-size = touch;
+        root.ui-font-family = Theme.effective-font-family; root.ui-font-size = Theme.font-size;
+        root.foreground = Theme.text; root.background-color = Theme.pane-background; root.accent = Theme.accent;
+        Palette.color-scheme = Theme.light ? ColorScheme.light : ColorScheme.dark;
+    }
+    background: Theme.window-background;
+    forward-focus: content-focus;
+    FocusScope {
+        capture-key-pressed(event) => {
+            // Only the content surface owns file cycling and scroll shortcuts.
+            // Search, buttons and the mode chooser keep native widget keys.
+            if root.input-key(event, !content-focus.has-focus) { return accept; }
+            reject
+        }
+        VerticalLayout {
+            padding: root.layout-padding;
+            spacing: root.layout-spacing;
+            if root.web-row-shown: HorizontalLayout {
+                    spacing: 4px; height: root.tool-row-height;
+                    // A small browser's controls: Back and Forward through the pages opened
+                    // from links, and Reload of the shown file. A narrow window keeps the
+                    // policy boxes and zoom instead; Alt+Left/Right, the mouse buttons and
+                    // F5/Ctrl+R still go back, forward and reload.
+                    // Planned from the window's logical size (`available-width`), not from its
+                    // own width, which depends on this row (a binding loop on `layoutinfo-h`).
+                    if root.available-width >= 3 * 36px + root.effective-ui-size * 20 + 240px: HorizontalLayout {
+                    spacing: 4px; horizontal-stretch: 0;
+                    TippedActionButton { font-size: root.effective-ui-size; control-height: root.control-height; compact: root.compact; min-width: 36px; max-width: 36px;
+                        text: "Back"; glyph-only: true; fallback-icon: FallbackIcons.back;
+                        enabled: root.link-back-available;
+                        accessible-description: "Back to the page a link was followed from";
+                        tip: "Back (Alt+Left, mouse Back)";
+                        clicked => { root.link-history(true); content-focus.focus(); } }
+                    TippedActionButton { font-size: root.effective-ui-size; control-height: root.control-height; compact: root.compact; min-width: 36px; max-width: 36px;
+                        text: "Forward"; glyph-only: true; fallback-icon: FallbackIcons.forward;
+                        enabled: root.link-forward-available;
+                        accessible-description: "Forward to the page a link opened";
+                        tip: "Forward (Alt+Right, mouse Forward)";
+                        clicked => { root.link-history(false); content-focus.focus(); } }
+                    TippedActionButton { font-size: root.effective-ui-size; control-height: root.control-height; compact: root.compact; min-width: 36px; max-width: 36px;
+                        text: "Reload"; glyph-only: true; fallback-icon: FallbackIcons.refresh;
+                        accessible-description: "Read the page again from its file";
+                        tip: "Reload (F5, Ctrl+R)";
+                        clicked => { root.reload(); content-focus.focus(); } }
+                    }
+                    WrappingCheckBox { font-size: root.effective-ui-size; control-height: root.control-height; text: "Online"; checked <=> root.web-network; enabled: root.web-policy-change-allowed; horizontal-stretch: 0;
+                        accessible-name: "Allow network for this document only";
+                        Tooltip { TipBody { text: root.web-policy-change-allowed
+                            ? "Allow network for this document only. This creates a fresh browser context and removes access to local assets."
+                            : "Network and JavaScript cannot be enabled for this preview."; } }
+                        toggled => { root.web-policy(self.checked, root.web-scripts); content-focus.focus(); } }
+                    WrappingCheckBox { font-size: root.effective-ui-size; control-height: root.control-height; text: root.compact ? "JS" : "JavaScript"; checked <=> root.web-scripts; enabled: root.web-policy-change-allowed; horizontal-stretch: 0;
+                        accessible-name: "Run this page's JavaScript";
+                        Tooltip { TipBody { text: !root.web-policy-change-allowed
+                            ? "Network and JavaScript cannot be enabled for this preview."
+                            : root.web-network
+                            ? "Run this page's JavaScript. Online, scripts can read and transmit this document."
+                            : "Run this page's JavaScript. Offline, scripts reach no network and cannot read other files; the next page in this window keeps this choice."; } }
+                        toggled => { root.web-policy(root.web-network, self.checked); content-focus.focus(); } }
+                    // A typed zoom's hint, beside the zoom field (see `ZoomField`), or that
+                    // the page loads.
+                    Text { horizontal-stretch: 1; min-width: 0px; color: Theme.text;
+                        text: root.zoom-hint != "" ? root.zoom-hint : root.web-loading ? "Loading…" : "";
+                        font-size: root.effective-ui-size; overflow: elide;
+                        horizontal-alignment: right; vertical-alignment: center; }
+                    TippedActionButton { font-size: root.effective-ui-size; control-height: root.control-height; compact: root.compact; text: "−"; min-width: 36px; max-width: 36px;
+                        accessible-label: "Zoom HTML out"; tip: "Zoom HTML out (Ctrl+-)";
+                        clicked => { root.image-command(3); content-focus.focus(); } }
+                    ZoomField { shown: root.zoom-text; label: "HTML zoom percentage";
+                        font-size: root.effective-ui-size; control-height: root.control-height;
+                        min-width: 52px; max-width: 64px;
+                        editing: root.zoom-editing; entry <=> root.zoom-entry; hint: root.zoom-hint;
+                        show-hint: false;
+                        begin => { root.zoom-edit-begin(); }
+                        commit(text) => { root.zoom-entered(text); }
+                        cancel => { root.zoom-edit-cancelled(); } }
+                    TippedActionButton { font-size: root.effective-ui-size; control-height: root.control-height; compact: root.compact; text: "+"; min-width: 36px; max-width: 36px;
+                        accessible-label: "Zoom HTML in"; tip: "Zoom HTML in (Ctrl++)";
+                        clicked => { root.image-command(2); content-focus.focus(); } }
+                    FindButton { font-size: root.effective-ui-size; control-height: root.control-height; compact: root.compact;
+                        clicked => { root.find(); } }
+            }
+            if root.typography-shown: HorizontalLayout {
+                // Narrow, the row keeps room for Find at its end down to 320 px windows.
+                spacing: root.narrow-typography ? 4px : 6px; height: root.tool-row-height;
+                if root.source-mode: WrappingCheckBox { font-size: root.effective-ui-size; control-height: root.control-height;
+                    text: "Lines"; checked <=> root.line-numbers;
+                    accessible-name: "Source line numbers";
+                    toggled => { root.change-line-numbers(self.checked); content-focus.focus(); }
+                }
+                if root.markdown-mode: CompactPicker {
+                    font-size: root.effective-ui-size; control-height: root.control-height;
+                    model: ["GitHub", "Compact", "Comfortable"];
+                    min-width: root.narrow-typography ? 95px : 140px;
+                    max-width: root.narrow-typography ? 95px : 180px;
+                    current-index: root.markdown-preset;
+                    label: self.model[root.markdown-preset];
+                    accessible-name: "Markdown presentation";
+                    selected(index) => { root.markdown-preset = index; root.change-markdown-preset(index); }
+                }
+                // Hidden in a narrow window, where every preset's reading column fills the
+                // page anyway. Shown wider, it changes the page once the window is wider than
+                // the preset's column and margins (816 px Comfortable, 1044 px GitHub).
+                if root.markdown-mode && !root.narrow-typography: WrappingCheckBox { font-size: root.effective-ui-size; control-height: root.control-height;
+                    text: "Full width"; checked <=> root.markdown-full-width; horizontal-stretch: 0;
+                    accessible-name: "Markdown full width";
+                    Tooltip { TipBody { text: "Use the whole window width instead of the preset's centred reading column. The preset keeps its padding, spacing and fonts; Compact always uses the whole width."; } }
+                    toggled => { root.change-markdown-full-width(self.checked); content-focus.focus(); }
+                }
+                if !root.narrow-typography: Text { text: "Font"; color: Theme.text; vertical-alignment: center; }
+                CompactPicker {
+                    font-size: root.effective-ui-size; control-height: root.control-height;
+                    model: root.font-families;
+                    current-index: root.font-family-index;
+                    label: root.viewer-font-family;
+                    min-width: root.narrow-typography ? 70px : 150px; horizontal-stretch: 1;
+                    accessible-name: "Viewer font family";
+                    selected(index) => {
+                        root.font-family-index = index;
+                        root.change-font-family(root.font-families[index]);
+                    }
+                }
+                if !root.narrow-typography: Text { text: "Size"; color: Theme.text; vertical-alignment: center; horizontal-stretch: 0; }
+                ThemedSpinBox { value <=> root.viewer-font-size; minimum: 8; maximum: 48;
+                    font-size: root.effective-ui-size; control-height: root.control-height;
+                    horizontal-stretch: 0;
+                    accessible-label: "Viewer font size";
+                    edited(value) => { root.change-font-size(value); } }
+                if !root.web-row-shown: FindButton {
+                    font-size: root.effective-ui-size; control-height: root.control-height; compact: root.compact;
+                    clicked => { root.find(); } }
+            }
+            if root.find-row-shown: HorizontalLayout {
+                height: root.tool-row-height;
+                Rectangle { horizontal-stretch: 1; }
+                FindButton { font-size: root.effective-ui-size; control-height: root.control-height; compact: root.compact;
+                    clicked => { root.find(); } }
+            }
+            find-bar := FindBar {
+                visible: root.find-available && root.search-visible;
+                height: self.visible ? self.preferred-height : 0px;
+                font-size: root.effective-ui-size; control-height: root.control-height;
+                compact: root.compact;
+                query <=> root.query; case-sensitive <=> root.case-sensitive;
+                whole-words <=> root.whole-words;
+                whole-words-available: root.whole-words-available;
+                whole-words-tip: root.whole-words-available ? "Match complete words."
+                    : root.web-mode ? "Whole-word matching is not available in the HTML viewer."
+                    : "Whole-word matching is not available in binary view. Search matches source bytes.";
+                search(backwards) => { root.search(backwards); }
+                edited(text) => { if text == "" { root.clear-search(); } }
+                case-changed(value) => { root.change-case-sensitive(value); root.search-options-changed(); }
+                whole-words-changed => { root.search-options-changed(); }
+                close => { root.close-find(); }
+            }
+            HorizontalLayout {
+                spacing: root.media-visible ? 0px : 2px;
+                canvas := Rectangle {
+                    horizontal-stretch: 1; vertical-stretch: 1; clip: true;
+                    background: root.background-color;
+                    accessible-role: text;
+                    accessible-label: "File content";
+                    accessible-value: root.accessible-text;
+                    Image {
+                        source: root.surface;
+                        x: root.media-visible ? 0px : root.image-mode ? (canvas.width - root.image-width) / 2 : -root.canvas-phase-x;
+                        y: root.media-visible ? 0px : root.image-mode ? (canvas.height - root.image-height) / 2 : -root.canvas-phase-y;
+                        width: root.media-visible ? canvas.width : root.image-mode ? root.image-width : root.raster-viewport-width;
+                        height: root.media-visible ? canvas.height : root.image-mode ? root.image-height : root.raster-viewport-height;
+                        image-fit: root.media-visible ? contain : fill;
+                        visible: !root.tiled && !root.retained-raster;
+                    }
+                    if root.retained-raster: Rectangle {
+                        x: root.raster-gutter-width * root.raster-viewport-width - root.canvas-phase-x;
+                        width: canvas.width - self.x; height: canvas.height; clip: true;
+                        Image {
+                            source: root.surface;
+                            x: root.raster-offset-x * root.raster-viewport-width;
+                            y: root.raster-offset-y * root.raster-viewport-height - root.canvas-phase-y;
+                            width: root.raster-width * root.raster-viewport-width;
+                            height: root.raster-height * root.raster-viewport-height;
+                            image-fit: fill;
+                        }
+                        for band in root.raster-bands: Image {
+                            source: band.image;
+                            x: root.raster-offset-x * root.raster-viewport-width;
+                            y: (root.raster-offset-y + root.raster-bands-origin + band.y) * root.raster-viewport-height - root.canvas-phase-y;
+                            width: band.width * root.raster-viewport-width;
+                            height: band.height * root.raster-viewport-height;
+                            image-fit: fill;
+                        }
+                    }
+                    for band in root.raster-gutter-bands: Image {
+                        visible: root.retained-raster;
+                        source: band.image;
+                        x: -root.canvas-phase-x;
+                        y: (root.raster-offset-y + root.raster-bands-origin + band.y) * root.raster-viewport-height - root.canvas-phase-y;
+                        width: band.width * root.raster-viewport-width;
+                        height: band.height * root.raster-viewport-height;
+                        image-fit: fill;
+                    }
+                    if root.retained-raster && root.raster-gutter-width > 0: Image {
+                        source: root.raster-gutter;
+                        x: -root.canvas-phase-x;
+                        y: root.raster-offset-y * root.raster-viewport-height - root.canvas-phase-y;
+                        width: root.raster-gutter-width * root.raster-viewport-width;
+                        height: root.raster-height * root.raster-viewport-height;
+                        image-fit: fill;
+                    }
+                    // Tile edges fall on whole physical pixels (`tile-edge-x/y`), so exact-scale
+                    // images and document text are drawn texel for pixel, and adjacent tiles
+                    // meet without a row or column of the canvas between them.
+                    for tile in root.image-tiles: Image {
+                        visible: root.tiled;
+                        source: tile.image;
+                        x: root.tile-edge-x(tile.x);
+                        y: root.tile-edge-y(tile.y);
+                        width: root.tile-edge-x(tile.right) - self.x;
+                        height: root.tile-edge-y(tile.bottom) - self.y;
+                        image-fit: fill;
+                        image-rendering: root.image-native-pixels ? ImageRendering.pixelated : ImageRendering.smooth;
+                    }
+                    content-focus := FocusScope {}
+                    TouchArea {
+                        if root.image-mode && !root.media-visible && root.image-tip != "": Tooltip { TipBody { text: root.image-tip; } }
+                        property <length> previous-x;
+                        property <length> previous-y;
+                        // Where the pointer last moved, for the full-screen video's controls.
+                        property <length> chrome-x: -1px;
+                        property <length> chrome-y: -1px;
+                        mouse-cursor: root.media-visible ? MouseCursor.default
+                            : root.link-hover ? MouseCursor.pointer
+                            : root.image-mode ? (self.pressed ? MouseCursor.grabbing : MouseCursor.grab) : MouseCursor.text;
+                        // Links (`links.rs`): hover asks what is under the pointer, a release
+                        // may follow one, and the mouse's Back and Forward buttons go through
+                        // the documents opened from links. HTML has its own (`web_input.rs`).
+                        changed has-hover => { if !self.has-hover { root.hover-exit(); } }
+                        pointer-event(event) => {
+                            // Only a real move: Slint repeats the position after a release.
+                            if root.chrome-overlay && event.kind == PointerEventKind.move
+                                && (self.mouse-x != self.chrome-x || self.mouse-y != self.chrome-y) {
+                                self.chrome-x = self.mouse-x; self.chrome-y = self.mouse-y;
+                                root.wake-chrome();
+                            }
+                            if root.media-visible && event.kind == PointerEventKind.down {
+                                root.media-press(event.button == PointerEventButton.left, self.mouse-x / 1px, self.mouse-y / 1px);
+                            }
+                            if root.web-mode && !root.media-visible { return; }
+                            if event.kind == PointerEventKind.down
+                                && (event.button == PointerEventButton.back || event.button == PointerEventButton.forward) {
+                                root.link-history(event.button == PointerEventButton.back);
+                                return;
+                            }
+                            if event.kind == PointerEventKind.move && !self.pressed && !root.image-mode && !root.media-visible {
+                                root.hover-point(self.mouse-x / 1px, self.mouse-y / 1px);
+                            }
+                            if event.kind == PointerEventKind.up && event.button == PointerEventButton.left
+                                && !root.image-mode && !root.media-visible {
+                                root.release-point(self.mouse-x / 1px, self.mouse-y / 1px);
+                            }
+                            if event.kind == PointerEventKind.down && event.button == PointerEventButton.left {
+                                content-focus.focus();
+                                if root.media-visible { return; }
+                                self.previous-x = self.mouse-x;
+                                self.previous-y = self.mouse-y;
+                                if !root.image-mode { root.select-point(self.mouse-x / 1px, self.mouse-y / 1px, event.modifiers.shift); }
+                            }
+                        }
+                        // A click on a video plays or pauses it; a double click on an image,
+                        // a PDF page or a video enters full screen and the next leaves it. In
+                        // text a press places the selection, and HTML gets its pointer
+                        // through `web_input.rs`.
+                        clicked => { if root.media-visible { root.media-click(self.mouse-x / 1px, self.mouse-y / 1px); } }
+                        double-clicked => {
+                            if root.media-visible || (root.image-mode && !root.web-mode) { root.toggle-fullscreen(); }
+                        }
+                        moved => { if self.pressed && !root.web-mode && !root.media-visible {
+                            if root.image-mode {
+                                root.image-drag((self.mouse-x - self.previous-x) / 1px, (self.mouse-y - self.previous-y) / 1px);
+                                self.previous-x = self.mouse-x; self.previous-y = self.mouse-y;
+                            } else { root.select-point(self.mouse-x / 1px, self.mouse-y / 1px, true); }
+                        } }
+                        scroll-event(event) => {
+                            if root.media-visible { return reject; }
+                            if root.web-mode { return accept; }
+                            if root.image-mode && event.modifiers.control {
+                                root.image-zoom(event.delta-y / 1px, self.mouse-x / 1px, self.mouse-y / 1px);
+                                return accept;
+                            }
+                            if root.scroll(-event.delta-x / 1px, -event.delta-y / 1px) { return accept; }
+                            reject
+                        }
+                    }
+                    if root.photo-panel-shown: PhotoPanel {
+                        x: canvas.width - self.width - root.photo-panel-margin;
+                        y: root.photo-panel-margin;
+                        init => {
+                            root.photo-panel-width = self.width;
+                            root.photo-panel-height = self.height;
+                        }
+                        changed width => { root.photo-panel-width = self.width; }
+                        changed height => { root.photo-panel-height = self.height; }
+                        fields: root.photo-fields; located: root.photo-located;
+                        font-size: root.effective-ui-size; control-height: root.control-height;
+                        compact: root.compact;
+                        room-width: canvas.width; room-height: canvas.height;
+                        open-map => { root.open-photo-map(); }
+                        close => { root.photo-open = false; content-focus.focus(); }
+                    }
+                    // In the page's place: a refused sandbox, or a failure with diagnostic
+                    // details. Tab from the content reaches its buttons, which follow the
+                    // content in the focus order; Return or Space activates them. They keep
+                    // their row at the bottom: a message too long for the space above them
+                    // scrolls, and in a short window the insets shrink first.
+                    if root.sandbox-notice-visible: notice := Rectangle {
+                        property <length> room: max(0px, canvas.height - 16px);
+                        property <length> actions-height: notice-actions.preferred-height;
+                        // Two lines of the message fit before the insets shrink.
+                        property <length> inset: max(4px, min(14px,
+                            (self.room - self.actions-height - root.effective-ui-size * 2.6) / 3));
+                        property <length> gap: self.actions-height > 0px ? self.inset : 0px;
+                        width: max(0px, min(canvas.width - 16px, max(260px, root.effective-ui-size * 34)));
+                        height: min(self.room,
+                            notice-text.height + 2 * self.inset + self.gap + self.actions-height);
+                        x: (canvas.width - self.width) / 2;
+                        y: max(8px, (canvas.height - self.height) / 3);
+                        clip: true;
+                        background: Theme.surface;
+                        border-width: 1px; border-color: Theme.frame; border-radius: 6px;
+                        // As in DialogText: the text keeps clear of the overlaid scroll bar.
+                        notice-message := VScrollView {
+                            x: 14px; y: notice.inset;
+                            width: max(0px, notice.width - 28px);
+                            height: max(0px, notice.height - 2 * notice.inset - notice.gap - notice.actions-height);
+                            content-width: self.visible-width;
+                            content-height: max(self.visible-height, notice-text.height);
+                            notice-text := Text {
+                                x: 0px; y: 0px;
+                                width: max(0px, notice-message.visible-width - 16px);
+                                height: self.preferred-height;
+                                text: root.sandbox-notice; wrap: word-wrap;
+                                color: Theme.text; font-size: root.effective-ui-size;
+                            }
+                        }
+                        notice-actions := HorizontalLayout {
+                            x: 14px; y: notice.height - notice.inset - self.height;
+                            width: max(0px, notice.width - 28px); height: notice.actions-height;
+                            spacing: 8px; alignment: start;
+                            if root.sandbox-installable: HintedActionButton {
+                                font-size: root.effective-ui-size; control-height: root.control-height;
+                                compact: root.compact; primary: true;
+                                text: "Install…"; enabled: !root.sandbox-installing;
+                                accessible-description: "Install the HTML viewer's AppArmor profile with administrator authorization";
+                                hint: "Asks for administrator authorization, then installs the AppArmor profile that lets this installation's HTML viewer use Chromium's sandbox, and opens the page again.";
+                                clicked => { root.install-sandbox-permission(); }
+                            }
+                            // The notice dialog's Copy details: its caption, glyph and hint.
+                            if root.sandbox-details != "": HintedActionButton {
+                                font-size: root.effective-ui-size; control-height: root.control-height;
+                                compact: root.compact;
+                                text: "Copy details"; accessible-label: "Copy details";
+                                fallback-icon: FallbackIcons.copy;
+                                accessible-description: "Copy the message and its diagnostic details to the clipboard";
+                                hint: "Copy the complete message and diagnostic report to the clipboard.";
+                                clicked => { root.copy-sandbox-details(); }
+                            }
+                        }
+                    }
+                    // Over the content's bottom edge; the content keeps the keyboard until a
+                    // button takes it (Tab), and Escape answers No.
+                    if root.question != "": question-box := Rectangle {
+                        width: max(0px, min(canvas.width - 16px, max(260px, root.effective-ui-size * 34)));
+                        height: question-layout.preferred-height;
+                        x: (canvas.width - self.width) / 2;
+                        y: max(8px, canvas.height - self.height - 16px);
+                        background: Theme.surface;
+                        border-width: 1px; border-color: Theme.frame; border-radius: 6px;
+                        question-layout := VerticalLayout {
+                            padding: 12px; spacing: 10px;
+                            Text {
+                                text: root.question; wrap: word-wrap;
+                                color: Theme.text; font-size: root.effective-ui-size;
+                                accessible-role: text;
+                            }
+                            HorizontalLayout {
+                                spacing: 8px; alignment: start;
+                                HintedActionButton {
+                                    font-size: root.effective-ui-size; control-height: root.control-height;
+                                    compact: root.compact; primary: true;
+                                    text: "Replace"; accessible-description: "Replace the existing file with this one";
+                                    hint: "Replace the existing file. The replaced file is kept where the system allows it.";
+                                    clicked => { root.answer-question(true); }
+                                }
+                                HintedActionButton {
+                                    font-size: root.effective-ui-size; control-height: root.control-height;
+                                    compact: root.compact;
+                                    text: "Cancel"; accessible-description: "Keep the existing file and save nothing";
+                                    hint: "Keep the existing file. Nothing is saved.";
+                                    clicked => { root.answer-question(false); }
+                                }
+                            }
+                        }
+                    }
+                }
+                Rectangle {
+                    // New page widths and Fit/1:1 keep one physical viewport.
+                    // A newly necessary bar must not end a captured drag.
+                    min-width: root.media-visible ? 0px : 14px;
+                    max-width: self.min-width;
+                    vbar := PositionBar { width: parent.width; height: parent.height;
+                        label: "Vertical position"; context-key: root.position-context;
+                        position: root.position; extent: root.vertical-extent; accent: root.accent;
+                        visible: !root.media-visible && root.vertical-extent < 1;
+                        seek(value) => { root.drag-seek(false, value); }
+                        drag-started => { root.position-drag-began(false); }
+                        drag-ended => { root.position-drag-ended(false); } }
+                }
+            }
+            HorizontalLayout {
+                height: root.media-visible ? 0px : 16px;
+                PositionBar { horizontal: true; position: root.horizontal-position; extent: root.horizontal-extent;
+                    label: "Horizontal position"; context-key: root.position-context;
+                    visible: !root.media-visible && root.horizontal-extent < 1;
+                    accent: root.accent; seek(value) => { root.drag-seek(true, value); }
+                    drag-started => { root.position-drag-began(true); }
+                    drag-ended => { root.position-drag-ended(true); } }
+            }
+            // Below the content: a video's controls (in a wide window on the footer's row), then
+            // the status line and the footer. In
+            // full-screen video they lie over the foot of the picture instead, so that it keeps
+            // the whole screen and never changes size, and they hide 2 s after the pointer last
+            // moved unless it is over them (`chrome-overlay`, `chrome-shown`).
+            Rectangle {
+                min-width: chrome.min-width;
+                height: root.chrome-overlay ? 0px : chrome.preferred-height;
+                chrome-area := TouchArea {
+                    x: 0px; y: root.chrome-overlay ? -self.height : 0px;
+                    width: parent.width; height: chrome.preferred-height;
+                    visible: root.chrome-shown;
+                    // Leaving the controls starts the 2 s again.
+                    changed has-hover => { if !self.has-hover { root.wake-chrome(); } }
+                    if root.chrome-overlay: Rectangle { background: Theme.window-background; }
+                    chrome := VerticalLayout {
+                        width: parent.width; height: parent.height;
+                        spacing: root.layout-spacing;
+                        if root.compact-status : HorizontalLayout {
+                            height: root.status-row-height;
+                            spacing: 6px;
+                            if root.source-mark > 0: VerticalLayout {
+                                alignment: center;
+                                SourceMarkButton {
+                                    control-height: root.control-height;
+                                    selected: root.source-mark == 2; tip: root.source-mark-tip; font-size: root.status-size;
+                                    toggled => { root.toggle-source-mark(); content-focus.focus(); }
+                                }
+                            }
+                            ViewerStatusLine {
+                                text: root.shown-status; font-size: root.status-size; video: root.media-visible;
+                                text-color: root.media-error && root.link-status == "" ? Theme.error-text : Theme.text;
+                                horizontal-stretch: 1;
+                            }
+                        }
+                        // Keep width-dependent grid placement out of the window's intrinsic sizing.
+                        Rectangle {
+                            min-width: 0px; preferred-width: 0px; horizontal-stretch: 1;
+                            height: root.stacked-image-footer
+                                ? (root.document-layout >= 0 ? 3 * root.control-height + 6px
+                                    : 2 * root.control-height + 3px) : root.control-height;
+                            HorizontalLayout {
+                                x: 0px; y: 0px; width: parent.width; height: parent.height;
+                                // Width comes only from what the buttons leave over: a longer status (for example
+                                // "Loading requested position…") must never push Wrap or Aa sideways.
+                                FileButtons {
+                                    available: root.other-files; selected-keys: root.selected-keys;
+                                    compact: root.compact; font-size: root.effective-ui-size; control-height: root.control-height;
+                                    open-file(backwards) => { root.open-other-file(backwards); content-focus.focus(); }
+                                }
+                                Rectangle { width: 6px; }
+                                if !root.compact-status && root.source-mark > 0: HorizontalLayout {
+                                    padding-right: 6px;
+                                    horizontal-stretch: 0;
+                                    VerticalLayout {
+                                        alignment: center;
+                                        SourceMarkButton {
+                                            control-height: root.control-height;
+                                            selected: root.source-mark == 2; tip: root.source-mark-tip; font-size: root.status-size;
+                                            toggled => { root.toggle-source-mark(); content-focus.focus(); }
+                                        }
+                                    }
+                                }
+                                ViewerStatusLine {
+                                    visible: !root.compact-status;
+                                    preferred-width: root.media-visible ? root.inline-status-width : 0px;
+                                    max-width: root.compact-status ? 0px : root.media-visible ? root.inline-status-width : 1000000px;
+                                    text: root.shown-status; font-size: root.status-size; video: root.media-visible;
+                                    text-color: root.media-error && root.link-status == "" ? Theme.error-text : Theme.text;
+                                    horizontal-stretch: root.media-visible ? 0 : 1;
+                                }
+                                if root.media-visible : HorizontalLayout {
+                                    padding-left: 6px;
+                                    horizontal-stretch: 1;
+                                    MediaControls {
+                                        inline: true; narrow: root.media-narrow;
+                                        state: root.media-controls;
+                                        compact: root.media-compact; accent: root.accent;
+                                        font-size: root.effective-ui-size; control-height: root.control-height;
+                                        toggle(session) => { root.media-toggle(session); }
+                                        skip(session, forward) => { root.media-skip(session, forward); }
+                                        step(session, forward) => { root.media-step(session, forward); }
+                                        seek(session, position) => { root.media-seek(session, position); }
+                                        mute(session) => { root.media-mute(session); }
+                                        volume(session, level) => { root.media-volume(session, level); }
+                                        fullscreen: root.full-screen;
+                                        toggle-fullscreen => { root.toggle-fullscreen(); }
+                                    }
+                                }
+                                if !root.media-visible && root.image-mode: GridLayout {
+                                    spacing: 3px;
+                                    // Long PDF page counts must not crowd the zoom actions at
+                                    // the minimum width, regardless of native font metrics.
+                                    if root.document-page > 0: HorizontalLayout {
+                                        row: 0; col: 0;
+                                        height: root.control-height;
+                                        spacing: 3px;
+                                        ActionButton { font-size: root.effective-ui-size; control-height: root.control-height; compact: root.compact;
+                                            min-width: root.compact ? 26px : 0px;
+                                            max-width: root.compact ? 26px : 1000000px;
+                                            text: "‹";
+                                            accessible-label: "Previous document page (Ctrl+PageUp)";
+                                            enabled: root.document-page > 1;
+                                            clicked => { root.document-turn(-1); content-focus.focus(); }
+                                        }
+                                        Text {
+                                            text: "\{root.document-page} / \{root.document-pages}";
+                                            accessible-label: "Document page counter";
+                                            accessible-value: self.text;
+                                            color: Theme.text;
+                                            vertical-alignment: center; horizontal-alignment: center;
+                                        }
+                                        ActionButton { font-size: root.effective-ui-size; control-height: root.control-height; compact: root.compact;
+                                            min-width: root.compact ? 26px : 0px;
+                                            max-width: root.compact ? 26px : 1000000px;
+                                            text: "›";
+                                            accessible-label: "Next document page (Ctrl+PageDown)";
+                                            enabled: root.document-page < root.document-pages;
+                                            clicked => { root.document-turn(1); content-focus.focus(); }
+                                        }
+                                    }
+                                    if root.document-layout >= 0: HorizontalLayout {
+                                        row: root.stacked-image-footer ? 1 : 0;
+                                        col: root.stacked-image-footer ? 0 : 1;
+                                        height: root.control-height;
+                                        spacing: 3px;
+                                        // The acknowledged frame drives the highlight and accessible state.
+                                        ActionButton { font-size: root.effective-ui-size; control-height: root.control-height; compact: root.compact;
+                                            text: "Paged";
+                                            selected: root.document-layout == 0;
+                                            accessible-label: "Paged document layout";
+                                            accessible-checkable: true;
+                                            accessible-checked: root.document-layout == 0;
+                                            clicked => { root.change-document-layout(0); content-focus.focus(); }
+                                        }
+                                        ActionButton { font-size: root.effective-ui-size; control-height: root.control-height; compact: root.compact;
+                                            text: "Continuous";
+                                            selected: root.document-layout == 1;
+                                            accessible-label: "Continuous document layout";
+                                            accessible-checkable: true;
+                                            accessible-checked: root.document-layout == 1;
+                                            clicked => { root.change-document-layout(1); content-focus.focus(); }
+                                        }
+                                    }
+                                    HorizontalLayout {
+                                        row: root.stacked-image-footer ? (root.document-layout >= 0 ? 2 : 1) : 0;
+                                        col: root.stacked-image-footer || root.document-page == 0 ? 0
+                                            : root.document-layout >= 0 ? 2 : 1;
+                                        height: root.control-height;
+                                        spacing: 3px;
+                                        if root.image-clipboard-shown: GlyphButton { font-size: root.effective-ui-size; control-height: root.control-height; compact: root.compact;
+                                            min-width: max(32px, root.control-height); max-width: max(32px, root.control-height);
+                                            glyph: FallbackIcons.copy;
+                                            accessible-label: "Copy image";
+                                            tip: "Copy the image to the clipboard (Ctrl+C)";
+                                            clicked => { root.image-command(4); content-focus.focus(); }
+                                        }
+                                        if root.image-clipboard-shown: GlyphButton { font-size: root.effective-ui-size; control-height: root.control-height; compact: root.compact;
+                                            min-width: max(32px, root.control-height); max-width: max(32px, root.control-height);
+                                            glyph: FallbackIcons.paste;
+                                            accessible-label: "Paste image";
+                                            tip: "View the clipboard's image in place of this one (Ctrl+V)";
+                                            clicked => { root.image-command(5); content-focus.focus(); }
+                                        }
+                                        if root.image-clipboard-shown: GlyphButton { font-size: root.effective-ui-size; control-height: root.control-height; compact: root.compact;
+                                            min-width: max(32px, root.control-height); max-width: max(32px, root.control-height);
+                                            glyph: FallbackIcons.save-again;
+                                            accessible-label: "Save image as";
+                                            tip: "Save a copy of the image (Ctrl+S)";
+                                            clicked => { root.image-command(6); content-focus.focus(); }
+                                        }
+                                        // A gap, not a stretch: a Rectangle stretches by default and
+                                        // would give the row a share of the footer's spare width.
+                                        if root.image-clipboard-shown: Rectangle { width: 3px; horizontal-stretch: 0; }
+                                        // The tooltip is plain text: a camera or lens name keeps its
+                                        // Markdown punctuation.
+                                        if root.photo-fields.length > 0: ActionButton { font-size: root.effective-ui-size; control-height: root.control-height; compact: root.compact;
+                                            text: "Exif"; accessible-label: "Photo details";
+                                            selected: root.photo-open;
+                                            accessible-checkable: true; accessible-checked: root.photo-open;
+                                            accessible-description: root.photo-tip;
+                                            clicked => { root.photo-open = !root.photo-open; }
+                                            Tip { text: root.photo-tip + (root.photo-open ? "\nClick to hide the photo details" : "\nClick for all photo details"); }
+                                        }
+                                        ActionButton { font-size: root.effective-ui-size; control-height: root.control-height; compact: root.compact;
+                                            min-width: root.compact ? 34px : 0px;
+                                            max-width: root.compact ? 34px : 1000000px;
+                                            text: "Fit"; accessible-label: "Fit image to window";
+                                            clicked => { root.image-command(0); content-focus.focus(); }
+                                        }
+                                        ActionButton { font-size: root.effective-ui-size; control-height: root.control-height; compact: root.compact;
+                                            min-width: root.compact ? 34px : 0px;
+                                            max-width: root.compact ? 34px : 1000000px;
+                                            text: "1:1"; accessible-label: "Actual image pixels";
+                                            clicked => { root.image-command(1); content-focus.focus(); }
+                                        }
+                                        TippedActionButton { font-size: root.effective-ui-size; control-height: root.control-height; compact: root.compact;
+                                            min-width: root.compact ? 26px : 0px;
+                                            max-width: root.compact ? 26px : 1000000px;
+                                            text: "−"; accessible-label: "Zoom image out";
+                                            tip: "Zoom image out (Ctrl+-)";
+                                            clicked => { root.image-command(3); content-focus.focus(); }
+                                        }
+                                        ZoomField {
+                                            shown: root.zoom-text;
+                                            label: "Image zoom percentage";
+                                            font-size: root.effective-ui-size; control-height: root.control-height;
+                                            editing: root.zoom-editing; entry <=> root.zoom-entry; hint: root.zoom-hint;
+                                            begin => { root.zoom-edit-begin(); }
+                                            commit(text) => { root.zoom-entered(text); }
+                                            cancel => { root.zoom-edit-cancelled(); }
+                                        }
+                                        TippedActionButton { font-size: root.effective-ui-size; control-height: root.control-height; compact: root.compact;
+                                            min-width: root.compact ? 26px : 0px;
+                                            max-width: root.compact ? 26px : 1000000px;
+                                            text: "+"; accessible-label: "Zoom image in";
+                                            tip: "Zoom image in (Ctrl++)";
+                                            clicked => { root.image-command(2); content-focus.focus(); }
+                                        }
+                                        FullscreenButton {
+                                            active: root.full-screen;
+                                            font-size: root.effective-ui-size; control-height: root.control-height;
+                                            compact: true; width: max(32px, root.control-height);
+                                            clicked => { root.toggle-fullscreen(); content-focus.focus(); }
+                                        }
+                                    }
+                                }
+                                if !root.media-visible && !root.image-mode && !root.web-mode: WrappingCheckBox { font-size: root.effective-ui-size; control-height: root.control-height; text: "Wrap"; checked <=> root.wrap-enabled; enabled: root.wrap-available;
+                                    accessible-name: "Word wrap";
+                                    toggled => { root.change-wrap(self.checked); content-focus.focus(); } }
+                                if !root.media-visible && !root.image-mode && root.font-available && !root.source-mode && !root.markdown-mode: ActionButton { font-size: root.effective-ui-size; control-height: root.control-height; compact: root.compact;
+                                    text: "Aa"; min-width: 30px; max-width: 38px;
+                                    accessible-label: "Font and presentation";
+                                    clicked => {
+                                        // A row that an open Find bar covers comes back instead of turning off.
+                                        if !(root.typography-requested && root.find-displaces-rows) {
+                                            root.typography-visible = !root.typography-visible;
+                                        }
+                                        if root.find-displaces-rows { root.close-find(); }
+                                    }
+                                }
+                                if !root.media-visible && !root.image-mode: CompactPicker { model: root.modes; current-index: root.mode-index;
+                                    font-size: root.effective-ui-size; control-height: root.control-height;
+                                    label: root.mode-index >= 0 && root.mode-index < root.modes.length
+                                        ? root.modes[root.mode-index] : "";
+                                    accessible-name: "Viewer mode"; width: 130px; popup-above: true;
+                                    selected(index) => { root.change-mode(index); } }
+                                if !root.media-visible && !root.image-mode: FullscreenButton {
+                                    active: root.full-screen;
+                                    font-size: root.effective-ui-size; control-height: root.control-height;
+                                    compact: true; width: max(32px, root.control-height);
+                                    clicked => { root.toggle-fullscreen(); content-focus.focus(); }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

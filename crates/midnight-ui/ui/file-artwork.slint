@@ -1,0 +1,58 @@
+import { Theme } from "theme.slint";
+import { FileIcon } from "file-icon.slint";
+import { ArchiveBadge } from "archive-badge.slint";
+
+// Keep shell overlays and application badges in one opacity group. Filename,
+// selection and operation warnings deliberately remain outside this artwork.
+export component FileArtwork inherits Rectangle {
+    in property <image> native-icon;
+    in property <bool> parent-entry;
+    in property <bool> browsable-archive;
+    in property <bool> compressed;
+    in property <bool> encrypted;
+    in property <bool> dimmed;
+    in property <bool> thumbnail;
+    // The group is a child: `opacity` on a component root makes Slint inline
+    // the whole artwork into every row layout that uses it.
+    Rectangle {
+        opacity: root.dimmed ? 0.5 : 1;
+        FileIcon {
+            width: parent.width; height: parent.height; image-fit: contain;
+            native-icon: root.native-icon; browsable-archive: root.browsable-archive;
+            parent-entry: root.parent-entry;
+        }
+        if root.compressed : Rectangle {
+            x: parent.width - (root.thumbnail ? 11px : 8px);
+            y: parent.height - (root.thumbnail ? 19px : 8px);
+            width: root.thumbnail ? 15px : 9px;
+            height: root.thumbnail ? 19px : 9px;
+            background: root.thumbnail ? transparent : Theme.pane-background;
+            border-radius: 2px;
+            Text {
+                text: "C"; font-size: root.thumbnail ? 12px : 8px; font-weight: 700;
+                color: Theme.compression-mark;
+                horizontal-alignment: center; vertical-alignment: center;
+                accessible-role: none;
+            }
+        }
+        if root.encrypted : Rectangle {
+            // A small padlock in the lower left corner: an encrypted archive member.
+            x: 0px; y: parent.height - (root.thumbnail ? 17px : 9px);
+            width: root.thumbnail ? 13px : 8px; height: root.thumbnail ? 17px : 9px;
+            background: root.thumbnail ? transparent : Theme.pane-background;
+            border-radius: 2px;
+            Path {
+                width: parent.width; height: parent.height;
+                viewbox-width: 8; viewbox-height: 10;
+                commands: "M 2 4.5 L 2 3 A 2 2 0 0 1 6 3 L 6 4.5 M 1 4.5 L 7 4.5 L 7 9.5 L 1 9.5 Z";
+                stroke: Theme.secondary-text; stroke-width: 1px;
+            }
+        }
+        if root.browsable-archive && root.native-icon.width > 0 : ArchiveBadge {
+            x: parent.width - (root.thumbnail ? 20px : 10px);
+            y: root.thumbnail ? 10px : 1px;
+            width: root.thumbnail ? 10px : 8px;
+            height: root.thumbnail ? 17px : 12px;
+        }
+    }
+}

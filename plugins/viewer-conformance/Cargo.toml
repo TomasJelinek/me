@@ -1,0 +1,26 @@
+[workspace]
+resolver = "2"
+
+[package]
+name = "midnight-viewer-conformance"
+version = "0.1.0"
+license = "GPL-3.0-or-later"
+edition = "2024"
+rust-version = "1.99"
+publish = false
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+midnight-plugin-sdk = { version = "=0.2.2", registry = "midnight" }
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+overflow-checks = true
+panic = "unwind"
+
+[lints.rust]
+unsafe_code = "deny"

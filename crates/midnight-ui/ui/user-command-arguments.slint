@@ -1,0 +1,25 @@
+import { ArgumentEditor } from "argument-editor.slint";
+import { UserCommandSettingsView } from "user-command-models.slint";
+
+export component UserCommandArguments inherits VerticalLayout {
+    in property <bool> narrow;
+    in property <length> viewport-left;
+    in property <length> viewport-top;
+    in property <length> viewport-width: -1px;
+    in property <length> viewport-height: -1px;
+    callback edited();
+    ArgumentEditor {
+        narrow: root.narrow; label-prefix: "Command"; command-values: true;
+        viewport-left: root.viewport-left; viewport-top: root.viewport-top;
+        viewport-width: root.viewport-width; viewport-height: root.viewport-height;
+        context: UserCommandSettingsView.token + "/" + UserCommandSettingsView.configuration-revision;
+        revision: UserCommandSettingsView.draft.arguments;
+        values: UserCommandSettingsView.argument-rows; enabled: !UserCommandSettingsView.busy;
+        edit(row, value) => { UserCommandSettingsView.argument(0, row, value); root.edited(); }
+        add(value) => { UserCommandSettingsView.argument(1, 0, value); root.edited(); }
+        remove(row) => { UserCommandSettingsView.argument(2, row, ""); root.edited(); }
+        move(row, step) => { UserCommandSettingsView.argument(step < 0 ? -1 : 3, row, ""); root.edited(); }
+        reorder(from, to) => { UserCommandSettingsView.reorder-argument(from, to); root.edited(); }
+        duplicate(row) => { UserCommandSettingsView.duplicate-argument(row); root.edited(); }
+    }
+}

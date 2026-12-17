@@ -1,0 +1,178 @@
+import { ScrollView, HScrollView } from "scroll-view.slint";
+import { Theme } from "theme.slint";
+import { HintedActionButton } from "hinted-inputs.slint";
+import { ThemedLineEdit } from "content-controls.slint";
+import { NativeActionImage, FallbackIcons } from "action-icons.slint";
+import { DialogHeader, DialogWindowStyle } from "dialog-frame.slint";
+import { DialogText } from "dialog-text.slint";
+
+component ConflictItem inherits Rectangle {
+    in property <string> heading;
+    in property <string> details;
+    min-width: 0px;
+    background: Theme.secondary-surface;
+    border-radius: 4px;
+    VerticalLayout {
+        padding: 8px; spacing: 4px;
+        Text { text: root.heading; color: Theme.strong-text; font-size: Theme.font-size; font-weight: 600; }
+        DialogText { text: root.details; min-height: 0px; vertical-stretch: 1; }
+    }
+}
+
+export component CopyConflictDialog inherits Rectangle {
+    in property <string> body;
+    in property <string> initial-name;
+    in property <string> token;
+    in property <image> native-icon;
+    in property <bool> allow-alternate-name: true;
+    in property <bool> can-replace;
+    in property <bool> can-merge;
+    in property <bool> failure-mode;
+    in property <bool> can-retry;
+    in property <bool> can-skip;
+    // A Delete failure shares this prompt with its own heading and Skip all scope; a
+    // Copy/Move warning with its own heading and Skip wording.
+    in property <string> failure-title: "Copy/Move needs attention";
+    in property <string> skip-text: "Skip";
+    in property <string> skip-hint: "Skip this failed item and continue this job.";
+    in property <string> skip-all-text: "Skip all errors of this kind";
+    in property <string> skip-all-hint: "Skip later failures of this kind at this step in this job only. Name conflicts still need a separate decision.";
+    // A Copy/Move question about data its copy would leave behind (alternate data
+    // streams, extended attributes): continue without it, for this file or for all.
+    in property <bool> can-accept;
+    in property <string> accept-text: "Without them";
+    in property <string> accept-all-text: "All without them";
+    in property <string> source-details;
+    in property <string> target-details;
+    callback decide(int, string);
+    callback later();
+    // Hosted only by the native DecisionWindow: the system title bar moves it.
+    private property <bool> compact: root.height < 280px;
+    // The name field keeps the stock field's 32 px and the theme's control height; a
+    // decision without an alternate name gives the hidden field no room.
+    private property <length> name-height: !root.allow-alternate-name ? 0px
+        : Theme.dialog-field-height;
+    background: Theme.surface; border-color: Theme.active-frame; border-width: 1px; border-radius: 6px;
+    forward-focus: scope;
+    init => { name.text = root.initial-name; later-button.focus(); }
+    changed token => { name.text = root.initial-name; }
+    scope := FocusScope {
+        forward-focus: later-button;
+        // A key router, not a Tab stop.
+        focus-on-tab-navigation: false;
+        capture-key-pressed(event) => {
+            if event.text == Key.Escape { root.later(); return accept; }
+            reject
+        }
+        VerticalLayout {
+            padding: root.compact || root.failure-mode ? 8px : 16px;
+            spacing: root.compact ? 4px : root.failure-mode ? 6px : 10px;
+            DialogHeader {
+                title: root.failure-mode ? root.failure-title : "Item already exists";
+                error: root.failure-mode; native-icon: root.native-icon; fallback-icon: FallbackIcons.copy;
+                compact: root.compact || root.failure-mode;
+                text-size: Theme.font-size * (root.failure-mode ? 1.0 : 1.2);
+                // The native title bar's X, Escape and Decide later defer; no second X.
+                closable: false;
+            }
+            content := ScrollView {
+                min-height: 0px; min-width: 0px; vertical-stretch: 1;
+                horizontal-scrollbar-policy: as-needed;
+                content-width: root.failure-mode ? self.visible-width
+                    : max(self.visible-width, Theme.font-size * (root.can-replace ? 34 : 22));
+                content-height: max(self.visible-height, decision-content.preferred-height);
+                decision-content := VerticalLayout {
+                    width: content.content-width;
+                    height: self.preferred-height;
+                    padding-right: root.failure-mode ? 12px : 0px;
+                    spacing: root.compact ? 4px : 10px; alignment: start;
+            if root.source-details != "" && root.width >= 560px : HorizontalLayout {
+                spacing: 8px; height: Theme.font-size * 11;
+                ConflictItem { heading: "Source"; details: root.source-details; horizontal-stretch: 1; }
+                ConflictItem { heading: "Existing destination"; details: root.target-details; horizontal-stretch: 1; }
+            }
+            if root.source-details != "" && root.width < 560px : VerticalLayout {
+                spacing: 8px; height: Theme.font-size * 16;
+                ConflictItem { heading: "Source"; details: root.source-details; vertical-stretch: 1; }
+                ConflictItem { heading: "Existing destination"; details: root.target-details; vertical-stretch: 1; }
+            }
+            if root.failure-mode : Text {
+                text: root.body; color: Theme.text; font-size: Theme.font-size;
+                min-width: 0px; wrap: char-wrap;
+            }
+            if !root.failure-mode : HorizontalLayout {
+                spacing: 8px;
+                height: max(50px, Theme.font-size * 4);
+                if DialogWindowStyle.native-titlebar : NativeActionImage {
+                    native-icon: root.native-icon; fallback-icon: FallbackIcons.copy;
+                    width: round(24px / 1phx) * 1phx; height: self.width;
+                }
+                DialogText { text: root.body; min-width: 0px; horizontal-stretch: 1; }
+            }
+            if root.can-replace : HorizontalLayout {
+                spacing: 8px;
+                HintedActionButton { text: "Replace · keep original"; hint: "Replace the destination and retain the displaced file in a private recovery folder. Recent Jobs show recovery locations."; clicked => { root.decide(4, ""); } }
+                HintedActionButton { text: "Replace all · keep originals"; hint: "Use recoverable replacement for remaining compatible file conflicts in this job. Changed targets require a new decision."; clicked => { root.decide(5, ""); } }
+            }
+            if root.can-merge : HorizontalLayout {
+                spacing: 8px;
+                HintedActionButton { text: "Merge folders"; hint: "Copy into this existing folder. Existing files require a separate conflict decision."; clicked => { root.decide(6, ""); } }
+                HintedActionButton { text: "Merge all folders"; hint: "Merge remaining compatible folder conflicts in this job. This does not authorize replacing files."; clicked => { root.decide(7, ""); } }
+            }
+            // Themed, so that selected text uses the theme's selection colours.
+            name := ThemedLineEdit {
+                min-height: root.name-height; preferred-height: root.name-height;
+                max-height: root.name-height;
+                visible: root.allow-alternate-name;
+                accessible-label: "Copy under a different name"; clear-button: true;
+                accepted => { if self.text != "" { root.decide(2, self.text); } }
+            }
+            if !root.failure-mode : HorizontalLayout {
+                spacing: 8px;
+                HintedActionButton { text: "Skip"; hint: "Keep the existing item and skip this source."; clicked => { root.decide(0, ""); } }
+                HintedActionButton { text: "Skip all"; hint: "Skip all name conflicts in this job only."; clicked => { root.decide(1, ""); } }
+                if root.allow-alternate-name : HintedActionButton { text: "Copy as"; hint: "Copy using the entered name. Existing items are never replaced."; enabled: name.text != ""; clicked => { root.decide(2, name.text); } }
+            }
+                }
+            }
+            // Error actions stay beside the footer even when diagnostics exceed the viewport.
+            if root.failure-mode && (root.can-retry || root.can-skip || root.can-accept) : HScrollView {
+                min-width: 0px;
+                height: max(32px, Theme.control-height);
+                // Actions that do not fit pan with the wheel; a bar would cover them.
+                horizontal-scrollbar-policy: always-off;
+                failure-actions := HorizontalLayout {
+                    alignment: start; spacing: 8px; height: max(32px, Theme.control-height);
+                    if root.can-retry : HintedActionButton { text: "Retry"; hint: "Retry the failed step after resolving the problem."; clicked => { root.decide(8, ""); } }
+                    if root.can-accept : HorizontalLayout {
+                        spacing: 8px;
+                        HintedActionButton { text: root.accept-text; hint: "Copy this file without what is listed; a Move then removes the source, and that data with it."; clicked => { root.decide(10, ""); } }
+                        HintedActionButton { text: root.accept-all-text; hint: "Copy this and every later file of this job without such data, without asking again."; clicked => { root.decide(11, ""); } }
+                    }
+                    // One conditional, with the row's spacing, instead of one per button.
+                    if root.can-skip : HorizontalLayout {
+                        spacing: 8px;
+                        HintedActionButton { text: root.skip-text; hint: root.skip-hint; clicked => { root.decide(0, ""); } }
+                        HintedActionButton { text: root.skip-all-text; hint: root.skip-all-hint; clicked => { root.decide(9, ""); } }
+                    }
+                }
+            }
+            HorizontalLayout {
+                spacing: 8px;
+                HScrollView {
+                    horizontal-stretch: 1; min-width: 0px;
+                    height: max(32px, Theme.control-height + (root.compact ? 12px : 0px), cancel-job-button.preferred-height);
+                    horizontal-scrollbar-policy: always-off;
+                    HorizontalLayout { alignment: end;
+                        cancel-job-button := HintedActionButton { text: "Cancel job"; hint: "Stop this job. Completed changes are retained."; clicked => { root.decide(3, ""); } }
+                    }
+                }
+                later-button := HintedActionButton {
+                    text: "Decide later"; primary: true;
+                    hint: "Continue browsing; resolve this decision from Jobs.";
+                    clicked => { root.later(); }
+                }
+            }
+        }
+    }
+}

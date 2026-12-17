@@ -1,0 +1,62 @@
+import { FallbackIcons } from "action-icons.slint";
+import { HintedActionButton } from "hinted-inputs.slint";
+import { Theme } from "theme.slint";
+import { WrappingCheckBox } from "wrapping-check-box.slint";
+
+// The whole heading, including its summary, opens the section. The Enabled check
+// box belongs to the command and remains a separate pointer and keyboard target.
+export component CommandSection inherits VerticalLayout {
+    in property <string> title;
+    in property <string> summary;
+    in property <bool> narrow;
+    in-out property <bool> expanded;
+    in property <bool> show-enabled;
+    in-out property <bool> command-enabled;
+    callback toggled-enabled();
+    spacing: 2px;
+    Rectangle { height: 1px; background: Theme.frame; }
+    HorizontalLayout {
+        spacing: 8px; cross-axis-alignment: center;
+        Rectangle {
+            min-width: 0px; horizontal-stretch: 1;
+            height: max(Theme.control-height + 4px, labels.preferred-height + 6px);
+            HintedActionButton {
+                width: parent.width; height: parent.height;
+                accessible-label: root.title; accessible-description: root.summary;
+                accessible-expandable: true; accessible-expanded: root.expanded;
+                accessible-action-expand => { root.expanded = true; }
+                hint: root.summary;
+                background: self.hovered ? Theme.hover : transparent;
+                border-color: self.has-focus ? Theme.active-frame : transparent;
+                clicked => { root.expanded = !root.expanded; }
+            }
+            labels := GridLayout {
+                x: 4px; y: (parent.height - self.height) / 2;
+                width: max(0px, parent.width - 8px); height: self.preferred-height;
+                spacing-horizontal: 6px;
+                Image {
+                    row: 0; col: 0; width: round(Theme.icon-size / 1phx) * 1phx; height: self.width;
+                    source: root.expanded ? FallbackIcons.chevron-down : FallbackIcons.chevron-right;
+                    colorize: Theme.secondary-text; image-fit: contain; accessible-role: none;
+                }
+                Text {
+                    row: 0; col: 1; text: root.title;
+                    font-size: Theme.font-size; font-weight: 600; color: Theme.strong-text;
+                    min-width: 0px; wrap: word-wrap; vertical-alignment: center; accessible-role: none;
+                }
+                if !root.expanded && root.summary != "" : Text {
+                    row: root.narrow ? 1 : 0; col: root.narrow ? 1 : 2;
+                    text: root.summary; color: Theme.secondary-text; font-size: Theme.small-font;
+                    horizontal-stretch: 1; min-width: 0px; overflow: elide;
+                    horizontal-alignment: root.narrow ? left : right; vertical-alignment: center;
+                    accessible-role: none;
+                }
+            }
+        }
+        if root.show-enabled : WrappingCheckBox {
+            text: "Enabled"; checked <=> root.command-enabled; horizontal-stretch: 0;
+            hint: "Allow this command to run from the toolbar, a keyboard shortcut, or the F9 User menu.";
+            toggled => { root.toggled-enabled(); }
+        }
+    }
+}

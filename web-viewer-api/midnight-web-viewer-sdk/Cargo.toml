@@ -1,0 +1,15 @@
+[package]
+name = "midnight-web-viewer-sdk"
+description = "Generic transport and ownership helpers for interactive web viewers"
+readme = "../README.md"
+version.workspace = true
+license = "GPL-3.0-or-later"
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+midnight-web-viewer-api = { path = "../midnight-web-viewer-api", version = "=0.4.1", registry = "midnight" }
+
+[lints.rust]
+unsafe_code = "forbid"

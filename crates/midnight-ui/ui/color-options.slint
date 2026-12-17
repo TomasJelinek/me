@@ -1,0 +1,320 @@
+import { Theme } from "theme.slint";
+import { FilenameColorPresentation } from "filename-colors.slint";
+import { HintedLineEdit, HintedComboBox, HintedActionButton } from "hinted-inputs.slint";
+import { ListView } from "vlist-view.slint";
+import { ErrorNotice } from "error-notice.slint";
+import { Tip } from "controls.slint";
+import { ListHeader } from "list-header.slint";
+import { WrappingCheckBox } from "wrapping-check-box.slint";
+import { OptionRows } from "options-rows.slint";
+
+export struct FilenameColorDraft {
+    enabled: bool,
+    mode: int,
+    expression: string,
+    case-sensitive: bool,
+    target: int,
+    foreground: string,
+    background: string,
+}
+
+export global ColorOptionsView {
+    in property <[string]> labels;
+    in property <int> selected: -1;
+    in-out property <FilenameColorDraft> draft;
+    in property <bool> busy;
+    in property <bool> dirty;
+    in property <string> error;
+    in property <bool> preview-foreground-set;
+    in property <color> preview-foreground;
+    in property <bool> preview-background-set;
+    in property <color> preview-background;
+    in-out property <int> picker-field: -1;
+    callback select(int);
+    callback edit(FilenameColorDraft);
+    callback action(int);
+    callback choose-color(int, color);
+    // The picker is about to close: retire the tooltip a swatch may show. Closing a
+    // popup closes its sub-menus but not its tooltips, which would stay behind.
+    callback picker-closing();
+}
+
+component ColorPriorityList inherits Rectangle {
+    private property <int> selected-rule: ColorOptionsView.selected;
+    private property <int> rule-count: ColorOptionsView.labels.length;
+    private property <length> rule-height: Theme.control-height;
+    height: root.rule-count == 0 ? max(root.rule-height, empty-message.preferred-height + 16px)
+        : root.rule-height * min(root.rule-count, 4) + 2px;
+    background: Theme.pane-background; border-width: 1px; clip: true;
+    border-color: list-focus.has-focus ? Theme.active-frame : Theme.frame;
+    changed selected-rule => { root.reveal-selection(); }
+    changed rule-count => { root.reveal-selection(); }
+    changed rule-height => { root.reveal-selection(); }
+    function reveal-selection() {
+        if root.selected-rule < 0 { return; }
+        let top = root.selected-rule * root.rule-height;
+        if top < -rules.content-y { rules.content-y = -top; }
+        else if top + root.rule-height > -rules.content-y + rules.visible-height {
+            rules.content-y = min(0px, rules.visible-height - top - root.rule-height);
+        }
+    }
+    function select-rule(index: int) {
+        if ColorOptionsView.busy { return; }
+        list-focus.focus(); ColorOptionsView.picker-field = -1;
+        ColorOptionsView.select(index);
+    }
+    list-focus := FocusScope {
+        enabled: !ColorOptionsView.busy;
+        key-pressed(event) => {
+            if ColorOptionsView.busy || root.rule-count == 0 { return reject; }
+            if event.text == Key.UpArrow || event.text == Key.DownArrow
+                || event.text == Key.Home || event.text == Key.End {
+                let next = event.text == Key.Home ? 0 : event.text == Key.End ? root.rule-count - 1
+                    : clamp(root.selected-rule + (event.text == Key.DownArrow ? 1 : -1), 0, root.rule-count - 1);
+                root.select-rule(next); return accept;
+            }
+            reject
+        }
+        rules := ListView {
+            x: 1px; y: 1px; width: parent.width - 2px; height: parent.height - 2px;
+            enabled: !ColorOptionsView.busy;
+            accessible-label: "Filename color rules"; accessible-item-count: root.rule-count;
+            changed visible-height => { root.reveal-selection(); }
+            for label[index] in ColorOptionsView.labels : Rectangle {
+                width: rules.visible-width; height: root.rule-height;
+                private property <bool> selected: index == root.selected-rule;
+                background: self.selected ? Theme.selected-background
+                    : area.has-hover ? Theme.hover : Theme.pane-background;
+                accessible-role: list-item; accessible-label: label;
+                accessible-enabled: !ColorOptionsView.busy;
+                accessible-item-index: index; accessible-item-selectable: true;
+                accessible-item-selected: self.selected;
+                accessible-action-default => { root.select-rule(index); }
+                Text {
+                    x: 8px;
+                    width: max(0px, parent.width - 16px);
+                    text: label; font-size: Theme.font-size; overflow: elide;
+                    color: parent.selected ? Theme.selected-text : Theme.text;
+                    vertical-alignment: center;
+                }
+                area := TouchArea {
+                    enabled: !ColorOptionsView.busy;
+                    clicked => { root.select-rule(index); }
+                }
+                Tip { text: label; }
+            }
+        }
+    }
+    empty-message := Text {
+        visible: root.rule-count == 0;
+        x: 8px; width: max(0px, parent.width - 16px);
+        height: self.preferred-height; y: (parent.height - self.height) / 2;
+        text: "No rules. Add a rule to choose filename colors.";
+        color: Theme.secondary-text; font-size: Theme.font-size; wrap: word-wrap;
+        horizontal-alignment: center; vertical-alignment: center;
+    }
+}
+
+// Every editor input binds two-way to the selected rule's draft. Native input
+// assigns its own property, which would permanently detach a one-way binding:
+// the rule editor stays instantiated while the selection moves, so a detached
+// control would keep showing (and then write back) the previous rule's value.
+component ColorField inherits VerticalLayout {
+    in property <bool> narrow;
+    in property <string> label;
+    in-out property <string> value;
+    in property <color> resolved;
+    in property <int> field;
+    callback edited(string);
+    spacing: 6px;
+    Text { text: root.label; color: Theme.text; font-size: Theme.font-size; }
+    GridLayout {
+        spacing: 6px;
+        Rectangle {
+            row: 0; col: 0;
+            // As tall as the hex field and Reset beside it: the row's height.
+            width: Theme.control-height + 8px; min-height: Theme.control-height;
+            background: root.resolved; border-width: 1px;
+            border-color: swatch-focus.has-focus ? Theme.active-frame : Theme.frame;
+            border-radius: 3px;
+            accessible-role: button; accessible-label: "Choose " + root.label;
+            accessible-enabled: !ColorOptionsView.busy;
+            accessible-action-default => { if !ColorOptionsView.busy { ColorOptionsView.picker-field = root.field; } }
+            forward-focus: swatch-focus;
+            // Measures a whole #RRGGBB value; inside the fixed swatch, out of the layout.
+            hex-metrics := Text { visible: false; text: "#000000"; font-size: Theme.font-size; }
+            // Hovered, a ring in the theme's active frame surrounds the swatch: on the
+            // dialog's surface, where it shows whatever colour the swatch has, and outside
+            // it, so the colour shown keeps its place (tests/hover_feedback.rs). Hidden
+            // instead of conditional: an `if` is one more generated component.
+            Rectangle {
+                visible: swatch-area.has-hover;
+                x: -2px; y: -2px; width: parent.width + 4px; height: parent.height + 4px;
+                border-width: 2px; border-radius: 5px; border-color: Theme.active-frame;
+            }
+            swatch-focus := FocusScope {
+                enabled: !ColorOptionsView.busy;
+                key-pressed(event) => {
+                    if event.text == Key.Return || event.text == Key.Space { ColorOptionsView.picker-field = root.field; return accept; }
+                    reject
+                }
+                swatch-area := TouchArea {
+                    enabled: !ColorOptionsView.busy;
+                    clicked => { swatch-focus.focus(); ColorOptionsView.picker-field = ColorOptionsView.picker-field == root.field ? -1 : root.field; }
+                }
+            }
+            // The swatch shows a colour, no caption. Last, so that it sees the pointer
+            // before the input area.
+            Tip { text: "Choose the " + root.label.to-lowercase() + " color in the color picker (Enter)."; }
+        }
+        HintedLineEdit {
+            row: 0; col: 1;
+            // A cut value would read as a different color.
+            // Short enough to show whole at 320×200 with a 32 px font: a placeholder cannot
+            // elide. The swatch beside it shows the theme's colour; the tooltip says so.
+            text <=> root.value; placeholder-text: "Default"; horizontal-stretch: 1;
+            min-width: hex-metrics.preferred-width + 28px;
+            enabled: !ColorOptionsView.busy;
+            accessible-label: root.label + " hex color";
+            hint: "Choose a color with the swatch, or enter #RRGGBB. Leave empty for the theme color.";
+            edited => { root.edited(self.text); }
+        }
+        HintedActionButton {
+            row: root.narrow ? 1 : 0; col: root.narrow ? 0 : 2;
+            colspan: root.narrow ? 2 : 1;
+            text: "Reset"; enabled: !ColorOptionsView.busy && root.value != "";
+            hint: "Use the theme's " + root.label + " color.";
+            clicked => { ColorOptionsView.picker-field = -1; root.edited(""); }
+        }
+    }
+}
+
+component ColorPreview inherits Rectangle {
+    in property <int> state;
+    private property <bool> cursor: state == 1 || state == 3;
+    private property <bool> selected: state >= 2;
+    background: FilenameColorPresentation.background(ColorOptionsView.preview-background-set, ColorOptionsView.preview-background, cursor, true, selected, false);
+    border-color: Theme.frame; border-width: 1px;
+    min-height: max(44px, preview-text.preferred-height + 10px); horizontal-stretch: 1;
+    Rectangle {
+        x: 0px; y: 0px; width: root.selected ? 4px : 3px; height: parent.height;
+        background: root.selected ? Theme.selected-edge : root.cursor ? Theme.cursor-edge : transparent;
+    }
+    // Same marks as an active panel row (file-entry.slint): side stripe, plus
+    // an outline when the cursor is on a selected row.
+    // Hidden instead of conditional: an `if` is one more generated component.
+    Rectangle {
+        visible: root.selected && root.cursor;
+        x: 4px; y: 0px; width: parent.width - 4px; height: parent.height;
+        background: transparent; border-width: 1px; border-color: Theme.cursor-edge;
+    }
+    preview-text := Text {
+        x: 8px; width: parent.width - 16px; vertical-alignment: center; horizontal-alignment: center;
+        text: ["Normal", "Focused", "Selected", "Focused + selected"][root.state] + "\nExample.txt";
+        font-size: Theme.font-size; font-weight: root.selected ? 600 : 400; wrap: word-wrap;
+        color: FilenameColorPresentation.foreground(ColorOptionsView.preview-foreground-set, ColorOptionsView.preview-foreground, root.background, root.selected, ColorOptionsView.draft.target == 1);
+    }
+}
+
+export component ColorOptions inherits VerticalLayout {
+    in property <length> available-width;
+    in property <bool> narrow;
+    spacing: 10px; alignment: start;
+    private property <int> selected-rule: ColorOptionsView.selected;
+    private property <int> preview-columns: root.available-width < Theme.font-size * 18 ? 1
+        : root.available-width < Theme.font-size * 36 ? 2 : 4;
+    // Side by side, each color field needs its swatch, a whole #RRGGBB value (about
+    // 5.4 em plus the field's padding) and Reset with its glyph (about 2.9 em plus 28px);
+    // otherwise Background goes below Foreground instead of cutting the value.
+    private property <bool> stacked-colors: root.narrow || root.available-width
+        < 2 * (Theme.control-height + Theme.icon-size + 76px + Theme.font-size * 8.3) + 10px;
+    changed selected-rule => { ColorOptionsView.picker-field = -1; }
+    ListHeader {
+        title: "Rule priority";
+        hint: "The first matching enabled rule wins. Move rules up or down to change their priority.";
+        enabled: !ColorOptionsView.busy;
+        can-add: ColorOptionsView.labels.length < 32;
+        can-remove: ColorOptionsView.selected >= 0;
+        can-move-up: ColorOptionsView.selected > 0;
+        can-move-down: ColorOptionsView.selected >= 0 && ColorOptionsView.selected < ColorOptionsView.labels.length - 1;
+        action-labels: ["Add rule", "Remove rule", "Move up", "Move down"];
+        action-hints: ["Add a filename color rule", "Remove the selected rule", "Move this rule before the preceding rule", "Move this rule after the following rule"];
+        action(index) => { ColorOptionsView.picker-field = -1; ColorOptionsView.action(index); }
+    }
+    ColorPriorityList { }
+    if ColorOptionsView.selected >= 0 : VerticalLayout {
+        spacing: 8px; alignment: start;
+        GridLayout {
+            spacing-horizontal: 10px; spacing-vertical: OptionRows.row-gap;
+            WrappingCheckBox {
+                row: 0; col: 0;
+                text: "Enable rule"; checked <=> ColorOptionsView.draft.enabled; enabled: !ColorOptionsView.busy;
+                hint: "Disabled rules stay in the list but do not color filenames.";
+                toggled => { ColorOptionsView.edit(ColorOptionsView.draft); }
+            }
+            WrappingCheckBox {
+                row: root.narrow ? 1 : 0; col: root.narrow ? 0 : 1;
+                text: "Case sensitive"; checked <=> ColorOptionsView.draft.case-sensitive; enabled: !ColorOptionsView.busy;
+                hint: "Use the same case option as the panel filename filter.";
+                toggled => { ColorOptionsView.edit(ColorOptionsView.draft); }
+            }
+        }
+        GridLayout {
+            spacing: 8px;
+            HintedComboBox {
+                row: 0; col: 0; min-width: 0px;
+                model: ["Masks", "Regex"]; current-index <=> ColorOptionsView.draft.mode; enabled: !ColorOptionsView.busy;
+                accessible-label: "Color rule syntax"; hint: "Masks use * and ?, ; separates alternatives and | starts exclusions. Regex matches a regular expression anywhere in the name.";
+                selected(value) => { ColorOptionsView.edit(ColorOptionsView.draft); }
+            }
+            HintedComboBox {
+                row: root.narrow ? 1 : 0; col: root.narrow ? 0 : 1; min-width: 0px;
+                model: ["Files", "Folders", "Files and folders"]; current-index <=> ColorOptionsView.draft.target; enabled: !ColorOptionsView.busy;
+                accessible-label: "Color rule targets"; hint: "Choose which filename kinds this rule can match.";
+                selected(value) => { ColorOptionsView.edit(ColorOptionsView.draft); }
+            }
+        }
+        HintedLineEdit {
+            text <=> ColorOptionsView.draft.expression; enabled: !ColorOptionsView.busy;
+            accessible-label: "Color rule expression"; hint: "Examples: *.rs;*.toml|test* or regex \\.rs$. At most 4096 UTF-8 bytes.";
+            edited => { ColorOptionsView.edit(ColorOptionsView.draft); }
+        }
+        GridLayout {
+            spacing: 10px;
+            ColorField {
+                row: 0; col: 0; narrow: root.narrow;
+                label: "Foreground"; field: 0; value <=> ColorOptionsView.draft.foreground;
+                resolved: ColorOptionsView.preview-foreground-set ? ColorOptionsView.preview-foreground : Theme.text;
+                edited(value) => { ColorOptionsView.draft.foreground = value; ColorOptionsView.edit(ColorOptionsView.draft); }
+            }
+            ColorField {
+                row: root.stacked-colors ? 1 : 0; col: root.stacked-colors ? 0 : 1; narrow: root.narrow;
+                label: "Background"; field: 1; value <=> ColorOptionsView.draft.background;
+                resolved: ColorOptionsView.preview-background-set ? ColorOptionsView.preview-background : Theme.pane-background;
+                edited(value) => { ColorOptionsView.draft.background = value; ColorOptionsView.edit(ColorOptionsView.draft); }
+            }
+        }
+        for row in (root.preview-columns == 1 ? 4 : root.preview-columns == 2 ? 2 : 1) : HorizontalLayout {
+            spacing: 5px;
+            for column in root.preview-columns : ColorPreview {
+                state: row * root.preview-columns + column;
+            }
+        }
+    }
+    if ColorOptionsView.error != "" : ErrorNotice { text: ColorOptionsView.error; }
+    GridLayout {
+        spacing: 8px;
+        HintedActionButton {
+            row: 0; col: 0;
+            text: ColorOptionsView.busy ? "Checking…" : "Apply colors"; accessible-label: "Apply colors";
+            enabled: !ColorOptionsView.busy;
+            hint: "Empty rules preserve folder and file theme colors. Color rules never hide files. Changes apply after validation.";
+            clicked => { ColorOptionsView.action(4); }
+        }
+        // Discarding returns to the saved rules and clears the error notice.
+        HintedActionButton { row: root.narrow ? 1 : 0; col: root.narrow ? 0 : 1;
+            text: "Discard changes"; enabled: !ColorOptionsView.busy && (ColorOptionsView.dirty || ColorOptionsView.error != "");
+            hint: "Return to the saved color rules and clear the error.";
+            clicked => { ColorOptionsView.action(5); } }
+    }
+}

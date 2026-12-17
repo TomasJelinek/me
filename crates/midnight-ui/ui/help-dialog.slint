@@ -1,0 +1,57 @@
+import { Theme } from "theme.slint";
+import { FilterHelp } from "filter-help.slint";
+import { DialogText } from "dialog-text.slint";
+import { ShortcutHints } from "shortcut-hints.slint";
+import { HintedActionButton } from "hinted-inputs.slint";
+import { FallbackIcons } from "action-icons.slint";
+import { DialogHeader } from "dialog-frame.slint";
+
+export component HelpBody inherits Rectangle {
+    in property <int> topic;
+    in property <image> close-icon;
+    in property <string> shortcuts: ShortcutHints.help();
+    in property <bool> input-blocked;
+    // The Help window's own title bar closes it; embedded help draws its own ×.
+    in property <bool> closable: true;
+    callback close();
+    callback move-dialog(length, length);
+    public function begin() { if !root.input-blocked { close-button.focus(); } }
+    background: Theme.surface; border-radius: 8px;
+    border-color: Theme.active-frame; border-width: 1px;
+    init => { root.begin(); }
+    FocusScope {
+        // A key router, not a Tab stop.
+        focus-on-tab-navigation: false;
+        key-pressed(event) => {
+            if root.input-blocked { return reject; }
+            if event.text == Key.Escape { root.close(); return accept; }
+            reject
+        }
+    VerticalLayout {
+        padding: root.height < 280px ? 8px : 20px; spacing: root.height < 280px ? 4px : 13px;
+        DialogHeader { title: root.topic == 1 ? "Filtering files" : "Midnight Explorer keyboard help"; compact: root.height < 280px;
+            enabled: !root.input-blocked; closable: root.closable;
+            fallback-icon: FallbackIcons.help;
+            close-label: "Close dialog"; close => { if !root.input-blocked { root.close(); } }
+            dragged(dx, dy) => { root.move-dialog(dx, dy); } }
+        DialogText {
+            min-height: 0px; vertical-stretch: 1;
+            text: root.topic == 1 ? FilterHelp.text : "Change application shortcuts in Options → Keyboard. The bindings below are your current settings. Native editor and IME keys retain their usual behavior; operating-system shortcuts may take precedence.\n\n"
+                + root.shortcuts
+                + "\n\nMouse: a plain left double-click opens a file or folder. Ctrl+click toggles row selection, Shift+click selects a range, and Ctrl+Shift+click adds a range. Ctrl+click a folder expander to recursively expand its subtree, including directory links and junctions. Collapse a branch to stop expanding that subtree; navigating away cancels recursive expansion. Inaccessible branches and detected cycles may remain unexpanded. Middle-click closes a folder tab. Drag the panel divider to resize; double-click it to center. Right-click files or drives for available system/application actions. Right-click a path prefix to copy it."
+                + "\n\nTyping in a file panel searches Unicode filename prefixes, ignoring case. Options can filter the list to matches. Amber folder sizes are still being counted; ≈ means a partial or approximate total. Native size scans do not follow links met inside a measured folder: file links, directory links and junctions there are counted as skipped (see the size tooltip), and special files are left out. A selected directory link or junction is measured through its target, and cycles such as bind mounts are detected. A small C on the icon indicates native filesystem compression."
+                + "\n\nCopies run in the background and verify destination bytes with SHA-256 by default. The initial Copy or Move dialog also offers size plus samples verification and remembers the last confirmed choice. Jobs shows progress, Stop and deferred conflicts. Supported locations offer recoverable replacement and directory merging. F6 moves native files and folders: same-volume moves rename without reading file contents; cross-volume moves verify copied files before removing their sources. Links and archive members cannot be moved. Jobs reports failures and any exceptional temporary location needing attention. Cut publishes native clipboard intent; pasting Cut items asks for Move confirmation. Deletion always asks for confirmation; failed Trash never becomes permanent deletion."
+                + "\n\nThe terminal icon opens an interactive terminal. Its arrow selects the shell; command history fills the draft without executing it. Only Run or the configured Execute command shortcut submits it. Sudo authentication remains inside the external terminal."
+                + "\n\nThe Hot Paths star adds the current folder; its arrow opens saved paths and Manage. Tabs, bookmarks and enabled command history are saved. View and Edit open the selected file; Copy and Move ask for confirmation before starting a background job.";
+        }
+        close-button := HintedActionButton {
+            primary: true;
+            native-icon: root.close-icon; fallback-icon: FallbackIcons.close;
+            text: "Close"; min-height: Theme.control-height;
+            enabled: !root.input-blocked;
+            hint: "Close this dialog and return to the file manager.";
+            clicked => { root.close(); }
+        }
+    }
+    }
+}

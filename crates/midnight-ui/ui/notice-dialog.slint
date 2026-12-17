@@ -1,0 +1,262 @@
+import { Theme } from "theme.slint";
+import { DialogText } from "dialog-text.slint";
+import { DialogHeader } from "dialog-frame.slint";
+import { HintedActionButton } from "hinted-inputs.slint";
+import { HScrollView, VScrollView } from "scroll-view.slint";
+import { ActionButton, FallbackIcons } from "action-icons.slint";
+
+export component NoticeDialog inherits Rectangle {
+    in property <string> title;
+    in property <string> body;
+    in property <string> folder-path;
+    in property <string> details;
+    in property <bool> can-authorize;
+    // The notice's own actions, one button each below its message; Close then cancels.
+    in property <[string]> choices;
+    // The tooltip of each choice, in the same order (an archive's whole path).
+    in property <[string]> choice-hints;
+    in property <bool> cancel;
+    in-out property <bool> details-expanded;
+    in property <bool> error;
+    in property <int> generation;
+    callback copy-details();
+    callback authorize-retry();
+    callback choose(int);
+    callback close();
+    callback move-dialog(length, length);
+    // The height that shows every row below at its natural size with the regular
+    // padding and spacing, details collapsed. It depends only on the width, so
+    // EmbeddedNotice sizes its dialog from it.
+    out property <length> natural-height: 40px + header.regular-height
+        + 12px + body-measure.preferred-height
+        + (root.folder-path == "" ? 0px : 12px + root.folder-natural)
+        + (root.can-authorize ? 12px + hint-measure.preferred-height : 0px)
+        + (root.can-authorize && root.narrow ? 12px + copy-button.preferred-height : 0px)
+        + (root.choices.length > 0 ? 12px + root.choices-height : 0px)
+        + 12px + root.action-row-height;
+    // The choices, 8px apart, at their natural height. Fifteen of them do not fit a notice:
+    // the list then scrolls, and keeps at least two rows in view.
+    // A button is at least its minimum control height, taller than its preferred height.
+    private property <length> choice-row: max(copy-button.min-height, copy-button.preferred-height);
+    private property <length> choices-height: root.choices.length * (root.choice-row + 8px) - 8px;
+    // The authorization offer is a row of its own only where it does not fit with its
+    // caption beside the other actions and Close.
+    private property <bool> narrow: root.can-authorize
+        && root.caption-actions + 8px + authorize-measure.preferred-width > root.action-room;
+    // The folder box shows its whole wrapped path when the dialog has room: its natural
+    // height is the label and the measured path inside the box's padding and border, and
+    // it takes the height the dialog has to spare. A smaller dialog keeps at least the
+    // old three-line box, whose path then scrolls.
+    private property <length> folder-height: min(88px, Theme.font-size * 3 + 18px);
+    private property <length> folder-natural: 2px + 16px + 3px + folder-label-measure.preferred-height
+        + folder-measure.preferred-height;
+    // Glyph-only actions keep room for the row's scroll bar, should even they not fit.
+    private property <length> action-row-height: max(32px, Theme.control-height, copy-button.preferred-height)
+        + (root.glyph-actions ? 14px : 0px);
+    // The room beside Close for the other actions: the row inside the regular padding,
+    // less Close and the 8px before it. It takes the regular padding, like natural-height,
+    // which depends on the buttons' height: the compact padding would follow the dialog's
+    // own height.
+    private property <length> action-room: root.width - 2 * 20px - close-button.preferred-width - 8px;
+    // Details and Copy details with their captions, 8px apart: the preferred widths of
+    // hidden buttons that show them, so that the measure is the button's own. Details
+    // counts as Hide details, so that showing the details moves nothing. Where they do
+    // not fit, the actions beside Close show their glyphs only, as a job window's footer
+    // does: each keeps its caption as its accessible label and on its tooltip's first
+    // line. The authorization offer then has a row of its own, with its caption.
+    private property <length> caption-actions: (root.details != "" ? hide-measure.preferred-width + 8px : 0px)
+        + copy-measure.preferred-width;
+    private property <bool> glyph-actions: root.caption-actions > root.action-room;
+    private property <bool> compact: root.height < 280px;
+    // A short dialog has no room for a details box beside the message and the folder
+    // box: shown details follow them in the message's own scrolling text instead, and
+    // the buttons below stay in view.
+    private property <bool> details-inline: root.compact && root.details-expanded && root.details != "";
+    // The details box's natural height; a smaller dialog shrinks it, and it scrolls.
+    private property <length> details-height: max(60px, root.height * 0.42);
+    private property <string> authorization-hint: "Your operating system will ask for permission to read this folder.";
+    // Shared by the two placements of the offer. A component derived from the button
+    // would be a second generated copy of the whole button.
+    private property <string> authorization-text: "Retry with authorization";
+    private property <string> authorization-button-hint: "Request operating-system permission for one folder listing.";
+    public function focus-close() { close-button.focus(); }
+    init => { close-button.focus(); }
+    changed generation => { root.details-expanded = false; close-button.focus(); }
+    background: Theme.surface; border-color: Theme.active-frame;
+    border-width: 1px; border-radius: 6px;
+    accessible-role: groupbox;
+    accessible-label: root.title;
+    // Hidden measures of the wrapped texts at the widths the regular layout gives
+    // them: DialogText wraps 16px inside its scroll view, the hint fills the row.
+    body-measure := Text {
+        visible: false; accessible-role: none;
+        width: max(1px, root.width - 56px);
+        text: root.body; wrap: word-wrap;
+        font-family: Theme.effective-font-family; font-size: Theme.font-size;
+    }
+    hint-measure := Text {
+        visible: false; accessible-role: none;
+        width: max(1px, root.width - 40px);
+        text: root.authorization-hint; font-size: Theme.small-font; wrap: word-wrap;
+    }
+    // The folder path wraps inside the box's 8px padding and DialogText's 16px.
+    folder-measure := Text {
+        visible: false; accessible-role: none;
+        width: max(1px, root.width - 72px);
+        text: root.folder-path; wrap: word-wrap;
+        font-family: Theme.effective-font-family; font-size: Theme.font-size;
+    }
+    folder-label-measure := Text {
+        visible: false; accessible-role: none;
+        text: "Folder"; font-size: Theme.small-font;
+    }
+    // The captioned actions as the row shows them, for their widths only: hidden, out of
+    // the focus chain and of the accessibility tree.
+    hide-measure := ActionButton {
+        visible: false; focusable: false; enabled: false;
+        accessible-role: none; accessible-label: "";
+        text: "Hide details"; fallback-icon: FallbackIcons.properties;
+    }
+    copy-measure := ActionButton {
+        visible: false; focusable: false; enabled: false;
+        accessible-role: none; accessible-label: "";
+        text: "Copy details"; fallback-icon: FallbackIcons.copy;
+    }
+    authorize-measure := ActionButton {
+        visible: false; focusable: false; enabled: false;
+        accessible-role: none; accessible-label: "";
+        text: root.authorization-text; fallback-icon: FallbackIcons.refresh;
+    }
+    FocusScope {
+        // A key router, not a Tab stop.
+        focus-on-tab-navigation: false;
+        key-pressed(event) => {
+            if event.text == Key.Escape { root.close(); return accept; }
+            reject
+        }
+        VerticalLayout {
+            padding: root.compact ? 12px : 20px;
+            spacing: root.compact ? 8px : 12px;
+            header := DialogHeader {
+                title: root.title; foreground: root.error ? Theme.error-text : Theme.strong-text;
+                error: root.error;
+                fallback-icon: FallbackIcons.about;
+                text-size: Theme.font-size * 1.25; compact: root.compact;
+                close-label: "Close dialog"; close => { root.close(); }
+                dragged(dx, dy) => { root.move-dialog(dx, dy); }
+            }
+            // With a folder box the message keeps its own height and the box takes the rest;
+            // with the details inline, the message text takes it.
+            DialogText {
+                text: !root.details-inline ? root.body
+                    : root.body + (root.folder-path == "" ? "" : "\n\nFolder: " + root.folder-path)
+                        + "\n\n" + root.details;
+                // Beside a list of choices the message keeps up to about seven lines in
+                // view, the limit's explanation and the request; the list gives way first,
+                // and scrolls.
+                min-height: root.choices.length > 0
+                    ? min(body-measure.preferred-height, Theme.font-size * 9.5) : 0px;
+                preferred-height: body-measure.preferred-height;
+                vertical-stretch: root.folder-path == "" || root.details-inline ? 1 : 0;
+            }
+            // Each choice is as wide as the dialog and no wider: a long archive name is cut
+            // short with an ellipsis, and the tooltip names the whole path.
+            if root.choices.length > 0: choice-list := VScrollView {
+                // Up to four choices always show whole, as plain buttons would; a longer
+                // list keeps two rows in view and scrolls.
+                min-height: root.choices.length <= 4 ? root.choices-height
+                    : 2 * root.choice-row + 8px;
+                preferred-height: root.choices-height;
+                max-height: root.choices-height;
+                // The message takes the height a tall notice spares; the list keeps its own
+                // and gives way only where the notice is too short for it.
+                vertical-stretch: 0;
+                vertical-scrollbar-policy: root.choices-height > self.visible-height + 0.5px
+                    ? ScrollBarPolicy.as-needed : ScrollBarPolicy.always-off;
+                VerticalLayout {
+                    spacing: 8px; alignment: start;
+                    for choice[index] in root.choices: HintedActionButton {
+                        text: choice; elide: true; fallback-icon: FallbackIcons.close;
+                        hint: index < root.choice-hints.length ? root.choice-hints[index] : choice;
+                        clicked => { root.choose(index); }
+                    }
+                }
+            }
+            if root.folder-path != "" && !root.details-inline: Rectangle {
+                background: Theme.secondary-surface; border-color: Theme.frame;
+                border-width: 1px; border-radius: 3px;
+                min-height: min(root.folder-natural, root.folder-height);
+                preferred-height: root.folder-natural;
+                vertical-stretch: 1;
+                VerticalLayout {
+                    padding: 8px; spacing: 3px;
+                    Text { text: "Folder"; color: Theme.secondary-text; font-size: Theme.small-font; }
+                    DialogText { text: root.folder-path; vertical-stretch: 1; min-height: 0px; }
+                }
+            }
+            if root.can-authorize: Text {
+                text: root.authorization-hint;
+                color: Theme.secondary-text; font-size: Theme.small-font; wrap: word-wrap;
+            }
+            if root.details-expanded && root.details != "" && !root.details-inline: Rectangle {
+                background: Theme.secondary-surface; border-color: Theme.frame;
+                border-width: 1px; border-radius: 3px;
+                // Never taller than its natural height, so the message and folder box keep
+                // the room a tall dialog spares; it gives way before the buttons do.
+                min-height: 0px; preferred-height: root.details-height;
+                max-height: root.details-height; vertical-stretch: 1;
+                VerticalLayout {
+                    padding: 8px;
+                    DialogText { text: root.details; vertical-stretch: 1; min-height: 0px; }
+                }
+            }
+            if root.can-authorize && root.narrow: HintedActionButton {
+                text: root.authorization-text; fallback-icon: FallbackIcons.refresh;
+                hint: root.authorization-button-hint;
+                clicked => { root.authorize-retry(); }
+            }
+            HorizontalLayout {
+                spacing: 8px;
+                HScrollView {
+                    horizontal-stretch: 1; min-width: 0px;
+                    height: root.action-row-height;
+                    // Actions that do not fit pan with the wheel; a bar would cover them.
+                    horizontal-scrollbar-policy: always-off;
+                    HorizontalLayout {
+                        alignment: start; spacing: 8px;
+                        if root.details != "": HintedActionButton {
+                            private property <string> caption: root.details-expanded ? "Hide details" : "Details";
+                            text: root.glyph-actions ? "" : self.caption;
+                            accessible-label: self.caption;
+                            accessible-expandable: true; accessible-expanded: root.details-expanded;
+                            fallback-icon: FallbackIcons.properties;
+                            hint: (root.glyph-actions ? self.caption + "\n" : "") + "Show or hide diagnostic details.";
+                            clicked => { root.details-expanded = !root.details-expanded; }
+                        }
+                        copy-button := HintedActionButton {
+                            text: root.glyph-actions ? "" : "Copy details";
+                            accessible-label: "Copy details";
+                            fallback-icon: FallbackIcons.copy;
+                            hint: (root.glyph-actions ? "Copy details\n" : "")
+                                + "Copy the complete message and diagnostic report to the clipboard.";
+                            clicked => { root.copy-details(); }
+                        }
+                        if root.can-authorize && !root.narrow: HintedActionButton {
+                            text: root.glyph-actions ? "" : root.authorization-text;
+                            accessible-label: root.authorization-text;
+                            fallback-icon: FallbackIcons.refresh;
+                            hint: (root.glyph-actions ? root.authorization-text + "\n" : "") + root.authorization-button-hint;
+                            clicked => { root.authorize-retry(); }
+                        }
+                    }
+                }
+                close-button := HintedActionButton {
+                    primary: true;
+                    text: root.cancel ? "Cancel" : "Close"; fallback-icon: FallbackIcons.close;
+                    hint: root.cancel ? "Keep everything as it is (Escape)." : "Close this message (Escape).";
+                    clicked => { root.close(); }
+                }
+            }
+        }
+    }
+}

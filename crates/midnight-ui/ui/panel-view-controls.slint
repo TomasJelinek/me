@@ -1,0 +1,115 @@
+import { Theme } from "theme.slint";
+import { CompactPicker } from "controls.slint";
+import { ActionIcons, FallbackIcons } from "action-icons.slint";
+import { NavigationButton } from "navigation-controls.slint";
+import { ShortcutHints } from "shortcut-hints.slint";
+import { PanelChoices } from "select-mask-dialog.slint";
+
+// View choices belong to their panel even while the other panel is active.
+export component PanelViewControls inherits Rectangle {
+    in property <string> context;
+    in property <string> press-context: root.context;
+    in property <bool> press-cancelled;
+    in property <ActionIcons> action-icons;
+    in property <int> view-mode;
+    in property <int> sort-column;
+    in property <bool> descending;
+    in property <string> view-label;
+    in property <string> sort-label;
+    in property <bool> compact;
+    in property <int> pane-id;
+    in property <string> filter-label;
+    // Beside the path of a panel too small for its toolbar: both pickers show their glyph
+    // alone (the sort picker its direction), as narrow as a picker can be.
+    in property <bool> minimal;
+    callback activate();
+    callback filter();
+    callback view-selected(int);
+    callback sort-selected(int);
+    // Show hidden files is one choice for both panels, offered in each View menu.
+    callback hidden-files-toggled();
+    callback dismissed();
+    // Each picker's width from its longest caption, so that the panel decides from
+    // content, never from the pickers' own current size, whether they fit whole
+    // (`full-width`) or give the drive and folder buttons their room (`compact`). Compact,
+    // the view picker shows the view's glyph and the sort picker the key's initial and
+    // its direction ("N ↑"); their names, tooltips, menus and keys stay the same.
+    view-caption := Text { visible: false; text: "Thumbnails"; font-size: Theme.font-size; accessible-role: none; }
+    sort-caption := Text { visible: false; text: "Creation time ↓"; font-size: Theme.font-size; accessible-role: none; }
+    short-caption := Text { visible: false; text: "M ↓"; font-size: Theme.font-size; accessible-role: none; }
+    // A picker's caption is framed by 6 px of padding, 4 px of spacing and its 9 px arrow
+    // on each side of it (CompactPicker); its glyph alone is 18 px wide.
+    private property <length> view-full: max(104px, ceil((view-caption.preferred-width + 29px) / 1px) * 1px);
+    private property <length> sort-full: max(104px, ceil((sort-caption.preferred-width + 29px) / 1px) * 1px);
+    private property <length> view-compact: root.minimal ? 36px : 44px;
+    private property <length> sort-compact: root.minimal ? 36px
+        : max(44px, ceil((short-caption.preferred-width + 29px) / 1px) * 1px);
+    out property <length> full-width: root.view-full + root.sort-full + Theme.tool-width + 8px;
+    width: root.compact ? root.view-compact + root.sort-compact + Theme.tool-width + 8px : root.full-width;
+    height: Theme.control-height;
+    HorizontalLayout {
+        spacing: 4px;
+        NavigationButton {
+            width: Theme.tool-width; height: root.height;
+            context: root.context; press-context: root.press-context; press-cancelled: root.press-cancelled;
+            icon: FallbackIcons.filter;
+            rest-border: root.filter-label != "" ? Theme.active-frame : transparent;
+            accessible-label: root.pane-id == 0 ? "Left panel filter" : "Right panel filter";
+            accessible-checkable: true; accessible-checked: root.filter-label != "";
+            hint: ShortcutHints.hint(root.filter-label == "" ? "Filter files"
+                : "Filter active: " + root.filter-label, "panel.filter");
+            clicked => { root.activate(); root.filter(); }
+        }
+        CompactPicker {
+            width: root.compact ? root.view-compact : root.view-full; minimum-control-width: 0px;
+            control-height: root.height;
+            context: root.context; press-context: root.press-context; press-cancelled: root.press-cancelled;
+            popup-width: 190px; popup-align-right: true; fit-popup-to-content: true;
+            icon-only: root.compact;
+            icon: root.view-mode == 1 ? FallbackIcons.view-brief
+                : root.view-mode == 2 ? FallbackIcons.view-thumbnails : FallbackIcons.view-detailed;
+            // Listed in shortcut order (Alt+2, Alt+3, Alt+5). Positions 0 and 1 swap with the
+            // view modes (0 Detailed, 1 Brief), which stay as stored.
+            model: ["Brief", "Detailed", "Thumbnails",
+                PanelChoices.show-hidden-files ? "Hide hidden files" : "Show hidden files"];
+            current-index: root.view-mode < 2 ? 1 - root.view-mode : root.view-mode;
+            shortcuts: [ShortcutHints.keys("view.brief"), ShortcutHints.keys("view.detailed"),
+                ShortcutHints.keys("view.thumbnails"), ShortcutHints.keys("panel.hidden-files")];
+            separator-before-index: 3;
+            label: self.model[self.current-index]; accessible-name: root.view-label;
+            hint: "View: " + self.model[self.current-index]
+                + (PanelChoices.show-hidden-files ? "" : " · hidden files are not shown");
+            opening => { root.activate(); }
+            selected(index) => {
+                root.activate();
+                if index == 3 { root.hidden-files-toggled(); }
+                else { root.view-selected(index < 2 ? 1 - index : index); }
+            }
+            dismissed => { root.dismissed(); }
+        }
+        CompactPicker {
+            width: root.compact ? root.sort-compact : root.sort-full; minimum-control-width: 0px;
+            control-height: root.height;
+            context: root.context; press-context: root.press-context; press-cancelled: root.press-cancelled;
+            popup-width: 190px; popup-align-right: true; fit-popup-to-content: true;
+            icon-only: root.minimal;
+            icon: root.descending ? FallbackIcons.sort-descending : FallbackIcons.sort-ascending;
+            // The keyed sorts, then the Detailed view's optional columns (`file-pane.slint`),
+            // whose headings sort too. Reverse order sorts by the current column again.
+            model: ["Name", "Size", "Modified", "Extension", "Attributes", "Creation time",
+                "File type", "Link target", "Reverse order"];
+            shortcuts: [ShortcutHints.keys("sort.name"), ShortcutHints.keys("sort.size"),
+                ShortcutHints.keys("sort.modified"), ShortcutHints.keys("sort.extension"), "", "", "", "",
+                root.sort-column >= 4 ? "" : ShortcutHints.keys(root.sort-column == 1 ? "sort.size" : root.sort-column == 2 ? "sort.modified" : root.sort-column == 3 ? "sort.extension" : "sort.name")];
+            separator-before-index: 8;
+            current-index: root.sort-column;
+            label: (root.compact ? ["N", "S", "M", "E", "A", "C", "T", "L"][root.sort-column] : self.model[root.sort-column])
+                + (root.descending ? " ↓" : " ↑");
+            accessible-name: root.sort-label;
+            hint: "Sort by " + self.model[root.sort-column] + (root.descending ? " · descending" : " · ascending");
+            opening => { root.activate(); }
+            selected(index) => { root.activate(); root.sort-selected(index == 8 ? root.sort-column : index); }
+            dismissed => { root.dismissed(); }
+        }
+    }
+}

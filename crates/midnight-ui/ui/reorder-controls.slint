@@ -1,0 +1,100 @@
+import { FallbackIcons } from "action-icons.slint";
+import { Tip, TooltipPlacement } from "controls.slint";
+import { HintedActionButton, RemoveButton } from "hinted-inputs.slint";
+import { Theme } from "theme.slint";
+
+// Project a move without changing the model or the identity of the captured pointer.
+export global ReorderPreview {
+    in-out property <string> owner;
+    public function cancel() { self.owner = ""; }
+    public pure function source-at(slot: int, from: int, to: int) -> int {
+        if from < 0 || to < 0 { return slot; }
+        if slot == to { return from; }
+        if from < to && slot >= from && slot < to { return slot + 1; }
+        if to < from && slot > to && slot <= from { return slot - 1; }
+        return slot;
+    }
+    public pure function slot-of(index: int, from: int, to: int) -> int {
+        return self.source-at(index, to, from);
+    }
+    // At narrow widths the selected row reserves a second line for its actions.
+    public pure function row-top(slot: int, expanded: int, line: length) -> length {
+        return (slot + (expanded >= 0 && slot > expanded ? 1 : 0)) * line;
+    }
+    public pure function row-at(offset: length, expanded: int, line: length) -> int {
+        let line-index = floor(offset / line);
+        return line-index - (expanded >= 0 && line-index > expanded ? 1 : 0);
+    }
+}
+
+export component ReorderGrip inherits Rectangle {
+    in property <bool> active;
+    in property <bool> enabled: true;
+    in property <string> accessible-name;
+    in property <string> hint;
+    callback activated();
+    width: Theme.control-height; height: Theme.control-height;
+    accessible-role: button; accessible-label: root.accessible-name;
+    accessible-enabled: root.enabled; accessible-description: root.hint;
+    accessible-action-default => { if root.enabled { root.activated(); } }
+    for spot in 6 : Rectangle {
+        x: round((root.width / 2 - 4.5px + mod(spot, 2) * 6px) / 1phx) * 1phx;
+        y: round((root.height / 2 - 7.5px + floor(spot / 2) * 6px) / 1phx) * 1phx;
+        width: 3px; height: 3px; border-radius: 1.5px;
+        background: !root.enabled ? Theme.muted-text : root.active ? Theme.selected-text : Theme.secondary-text;
+        accessible-role: none;
+    }
+    Tip { text: root.hint; }
+}
+
+export component ReorderRowActions inherits HorizontalLayout {
+    in property <string> accessible-item;
+    in property <string> hint-item: root.accessible-item;
+    in property <string> remove-label: "Remove " + root.accessible-item;
+    in property <string> duplicate-hint: "Insert a copy of the selected item below it";
+    in property <bool> enabled: true;
+    in property <bool> can-up: true;
+    in property <bool> can-down: true;
+    in property <bool> can-duplicate: true;
+    in property <bool> can-remove: true;
+    in property <bool> show-move: true;
+    in property <bool> show-duplicate: true;
+    in property <bool> show-remove: true;
+    in property <bool> delete-shortcut: true;
+    in property <length> button-size: Theme.control-height;
+    out property <length> actions-width: self.buttons * root.button-size + max(0, self.buttons - 1) * 3px;
+    private property <int> buttons: (root.show-move ? 2 : 0) + (root.show-duplicate ? 1 : 0) + (root.show-remove ? 1 : 0);
+    callback move(int);
+    callback duplicate();
+    callback remove();
+    width: root.actions-width; height: root.button-size; spacing: 3px;
+    for index in (root.show-move ? 2 : 0) : HintedActionButton {
+        text: index == 0 ? "↑" : "↓"; compact: true; vertical-padding: 0px;
+        text-only: true; minimum-control-height: 0px;
+        width: root.button-size; height: root.button-size;
+        accessible-label: "Move " + root.accessible-item + (index == 0 ? " up" : " down");
+        hint: "Move " + root.hint-item + (index == 0 ? " up (Alt+Up)" : " down (Alt+Down)");
+        accessible-description: self.hint;
+        background: self.hovered ? Theme.hover : transparent;
+        border-color: self.has-focus ? Theme.active-frame : transparent;
+        enabled: root.enabled && (index == 0 ? root.can-up : root.can-down);
+        clicked => { TooltipPlacement.close-shown(); root.move(index == 0 ? -1 : 1); }
+    }
+    if root.show-duplicate : HintedActionButton {
+        text: "Duplicate"; accessible-label: "Duplicate " + root.accessible-item; fallback-icon: FallbackIcons.copy;
+        compact: true; glyph-only: true; minimum-control-height: 0px; vertical-padding: 0px;
+        width: root.button-size; height: root.button-size;
+        hint: root.duplicate-hint; accessible-description: self.hint;
+        background: self.hovered ? Theme.hover : transparent;
+        border-color: self.has-focus ? Theme.active-frame : transparent;
+        enabled: root.enabled && root.can-duplicate;
+        clicked => { TooltipPlacement.close-shown(); root.duplicate(); }
+    }
+    if root.show-remove : RemoveButton {
+        text: "Remove " + root.hint-item + (root.delete-shortcut ? " (Delete)" : "");
+        accessible-label: root.remove-label; accessible-description: "Remove the selected " + root.hint-item + ".";
+        width: root.button-size; height: root.button-size;
+        enabled: root.enabled && root.can-remove;
+        clicked => { TooltipPlacement.close-shown(); root.remove(); }
+    }
+}

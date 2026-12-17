@@ -1,0 +1,51 @@
+import { Theme } from "theme.slint";
+import { Tip } from "controls.slint";
+import { HintedActionButton } from "hinted-inputs.slint";
+import { FallbackIcons } from "action-icons.slint";
+
+// Shared compact actions for ordered settings lists; callbacks retain owner policy.
+// Actions are numbered 0 add, 1 remove, 2 move up, 3 move down and 4 duplicate; the
+// optional duplicate is shown, and reached by Tab, right after add.
+export component ListHeader inherits HorizontalLayout {
+    in property <string> title;
+    in property <string> hint;
+    in property <bool> enabled: true;
+    in property <bool> show-add: true;
+    in property <bool> show-remove: true;
+    in property <bool> show-move: true;
+    in property <bool> show-duplicate: false;
+    in property <bool> can-add: true;
+    in property <bool> can-remove;
+    in property <bool> can-move-up;
+    in property <bool> can-move-down;
+    in property <bool> can-duplicate;
+    in property <[string]> action-labels: ["Add", "Remove", "Move up", "Move down", "Duplicate"];
+    in property <[string]> action-hints: ["Add an item", "Remove the selected item", "Move the selected item up", "Move the selected item down", "Insert a copy of the selected item below it"];
+    private property <[bool]> shown-actions: [root.show-add, root.show-remove, root.show-move, root.show-move, root.show-duplicate];
+    callback action(int);
+    spacing: 0px; cross-axis-alignment: center;
+    Text {
+        text: root.title; color: Theme.strong-text; font-size: Theme.font-size;
+        horizontal-stretch: 1; min-width: 0px; overflow: elide;
+        Tip { text: root.hint; }
+    }
+    // Keep the focused button alive when adding a rule changes which actions are shown.
+    for slot in 5 : HorizontalLayout {
+        property <int> index: [0, 4, 1, 2, 3][slot];
+        horizontal-stretch: 0;
+        padding-left: root.shown-actions[self.index] ? 6px : 0px;
+        if root.shown-actions[self.index] : HintedActionButton {
+            // Duplicate has no symbol caption: it shows the Copy glyph, sized and placed on
+            // whole device pixels by `ActionButton`, and its name heads the tooltip.
+            text: ["+", "−", "↑", "↓", "Duplicate"][parent.index];
+            glyph-only: parent.index == 4;
+            fallback-icon: parent.index == 4 ? FallbackIcons.copy : @image-url("");
+            accessible-label: root.action-labels[parent.index]; hint: root.action-hints[parent.index];
+            accessible-description: self.hint;
+            compact: true;
+            width: max(32px, Theme.control-height + 4px); height: max(32px, Theme.control-height);
+            enabled: root.enabled && [root.can-add, root.can-remove, root.can-move-up, root.can-move-down, root.can-duplicate][parent.index];
+            clicked => { root.action(parent.index); }
+        }
+    }
+}
