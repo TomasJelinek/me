@@ -1,0 +1,207 @@
+import { Tip, TooltipPlacement } from "controls.slint";
+import { ReorderGrip, ReorderPreview, ReorderRowActions } from "reorder-controls.slint";
+import { Theme } from "theme.slint";
+import { ListView } from "vlist-view.slint";
+
+// Real rules can change priority. The final fallback can be selected in place.
+export component RulePriorityList inherits Rectangle {
+    in property <[string]> labels;
+    in property <int> selected: -1;
+    in property <int> rule-count;
+    in property <bool> enabled: true;
+    in property <bool> can-add: true;
+    in property <string> list-name;
+    in property <string> rule-name;
+    in property <string> revision;
+    in property <int> max-visible-rows: 4;
+    in property <length> viewport-left;
+    in property <length> viewport-top;
+    in property <length> viewport-width;
+    in property <length> viewport-height;
+    callback select(int);
+    callback action(int);
+    callback reorder(int, int);
+    private property <length> line: Theme.control-height;
+    private property <bool> selected-rule: root.selected >= 0 && root.selected < root.rule-count;
+    private property <int> count: root.labels.length;
+    private property <int> pressed-row: -1;
+    private property <int> source-row: -1;
+    private property <int> target-row: -1;
+    private property <length> press-y;
+    private property <bool> moving;
+    private property <string> press-revision;
+    private property <string> drag-owner: "rules-" + root.rule-name;
+    private property <string> current-owner: ReorderPreview.owner;
+    private property <length> usable-width: rows.visible-width;
+    private property <bool> stacked: root.usable-width < 5 * root.line + 15px + 4 * Theme.font-size;
+    private property <int> original-expanded: root.stacked && root.selected-rule ? root.selected : -1;
+    private property <int> selected-slot: ReorderPreview.slot-of(root.selected, root.source-row, root.target-row);
+    private property <int> expanded-slot: root.original-expanded >= 0 ? root.selected-slot : -1;
+    private property <length> extra: root.original-expanded >= 0 ? root.line : 0px;
+    private property <length> top-edge: max(0px, root.viewport-top - pointer.absolute-position.y);
+    private property <length> bottom-edge: min(pointer.height, root.viewport-top + root.viewport-height - pointer.absolute-position.y);
+    min-width: 0px; height: root.line * clamp(root.count, 1, max(1, root.max-visible-rows)) + root.extra + 2px;
+    background: Theme.pane-background; border-width: 1px; clip: true;
+    border-color: list-focus.has-focus ? Theme.active-frame : Theme.frame;
+    init => { root.reveal(); }
+    changed selected => { root.clear(); root.reveal(); }
+    changed current-owner => { if root.source-row >= 0 && root.current-owner != root.drag-owner { root.clear(); } }
+    changed revision => { if root.pressed-row >= 0 && root.revision != root.press-revision { root.clear(); } }
+    changed count => { root.clear(); root.reveal(); }
+    changed enabled => { if !root.enabled { root.clear(); } }
+    changed line => { root.clear(); root.reveal(); }
+    changed stacked => { root.clear(); root.reveal(); }
+    public function focus-list() { if root.enabled { list-focus.focus(); root.reveal(); } }
+    function reveal() {
+        if root.selected < 0 || root.moving { return; }
+        let top = ReorderPreview.row-top(root.selected, root.original-expanded, root.line);
+        rows.content-y = clamp(rows.content-y, -top, max(-top, rows.visible-height - top - root.line - root.extra));
+        rows.content-y = clamp(rows.content-y, min(0px, rows.visible-height - root.count * root.line - root.extra), 0px);
+    }
+    function select-row(index: int) {
+        if root.enabled && index >= 0 && index < root.count { list-focus.focus(); root.select(index); }
+    }
+    function act(op: int) {
+        if !root.enabled || root.source-row >= 0 { return; }
+        if op == 0 ? root.can-add : root.selected-rule && (op == 1 || (op == 4 && root.can-add)
+            || (op == 2 && root.selected > 0) || (op == 3 && root.selected + 1 < root.rule-count)) {
+            list-focus.focus(); root.action(op);
+        }
+    }
+    function clear() {
+        root.pressed-row = -1; root.source-row = -1; root.target-row = -1; root.moving = false;
+        if ReorderPreview.owner == root.drag-owner { ReorderPreview.cancel(); }
+    }
+    pure function inside() -> bool {
+        let x = pointer.absolute-position.x + pointer.mouse-x;
+        return pointer.mouse-x >= 0px && pointer.mouse-x < root.usable-width
+            && x >= root.viewport-left && x < root.viewport-left + root.viewport-width
+            && pointer.mouse-y >= root.top-edge && pointer.mouse-y < root.bottom-edge;
+    }
+    pure function row-at(y: length) -> int {
+        return ReorderPreview.row-at(y - rows.content-y, root.original-expanded, root.line);
+    }
+    pure function over-grip() -> bool {
+        let index = root.row-at(pointer.mouse-y);
+        let top = ReorderPreview.row-top(index, root.original-expanded, root.line) + rows.content-y;
+        return root.inside() && pointer.mouse-x < root.line && index < root.rule-count && pointer.mouse-y < top + root.line;
+    }
+    function preview() {
+        if root.source-row < 0 { return; }
+        if !root.enabled || root.revision != root.press-revision || ReorderPreview.owner != root.drag-owner {
+            root.clear(); return;
+        }
+        root.moving = root.moving || abs(pointer.mouse-y - root.press-y) >= 5px;
+        if root.moving {
+            root.target-row = root.inside() ? clamp(root.row-at(pointer.mouse-y), 0, root.rule-count - 1) : root.source-row;
+        }
+    }
+    Timer {
+        interval: 35ms; running: root.moving;
+        triggered => {
+            if !root.inside() { return; }
+            let edge = min(24px, (root.bottom-edge - root.top-edge) / 4);
+            let delta = pointer.mouse-y < root.top-edge + edge ? root.line / 2
+                : pointer.mouse-y >= root.bottom-edge - edge ? -root.line / 2 : 0px;
+            if delta != 0px {
+                rows.content-y = clamp(rows.content-y + delta, min(0px, rows.visible-height - rows.content-height), 0px);
+                root.preview();
+            }
+        }
+    }
+    list-focus := FocusScope {
+        enabled: root.enabled;
+        key-pressed(event) => {
+            if root.source-row >= 0 { if event.text == Key.Escape { root.clear(); } return accept; }
+            if event.text == Key.Insert { root.act(0); return accept; }
+            if event.text == Key.Delete { root.act(1); return accept; }
+            if event.modifiers.alt && (event.text == Key.UpArrow || event.text == Key.DownArrow) {
+                root.act(event.text == Key.UpArrow ? 2 : 3); return accept;
+            }
+            if event.text == Key.UpArrow || event.text == Key.DownArrow || event.text == Key.Home || event.text == Key.End {
+                root.select-row(event.text == Key.Home ? 0 : event.text == Key.End ? root.count - 1
+                    : clamp(root.selected + (event.text == Key.DownArrow ? 1 : -1), 0, root.count - 1));
+                return accept;
+            }
+            reject
+        }
+        pointer := TouchArea {
+            x: 1px; y: 1px; width: max(0px, parent.width - 2px); height: max(0px, parent.height - 2px);
+            mouse-cursor: root.source-row >= 0 ? MouseCursor.grabbing
+                : root.enabled && root.over-grip()
+                ? MouseCursor.grab : MouseCursor.default;
+            pointer-event(event) => {
+                if event.kind == PointerEventKind.cancel || (event.kind == PointerEventKind.down && event.button == PointerEventButton.right) {
+                    root.clear();
+                } else if event.button == PointerEventButton.left && event.kind == PointerEventKind.down && root.inside() {
+                    let row = root.row-at(self.mouse-y);
+                    if row < 0 || row >= root.count { return; }
+                    root.pressed-row = row; root.press-revision = root.revision;
+                    if root.over-grip() {
+                        TooltipPlacement.close-shown(); list-focus.focus(); ReorderPreview.owner = root.drag-owner;
+                        root.press-y = self.mouse-y; root.source-row = row; root.target-row = row;
+                    }
+                } else if event.button == PointerEventButton.left && event.kind == PointerEventKind.up {
+                    root.preview();
+                    let row = root.pressed-row; let from = root.source-row; let to = root.target-row;
+                    let moved = root.moving; let valid = root.inside() && root.press-revision == root.revision;
+                    root.clear();
+                    if valid && moved && from >= 0 {
+                        if from == to { root.select-row(from); } else { root.reorder(from, to); }
+                    }
+                    else if valid && !moved && row == root.row-at(self.mouse-y) { root.select-row(row); }
+                }
+            }
+            moved => { root.preview(); }
+            rows := ListView {
+                x: 0px; y: 0px; width: parent.width; height: parent.height;
+                accessible-label: root.list-name; accessible-item-count: root.count;
+                changed visible-height => { root.reveal(); }
+                // Keep virtual lines uniform so deep scrolling uses the exact offset.
+                // A selected compact row spans its own line and the following action line.
+                for visual-line in (root.count + (root.expanded-slot >= 0 ? 1 : 0)) : cell := Rectangle {
+                    width: rows.visible-width; height: root.line;
+                    private property <int> slot: visual-line - (root.expanded-slot >= 0 && visual-line > root.expanded-slot ? 1 : 0);
+                    private property <bool> action-line: root.expanded-slot >= 0 && visual-line == root.expanded-slot + 1;
+                    background: cell.action-line ? Theme.selected-background : transparent;
+                    if !cell.action-line : Rectangle {
+                        private property <int> index: ReorderPreview.source-at(cell.slot, root.source-row, root.target-row);
+                        private property <bool> picked: self.index == root.selected;
+                        private property <bool> dragged: root.moving && self.index == root.source-row;
+                        private property <string> caption: (cell.slot < root.rule-count ? (cell.slot + 1) + ". " : "") + root.labels[self.index];
+                        x: 0px; y: 0px; width: rows.visible-width; height: cell.slot == root.expanded-slot ? 2 * root.line : root.line;
+                        background: self.picked ? Theme.selected-background
+                            : self.dragged || (pointer.has-hover && !root.moving && root.inside() && root.row-at(pointer.mouse-y) == cell.slot) ? Theme.hover : Theme.pane-background;
+                        border-width: self.dragged ? 1px : 0px; border-color: Theme.accent;
+                        accessible-role: list-item; accessible-label: self.caption;
+                        accessible-description: self.index == root.rule-count ? "Fixed fallback, always last." : self.caption;
+                        accessible-enabled: root.enabled; accessible-item-index: cell.slot;
+                        accessible-item-selectable: true; accessible-item-selected: self.picked;
+                        accessible-action-default => { root.select-row(self.index); }
+                        if self.index < root.rule-count : ReorderGrip {
+                            x: 0px; y: 0px; active: parent.picked; enabled: root.enabled;
+                            accessible-name: "Reorder " + parent.caption; hint: "Drag to change " + root.rule-name + " priority";
+                            activated => { root.select-row(parent.index); }
+                        }
+                        Text {
+                            x: parent.index < root.rule-count ? root.line : 8px; y: 0px; height: root.line;
+                            width: max(0px, root.usable-width - self.x - 6px - (parent.picked && root.selected-rule && !root.stacked ? 4 * root.line + 11px : 0px));
+                            text: parent.caption; color: parent.picked ? Theme.selected-text : Theme.text;
+                            font-size: Theme.font-size; vertical-alignment: center; overflow: elide; accessible-role: none;
+                            Tip { text: parent.text; }
+                        }
+                    }
+                }
+            }
+            if root.selected-rule : ReorderRowActions {
+                x: max(0px, root.usable-width - self.width - 2px);
+                y: ReorderPreview.row-top(root.selected-slot, root.expanded-slot, root.line) + rows.content-y + root.extra;
+                accessible-item: root.rule-name; enabled: root.enabled;
+                can-up: root.selected > 0; can-down: root.selected + 1 < root.rule-count; can-duplicate: root.can-add;
+                move(step) => { root.act(step < 0 ? 2 : 3); }
+                duplicate => { root.act(4); }
+                remove => { root.act(1); }
+            }
+        }
+    }
+}

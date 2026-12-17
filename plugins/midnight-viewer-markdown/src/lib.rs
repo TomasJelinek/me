@@ -1,0 +1,15 @@
+mod build;
+mod catch_up;
+mod checkpoints;
+pub mod decode;
+mod fence;
+mod inline;
+pub mod markdown;
+mod page_cache;
+mod paging;
+mod plugin;
+mod retained_context;
+mod search;
+mod semantic_window;
+mod trace;
+midnight_plugin_sdk::export_viewer!(plugin::Plugin);

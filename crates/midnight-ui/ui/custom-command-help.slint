@@ -1,0 +1,64 @@
+import { FallbackIcons } from "action-icons.slint";
+import { CustomCommandHelp } from "custom-command-help-content.slint";
+import { DialogHeader } from "dialog-frame.slint";
+import { VScrollView } from "scroll-view.slint";
+import { Theme } from "theme.slint";
+
+export component CustomCommandHelpDialog inherits Rectangle {
+    callback close();
+    callback move-dialog(length, length);
+    private property <string> title: "Custom Commands help";
+    private property <bool> compact: root.width < 380px || root.height < 300px;
+    background: Theme.surface; border-color: Theme.active-frame; border-width: 1px; border-radius: 8px;
+    forward-focus: keys;
+
+    function scroll-by(delta: length) {
+        scroll.content-y = clamp(scroll.content-y - delta, min(0px, scroll.visible-height - scroll.content-height), 0px);
+    }
+
+    keys := FocusScope {
+        focus-on-click: false;
+        focus-on-tab-navigation: false;
+        accessible-role: region; accessible-label: root.title;
+        accessible-description: "Use the arrow keys or Page Up and Page Down to scroll. Press Escape to return to your command.";
+        key-pressed(event) => {
+            if event.text == Key.Escape || event.text == Key.F1 { root.close(); return accept; }
+            if event.text == Key.PageDown { root.scroll-by(scroll.visible-height * 0.9); return accept; }
+            if event.text == Key.PageUp { root.scroll-by(-scroll.visible-height * 0.9); return accept; }
+            if event.text == Key.DownArrow { root.scroll-by(Theme.font-size * 2); return accept; }
+            if event.text == Key.UpArrow { root.scroll-by(-Theme.font-size * 2); return accept; }
+            if event.text == Key.Home { scroll.content-y = 0px; return accept; }
+            if event.text == Key.End { scroll.content-y = min(0px, scroll.visible-height - scroll.content-height); return accept; }
+            reject
+        }
+        VerticalLayout {
+            padding: root.compact ? 8px : 16px; spacing: 8px;
+            DialogHeader {
+                title: root.width < max(260px, Theme.font-size * 16 + 60px) ? "Command help" : root.title;
+                fallback-icon: FallbackIcons.about; close-label: "Close help"; compact: root.compact;
+                text-size: root.compact ? max(16px, Theme.font-size) : max(20px, Theme.font-size + 4px);
+                close => { root.close(); }
+                dragged(dx, dy) => { root.move-dialog(dx, dy); }
+            }
+            scroll := VScrollView {
+                min-width: 0px; min-height: 0px;
+                content-height: max(scroll.visible-height, sections.preferred-height);
+                sections := VerticalLayout {
+                    x: 0px; y: 0px; width: max(0px, scroll.visible-width - 4px);
+                    height: self.preferred-height; spacing: 16px; alignment: start;
+                    for section in CustomCommandHelp.sections : VerticalLayout {
+                        spacing: 4px;
+                        Text {
+                            text: section.title; color: Theme.strong-text;
+                            font-weight: 600; font-size: Theme.font-size + 1px; wrap: word-wrap;
+                        }
+                        Text {
+                            text: section.body; color: Theme.text;
+                            font-size: Theme.font-size; wrap: word-wrap;
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

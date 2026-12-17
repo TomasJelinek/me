@@ -1,0 +1,212 @@
+import { Theme } from "theme.slint";
+import { Tip } from "controls.slint";
+import { CloseButton } from "close-button.slint";
+import { VScrollView } from "scroll-view.slint";
+
+// Supported syntax is implemented by midnight-platform-common (filter.rs and
+// filter_expression). This is presentation only: queries are compiled and
+// evaluated on a backend worker.
+struct FindHelpExample { query: string, meaning: string }
+
+component FindHelpRow inherits Rectangle {
+    in property <FindHelpExample> example;
+    in property <bool> enabled;
+    // The list asks this row to take the keyboard (an arrow, Home or End on another row).
+    in property <bool> focus-requested;
+    callback use();
+    // However the row got the keyboard (Tab, Shift+Tab, a click, an arrow).
+    callback focused();
+    // An arrow, Home or End on this row: -1 or 1 for the previous or next example,
+    // -1000 or 1000 for the first or the last (the list clamps).
+    callback step(int);
+    // Whether any of the row is inside the list's visible part.
+    in property <bool> in-view: true;
+    // The wheel or the scroll bar moved the row out of view while it had the keyboard:
+    // Slint 1.18.1 sends no key to an item scrolled out of view, not even Escape.
+    callback left-view();
+    changed focus-requested => { if self.focus-requested { scope.focus(); } }
+    changed in-view => { if !self.in-view && scope.has-focus { root.left-view(); } }
+    accessible-role: button;
+    accessible-label: root.example.query;
+    accessible-description: root.example.meaning;
+    accessible-enabled: root.enabled;
+    accessible-action-default => { if root.enabled { root.use(); } }
+    forward-focus: scope;
+    border-radius: 4px;
+    // Keyboard focus draws a 2 px frame in the active colour, as dialog tabs and the
+    // colour picker's swatches do.
+    border-width: scope.has-focus ? 2px : 0px;
+    border-color: Theme.active-frame;
+    background: area.has-hover && root.enabled ? Theme.hover : transparent;
+    VerticalLayout {
+        padding: 4px; spacing: 1px;
+        Text {
+            text: root.example.query; color: Theme.accent; font-size: Theme.font-size;
+            font-weight: 600; wrap: char-wrap;
+        }
+        Text {
+            text: root.example.meaning; color: Theme.secondary-text; font-size: Theme.small-font;
+            wrap: word-wrap;
+        }
+    }
+    scope := FocusScope {
+        enabled: root.enabled;
+        focus-gained(reason) => { root.focused(); }
+        key-pressed(event) => {
+            if event.modifiers.control || event.modifiers.alt || event.modifiers.meta { return reject; }
+            if event.text == Key.Return || event.text == Key.Space { root.use(); return accept; }
+            if event.text == Key.UpArrow { root.step(-1); return accept; }
+            if event.text == Key.DownArrow { root.step(1); return accept; }
+            if event.text == Key.Home { root.step(-1000); return accept; }
+            if event.text == Key.End { root.step(1000); return accept; }
+            // Escape, F1 and the page keys go on to the help itself.
+            reject
+        }
+        area := TouchArea {
+            enabled: root.enabled;
+            clicked => { root.use(); }
+        }
+    }
+    Tip { text: root.enabled ? "Use this example as the query (Enter)" : ""; }
+}
+
+// Syntax help for the Find name/expression modes. Clicking an example, or Enter or
+// Space on the example that has the keyboard (Tab reaches the examples; the arrows,
+// Home and End move between them), copies it into the query; nothing searches until
+// Find is pressed.
+export component FindSyntaxHelp inherits Rectangle {
+    // 0 Masks, 1 Regex, 2 Expression: the Find mode chooser's order.
+    in property <int> mode;
+    in property <bool> enabled: true;
+    callback use-example(string);
+    callback close();
+    private property <[[FindHelpExample]]> examples: [
+        [
+            { query: "*.rs;*.toml", meaning: "Rust sources and TOML files: ; separates alternatives." },
+            { query: "*.*|*.bak;*.tmp", meaning: "Every name except .bak and .tmp files: masks after | exclude." },
+            { query: "report-202?.pdf", meaning: "? matches exactly one character, e.g. report-2024.pdf." },
+            { query: "*.jpg;*.jpeg|private*", meaning: "JPEG files, except names starting with private." },
+            { query: "notes;;draft.txt", meaning: ";; is a literal semicolon: finds the name notes;draft.txt." },
+        ],
+        [
+            { query: "[.](png|jpe?g)$", meaning: "Names ending in .png, .jpg or .jpeg." },
+            { query: "^README", meaning: "Names starting with README: ^ anchors the start." },
+            { query: "^\\d{4}-\\d{2}-\\d{2}", meaning: "Names starting with a date such as 2026-11-19." },
+            { query: "^(build|dist|target)$", meaning: "Exactly build, dist or target: $ anchors the end." },
+            { query: "(?i)invoice", meaning: "invoice in any letter case, even with Match name case on." },
+        ],
+        [
+            { query: "kind = file and size >= 10MiB", meaning: "Regular files of at least 10 MiB (10,485,760 bytes)." },
+            { query: "name like \"*.log\" and modified < \"2026-01-01T00:00:00Z\"", meaning: "Log files last modified before 2026 (UTC)." },
+            { query: "kind = directory and name =~ \"^(build|dist)$\"", meaning: "Folders named exactly build or dist (regex)." },
+            { query: "attributes has hidden or attributes has system", meaning: "Items with the hidden or system attribute. Windows only: Linux reports no attributes." },
+            { query: "name like \".*\"", meaning: "Names starting with a dot, which Linux treats as hidden." },
+            { query: "not (name like \"*.tmp\") and size > 0", meaning: "Non-empty items that are not .tmp files." },
+            { query: "missing(modified)", meaning: "Items whose modification time is unknown." },
+        ],
+    ];
+    private property <[string]> titles: ["Masks syntax", "Regex syntax", "Expression syntax"];
+    private property <[string]> intros: [
+        "Masks match each file and folder name. * matches any text and ? one character. Separate alternatives with ; and put excluded masks after one |. *.* also matches names without an extension. Match name case controls letter case.",
+        "A regular expression is matched against each file and folder name; a match anywhere in the name is enough. Use ^ and $ to anchor the start and end, [.] or \\. for a literal dot. Match name case controls letter case.",
+        "A typed predicate over each entry's name and metadata, never a script. Combine conditions with and, or and not; parentheses group them. Write keywords in lowercase and quote text in double quotes.",
+    ];
+    private property <[string]> references: [
+        "Masks never test folder paths, only names. Up to 64 masks. Use Expression mode to combine names with size, date or kind.",
+        "Uses the Rust regex syntax: classes such as \\d, \\w and \\s, alternatives (a|b), repetition *, +, ?, {n,m}. Look-around and back-references are not supported, and very large patterns are rejected. (?i) at the start ignores letter case.",
+        "FIELDS AND OPERATORS\nname: = and != (exact), like (* and ? wildcards), =~ (regex)\nsize, modified: =, !=, <, <=, >, >=\nkind: = or != file, directory, directory-link, symlink, other\nattributes has: readonly, hidden, system, archive, temporary, sparse, compressed, offline, encrypted (Windows only: Linux reports no attributes, so missing(attributes) is true there and a dot-name is not hidden; use name like \".*\" for dot-files)\npresent(field), missing(field): whether that metadata is known\n\nVALUES\nSizes are whole bytes with an optional B, kB, MB, GB, TB (powers of 1000) or KiB, MiB, GiB, TiB (powers of 1024). Times are quoted ISO timestamps with a time zone: \"2026-11-19T08:30:00Z\" or \"2026-11-19T09:30:00+01:00\".\n\nRULES\nnot binds tighter than and, and tighter than or: use parentheses for clarity. Unknown metadata never matches a comparison; a missing size is not zero. Up to 4096 bytes, 256 nodes, 32 nested levels and 16 name patterns.",
+    ];
+    private property <int> page: max(0, min(2, root.mode));
+    // The example that has the keyboard, or is on its way to it.
+    private property <int> focus-request: -1;
+    background: Theme.pane-background;
+    // Opening the help focuses it, so keys never act on the hidden results.
+    forward-focus: keys;
+    function scroll-by(delta: length) {
+        scroll.content-y = max(min(0px, scroll.visible-height - scroll.content-height),
+            min(0px, scroll.content-y - delta));
+    }
+    // Scrolls the least that shows a row whole (its top first): an example that has the
+    // keyboard stays in view, where Slint 1.18.1 still sends it keys.
+    function reveal(top: length, height: length) {
+        if top + height > scroll.visible-height - scroll.content-y {
+            scroll.content-y = min(0px, scroll.visible-height - top - height);
+        }
+        if top < -scroll.content-y { scroll.content-y = -top; }
+    }
+    // Input over the help never reaches the results underneath.
+    TouchArea {}
+    // The content sits inside the key scope, so the keys an example or Close help does
+    // not use (Escape, F1 and the page keys) reach the help.
+    keys := FocusScope {
+        focus-on-click: false;
+        key-pressed(event) => {
+            if event.text == Key.Escape || event.text == Key.F1 { root.close(); return accept; }
+            // Scrolling gives the keyboard back to the help: an example scrolled out of
+            // view would take no key (Slint 1.18.1), not even Escape.
+            if event.text == Key.DownArrow { keys.focus(); root.scroll-by(Theme.font-size * 2); return accept; }
+            if event.text == Key.UpArrow { keys.focus(); root.scroll-by(-Theme.font-size * 2); return accept; }
+            if event.text == Key.PageDown { keys.focus(); root.scroll-by(scroll.visible-height * 0.9); return accept; }
+            if event.text == Key.PageUp { keys.focus(); root.scroll-by(-scroll.visible-height * 0.9); return accept; }
+            if event.text == Key.Home { keys.focus(); scroll.content-y = 0px; return accept; }
+            if event.text == Key.End { keys.focus(); root.scroll-by(scroll.content-height); return accept; }
+            reject
+        }
+        VerticalLayout {
+            padding: 8px; spacing: 6px;
+            HorizontalLayout {
+                spacing: 8px;
+                Text {
+                    text: root.titles[root.page]; color: Theme.strong-text; font-size: Theme.font-size;
+                    font-weight: 600; vertical-alignment: center; horizontal-stretch: 1; overflow: elide;
+                }
+                CloseButton {
+                    label: "Close help"; hint: "Close syntax help and show the results (F1)";
+                    clicked => { root.close(); }
+                }
+            }
+            scroll := VScrollView {
+                vertical-stretch: 1;
+                VerticalLayout {
+                    padding-right: 12px; spacing: 6px; alignment: start;
+                    Text {
+                        text: root.intros[root.page]; color: Theme.text; font-size: Theme.font-size;
+                        wrap: word-wrap;
+                    }
+                    Text {
+                        text: root.enabled ? "Examples · click one, or Tab to it and press Enter" : "Examples";
+                        color: Theme.secondary-text; font-size: Theme.small-font; font-weight: 600;
+                        wrap: word-wrap;
+                    }
+                    for example[index] in root.examples[root.page]: FindHelpRow {
+                        example: example; enabled: root.enabled;
+                        focus-requested: root.focus-request == index;
+                        in-view: self.y + self.height > -scroll.content-y
+                            && self.y < scroll.visible-height - scroll.content-y;
+                        left-view => { root.focus-request = -1; keys.focus(); }
+                        use => { root.use-example(example.query); }
+                        focused => { root.focus-request = index; root.reveal(self.y, self.height); }
+                        step(delta) => {
+                            root.focus-request = max(0, min(root.examples[root.page].length - 1, index + delta));
+                        }
+                    }
+                    Text {
+                        text: root.references[root.page]; color: Theme.secondary-text;
+                        font-size: Theme.small-font; wrap: word-wrap;
+                    }
+                    for section in [
+                        { title: "Search folders", body: "Tick every folder you want to search. Add lets you enter or browse for a folder. Remove takes the chosen folder out of this search. Include subfolders searches below each ticked folder." },
+                        { title: "Containing text", body: "Turn this on to search inside files as well as matching their names. Match case distinguishes uppercase and lowercase. Whole words requires word boundaries. Regular expression treats the text as a pattern and matches within each line." },
+                        { title: "More options", body: "Modified within limits results to the last whole number of minutes, hours or days. Identical files groups files with matching contents. Search inside archives includes archive members and nested archives. Archive searching is unavailable while Identical files is on." },
+                        { title: "Working with results", body: "Find starts the search. Stop ends it early. Choose a column heading to sort. Go to file shows the current result in its panel. View, Edit and Open act on that result. Feed to panel places the result list in the originating panel and carries over your selection." },
+                        { title: "Search details", body: "Click the status line to read the Find Log. Copy details copies progress, counts and log messages. Close dismisses this Find window and cancels an active search." }
+                    ]: VerticalLayout {
+                        spacing: 2px;
+                        Text { text: section.title; color: Theme.strong-text; font-weight: 600; wrap: word-wrap; }
+                        Text { text: section.body; color: Theme.secondary-text; wrap: word-wrap; }
+                    }
+                }
+            }
+        }
+    }
+}

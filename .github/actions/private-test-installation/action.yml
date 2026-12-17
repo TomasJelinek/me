@@ -1,0 +1,51 @@
+name: Private test installation
+description: >-
+  Create the job's build temporary directory and an empty protected installation root
+  (HOST_TEST_INSTALL_ROOT). The plugin-packages action installs this run's independently
+  built viewer and filesystem packages into it later.
+runs:
+  using: composite
+  steps:
+    - name: Prepare private native test installation
+      shell: pwsh
+      run: |
+        $temporaryDirectory = Join-Path $env:GITHUB_WORKSPACE '_build/tmp'
+        if ($IsWindows) {
+          # The engine's native Copy/Move qualification tests need TEMP on local fixed NTFS
+          # (docs/developer/test-execution.md). Some hosted runners format the work drive
+          # otherwise (ReFS, a Dev Drive); there TEMP goes to the system drive.
+          $work = [IO.DriveInfo]::new([IO.Path]::GetPathRoot($env:GITHUB_WORKSPACE))
+          Write-Output "Work drive $($work.Name): $($work.DriveFormat), $($work.DriveType)"
+          if ($work.DriveFormat -ne 'NTFS' -or $work.DriveType -ne [IO.DriveType]::Fixed) {
+            $temporaryDirectory = Join-Path $env:USERPROFILE 'midnight-build-tmp'
+            Write-Output "TEMP is $temporaryDirectory instead: the work drive is not local fixed NTFS"
+          }
+        }
+        New-Item -ItemType Directory -Path $temporaryDirectory -Force | Out-Null
+        @("TEMP=$temporaryDirectory", "TMP=$temporaryDirectory", "TMPDIR=$temporaryDirectory") |
+          Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+        if ($IsWindows) {
+          # The engine's native qualification tests need TEMP on an NTFS volume whose
+          # persistent 8.3 short-name creation is disabled (docs/developer/test-execution.md).
+          # Runners differ in that volume flag, so set it on TEMP's volume and prove it.
+          $volume = [IO.Path]::GetPathRoot((Resolve-Path -LiteralPath $temporaryDirectory).Path).TrimEnd('\')
+          fsutil 8dot3name set $volume 1
+          if ($LASTEXITCODE -ne 0) { throw "Cannot disable 8.3 name creation on $volume" }
+          $state = fsutil 8dot3name query $volume | Out-String
+          Write-Output $state
+          if ($LASTEXITCODE -ne 0 -or $state -notmatch 'volume state is:\s*1\b') {
+            throw "8.3 name creation is still enabled on $volume"
+          }
+          $testRoot = Join-Path $env:USERPROFILE ('MidnightViewerTests-' + [guid]::NewGuid().ToString('N'))
+          New-Item -ItemType Directory -Path $testRoot | Out-Null
+          $sid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+          $acl = New-Object Security.AccessControl.DirectorySecurity
+          $acl.SetSecurityDescriptorSddlForm("D:P(A;OICI;FA;;;$sid)(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)",
+            [Security.AccessControl.AccessControlSections]::Access)
+          Set-Acl -LiteralPath $testRoot -AclObject $acl
+        } else {
+          $testRoot = Join-Path $env:RUNNER_TEMP ('_build/viewer-tests-' + [guid]::NewGuid().ToString('N'))
+          New-Item -ItemType Directory -Path $testRoot -Force | Out-Null
+          chmod 700 $testRoot
+        }
+        "HOST_TEST_INSTALL_ROOT=$testRoot" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append

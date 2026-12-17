@@ -1,0 +1,46 @@
+export struct CommandHelpSection { title: string, body: string }
+
+export global CustomCommandHelp {
+    out property <[CommandHelpSection]> sections: [
+        {
+            title: "Try Git status",
+            body: "Open a local Git repository in the active panel and choose Add command.\n"
+                + "1. Enter Git status as the command name. Leave Run directly selected.\n"
+                + "2. Beside Program, browse to the Git executable. Choose Add argument and type status in the new row.\n"
+                + "3. Choose OK to save. Press F9 and choose Git status to see its report.",
+        },
+        {
+            title: "Choose the working folder",
+            body: "In Run settings, Working folder defaults to Active folder. Choose Other folder for the opposite panel. To set your own, choose Custom folder… and browse or type an absolute path in Folder path.\n\n"
+                + "To run in the active panel’s build subfolder, enter ${active.path}/build on Linux or ${active.path}\\build on Windows. The folder must already exist.",
+        },
+        {
+            title: "Give a program arguments",
+            body: "Each row holds one argument. Type a path with spaces as it is. Run directly passes quotes and wildcards literally. Leave the list empty if the program needs no arguments.\n\n"
+                + "Use Insert file or folder… to add a value. You can type text before or after it.\n"
+                + "${active.path} — active panel’s folder\n${other.path} — opposite panel’s folder\n"
+                + "${file.path} — full path to the item\n${file.name} — name including the extension\n"
+                + "${file.stem} — name without its last extension\n${file.extension} — last extension without the dot",
+        },
+        {
+            title: "Run once or for each selected item",
+            body: "In Run settings, Run once uses the focused item for file values. To pass a whole selection to one program, put ${selected.paths} alone in a Run directly argument row and choose Run once. Each path becomes a separate argument.\n\n"
+                + "Choose Run for each selected item to start the command separately for each item. File values then refer to that item. Both selection options use the focused item if nothing is selected.",
+        },
+        {
+            title: "Choose an output window or run a script",
+            body: "Run directly uses Output window by default. It shows the program’s output and errors. Select Close when finished successfully to dismiss it after a successful run. Choose Console window for interactive programs or Hidden for a background task.\n\n"
+                + "For a shell script, choose Run in terminal. Choose PowerShell or Command Prompt on Windows, or POSIX shell on Linux. Use Insert value to add a file or folder reference in the shell’s own syntax.",
+        },
+        {
+            title: "Arrange commands and toolbar buttons",
+            body: "Drag a command or argument by its six-dot grip. Select its row to see the move arrows, Duplicate (two overlapping squares) and the red × for removal. A command copy appears below the original with its own name and no shortcut. If the command list is locked while you edit, choose Apply to list first.\n\n"
+                + "Choose Separator as the command type to group entries on the toolbar and in the F9 User menu. In Toolbar appearance, choose an icon or set a label. Clearing the label restores the current command name.",
+        },
+        {
+            title: "Preview, save and assign a shortcut",
+            body: "Preview shows the working folder and expanded arguments for the current panels without starting the program. Apply to list keeps your edits while you work on another command. OK saves all changes, including a valid open draft. Cancel discards the whole Options session.\n\n"
+                + "To give a saved command a shortcut, open Options › Keyboard and select the command by name. Click Press shortcut keys, press the keys you want, choose Assign and then OK.",
+        },
+    ];
+}

@@ -1,0 +1,36 @@
+[package]
+name = "midnight-ui-input"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+autotests = false
+
+[[test]]
+name = "integration"
+path = "tests/integration.rs"
+
+[dependencies]
+midnight-core.workspace = true
+slint = { workspace = true, features = ["unstable-winit-030"] }
+i-slint-core = { version = "=1.18.1", default-features = false, features = ["std"] }
+# Not used by the code: feature pins. This crate is part of every build of a UI crate,
+# so these make Slint's dependencies resolve as in the application build: the default
+# features of tracing-core and indexmap, and lazy_static as a normal dependency (as a
+# build-only dependency of the Slint compiler it is compiled without debug info). Slint
+# is then the same compiled unit for `cargo build -p midnight-explorer`, `cargo test -p
+# midnight-ui` and `cargo test -p midnight-viewer-ui`, and so are the generated bindings
+# for the first two. Checked on Linux: docs/verification/2026-11-19-slint-build-speed.md.
+tracing-core = "0.1"
+indexmap = "2"
+lazy_static = "1"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+# The present-mode hook of the vendored FemtoVG-WGPU adapter (vendor/README.md).
+i-slint-renderer-femtovg = { version = "=1.18.1", default-features = false, features = ["wgpu-30"] }
+# A child window's parent while the compositor places it (placement_wayland.rs), on
+# winit's own connection: the versions and features winit and its toolkit already use.
+wayland-client = "=0.31.15"
+wayland-backend = { version = "=0.3.17", features = ["client_system", "dlopen"] }
+wayland-protocols = { version = "=0.32.13", features = ["client", "unstable"] }

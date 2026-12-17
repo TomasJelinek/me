@@ -1,0 +1,65 @@
+import { ActionButton } from "../../midnight-ui/ui/action-icons.slint";
+import { Theme } from "../../midnight-ui/ui/theme.slint";
+import { Tip } from "../../midnight-ui/ui/controls.slint";
+
+// The viewed file's mark in its panel or Find window. Video uses the playback row's
+// button style. Other viewers show the mark beside their status text in panel colors.
+// Both captions reserve the width of "Selected".
+export component SourceMarkButton inherits Rectangle {
+    in property <bool> selected;
+    in property <bool> video-button;
+    in property <length> control-height;
+    in property <string> tip;
+    in property <length> font-size;
+    callback toggled();
+    private property <length> edge: max(1phx, round(1px / 1phx) * 1phx);
+    private property <length> inset: round(6px / 1phx) * 1phx;
+    metrics := Text { visible: false; text: "Selected"; font-size: root.font-size; accessible-role: none; }
+    horizontal-stretch: 0;
+    min-width: ceil(metrics.preferred-width / 1phx) * 1phx + 2 * root.inset;
+    max-width: self.min-width;
+    min-height: round((root.video-button ? root.control-height
+        : max(16px, root.font-size + 4px)) / 1phx) * 1phx;
+    if root.video-button: ActionButton {
+        width: root.width; height: root.min-height;
+        y: round((root.height - self.height) / 2 / 1phx) * 1phx;
+        selected: root.selected;
+        text: root.selected ? "Selected" : "Select";
+        text-only: true; compact: true;
+        minimum-control-height: 0px; control-height: 0px; vertical-padding: 0px;
+        font-size: root.font-size;
+        accessible-checkable: true;
+        accessible-checked: root.selected;
+        accessible-label: "Selected in the panel";
+        accessible-description: root.tip;
+        clicked => { root.toggled(); }
+    }
+    if !root.video-button: Rectangle {
+        x: 0px;
+        y: round((root.height - self.height) / 2 / 1phx) * 1phx;
+        width: root.width; height: root.min-height;
+        accessible-role: checkbox;
+        accessible-checkable: true;
+        accessible-checked: root.selected;
+        accessible-label: "Selected in the panel";
+        accessible-description: root.tip;
+        accessible-action-default => { root.toggled(); }
+        border-width: root.edge;
+        border-radius: round(3px / 1phx) * 1phx;
+        background: root.selected ? Theme.selected-background : touch.has-hover ? Theme.hover : transparent;
+        border-color: root.selected ? Theme.selected-edge : touch.has-hover ? Theme.input-border : transparent;
+        Text {
+            text: root.selected ? "Selected" : "Select";
+            color: root.selected ? Theme.selected-text : Theme.muted-text;
+            font-size: root.font-size;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+            accessible-role: none;
+        }
+        touch := TouchArea {
+            mouse-cursor: pointer;
+            clicked => { root.toggled(); }
+        }
+    }
+    Tip { text: root.tip; }
+}

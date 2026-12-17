@@ -1,0 +1,23 @@
+[package]
+name = "midnight-image-viewer-host"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[features]
+# Opt-in backend timing only; production startup behavior is unchanged.
+startup-diagnostics = ["midnight-worker-platform/startup-diagnostics"]
+
+[dependencies]
+midnight-image-viewer-api = { path = "../../image-viewer-api/midnight-image-viewer-api" }
+midnight-worker-sdk = { path = "../../worker-api/midnight-worker-sdk" }
+midnight-worker-platform = { path = "../midnight-worker-platform" }
+midnight-plugin-host = { path = "../midnight-plugin-host" }
+midnight-work-budget = { path = "../midnight-work-budget" }
+serde = { version = "1", features = ["derive"] }
+serde_json.workspace = true
+
+[lints.rust]
+unsafe_code = "forbid"

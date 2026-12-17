@@ -1,0 +1,236 @@
+import { Theme } from "theme.slint";
+import { NativeActionImage } from "action-icons.slint";
+import { ErrorGlyph } from "error-notice.slint";
+import { DialogResizeEdge } from "dialog-resize.slint";
+import { CloseButton } from "close-button.slint";
+
+// Retain the top dialog's focus when an asynchronous update closes a lower popup.
+// `mark-key-focus` (in a capture handler) and `key-moved-focus` (in the bubbling
+// handler of the same key) tell a dialog-wide default key whether the focused
+// control already acted on that key by moving focus, e.g. opening a popup.
+export global PopupFocus {
+    callback update();
+    callback mark-key-focus();
+    callback key-moved-focus() -> bool;
+}
+
+// Each top-level native dialog sets this in its own component context. Its OS
+// titlebar supplies native movement/resizing; all forms retain the themed header.
+export global DialogWindowStyle {
+    in-out property <bool> native-titlebar;
+}
+
+// Size/position policy and the resize grips above the dialog content. DialogFrame
+// takes children, so Slint inlines it into every dialog; this child-free part is
+// generated once and shared. It covers the body it sizes.
+component DialogFrameChrome inherits Rectangle {
+    in property <length> frame-width;
+    in property <length> frame-height;
+    in property <length> desired-width;
+    in property <length> desired-height;
+    in property <length> minimum-body-width: 280px;
+    in property <length> minimum-body-height: 180px;
+    private property <length> offset-x;
+    private property <length> offset-y;
+    private property <length> requested-width: -1px;
+    private property <length> requested-height: -1px;
+    private property <length> available-width: max(0px, root.frame-width - 2 * root.margin);
+    private property <length> available-height: max(0px, root.frame-height - 2 * root.margin);
+    private property <bool> resizing;
+    private property <int> resize-horizontal;
+    private property <int> resize-vertical;
+    private property <length> resize-left;
+    private property <length> resize-top;
+    private property <length> resize-width;
+    private property <length> resize-height;
+    private property <length> margin: root.frame-width < 400px || root.frame-height < 280px ? 4px : 12px;
+    out property <length> body-width: min(root.requested-width < 0px ? root.desired-width : root.requested-width, root.available-width);
+    out property <length> body-height: min(root.requested-height < 0px ? root.desired-height : root.requested-height, root.available-height);
+    // Whole device pixels: a body centered in an odd remainder would smear its frame.
+    out property <length> body-left: round(clamp((root.frame-width - root.body-width) / 2 + root.offset-x,
+        root.margin, max(root.margin, root.frame-width - root.body-width - root.margin)) / 1phx) * 1phx;
+    out property <length> body-top: round(clamp((root.frame-height - root.body-height) / 2 + root.offset-y,
+        root.margin, max(root.margin, root.frame-height - root.body-height - root.margin)) / 1phx) * 1phx;
+    x: 0px; y: 0px; width: root.body-width; height: root.body-height;
+    changed frame-width => { root.resizing = false; }
+    changed frame-height => { root.resizing = false; }
+    public function reset() {
+        root.offset-x = 0px; root.offset-y = 0px;
+        root.requested-width = -1px; root.requested-height = -1px;
+        root.resizing = false;
+    }
+    public function move-by(dx: length, dy: length) {
+        root.resizing = false;
+        root.offset-x = clamp(root.body-left + dx, root.margin,
+            max(root.margin, root.frame-width - root.body-width - root.margin)) - (root.frame-width - root.body-width) / 2;
+        root.offset-y = clamp(root.body-top + dy, root.margin,
+            max(root.margin, root.frame-height - root.body-height - root.margin)) - (root.frame-height - root.body-height) / 2;
+    }
+    function begin-resize(horizontal: int, vertical: int) {
+        root.resize-horizontal = horizontal; root.resize-vertical = vertical;
+        root.resize-left = root.body-left; root.resize-top = root.body-top;
+        root.resize-width = root.body-width; root.resize-height = root.body-height;
+        root.resizing = true;
+    }
+    function resize-by(dx: length, dy: length) {
+        if !root.resizing { return; }
+        let right = root.resize-left + root.resize-width;
+        let bottom = root.resize-top + root.resize-height;
+        let max-width = max(0px, root.resize-horizontal < 0
+            ? right - root.margin : root.frame-width - root.margin - root.resize-left);
+        let max-height = max(0px, root.resize-vertical < 0
+            ? bottom - root.margin : root.frame-height - root.margin - root.resize-top);
+        let width = root.resize-horizontal == 0 ? root.resize-width
+            : clamp(root.resize-width + root.resize-horizontal * dx,
+                min(root.minimum-body-width, max-width), max-width);
+        let height = root.resize-vertical == 0 ? root.resize-height
+            : clamp(root.resize-height + root.resize-vertical * dy,
+                min(root.minimum-body-height, max-height), max-height);
+        let left = root.resize-horizontal < 0 ? right - width : root.resize-left;
+        let top = root.resize-vertical < 0 ? bottom - height : root.resize-top;
+        root.requested-width = width; root.requested-height = height;
+        root.offset-x = left - (root.frame-width - width) / 2;
+        root.offset-y = top - (root.frame-height - height) / 2;
+    }
+    Path {
+        x: parent.width - 12px; y: parent.height - 12px;
+        width: 9px; height: 9px; viewbox-width: 10; viewbox-height: 10;
+        commands: "M 1 9 L 9 1 M 5 9 L 9 5";
+        stroke: Theme.secondary-text; stroke-width: 1px;
+    }
+    for edge in [
+        { horizontal: -1, vertical: 0 }, { horizontal: 1, vertical: 0 },
+        { horizontal: 0, vertical: -1 }, { horizontal: 0, vertical: 1 },
+        { horizontal: -1, vertical: -1 }, { horizontal: 1, vertical: -1 },
+        { horizontal: -1, vertical: 1 }, { horizontal: 1, vertical: 1 },
+    ] : DialogResizeEdge {
+        private property <length> corner: Theme.touch ? 20px : 12px;
+        private property <length> thickness: Theme.touch ? 10px : 6px;
+        horizontal: edge.horizontal; vertical: edge.vertical;
+        x: edge.horizontal == 0 ? self.corner : edge.horizontal < 0 ? 0px : parent.width - self.width;
+        y: edge.vertical == 0 ? self.corner : edge.vertical < 0 ? 0px : parent.height - self.height;
+        width: edge.horizontal == 0 ? max(0px, parent.width - 2 * self.corner)
+            : edge.vertical == 0 ? self.thickness : self.corner;
+        height: edge.vertical == 0 ? max(0px, parent.height - 2 * self.corner)
+            : edge.horizontal == 0 ? self.thickness : self.corner;
+        begin(horizontal, vertical) => { root.begin-resize(horizontal, vertical); }
+        resize-by(dx, dy) => { root.resize-by(dx, dy); }
+        finish => { root.resizing = false; }
+    }
+}
+
+// A viewport-sized popup keeps its native lifetime and focus. Only the inner
+// rectangle moves: embedded Slint popups do not track x/y-only changes reliably.
+export component DialogFrame inherits Rectangle {
+    in property <length> desired-width <=> chrome.desired-width;
+    in property <length> desired-height <=> chrome.desired-height;
+    in property <bool> dismiss-on-outside;
+    in property <bool> dim;
+    in property <length> minimum-body-width <=> chrome.minimum-body-width;
+    in property <length> minimum-body-height <=> chrome.minimum-body-height;
+    callback dismiss();
+    out property <length> body-width <=> chrome.body-width;
+    out property <length> body-height <=> chrome.body-height;
+    out property <length> body-left <=> chrome.body-left;
+    out property <length> body-top <=> chrome.body-top;
+    min-width: 0px; min-height: 0px;
+    background: root.dim ? #00000060 : transparent;
+    public function reset() { chrome.reset(); }
+    public function move-by(dx: length, dy: length) { chrome.move-by(dx, dy); }
+    TouchArea {
+        clicked => { if root.dismiss-on-outside { root.dismiss(); } }
+        scroll-event(event) => { accept }
+    }
+    body := Rectangle {
+        x: root.body-left; y: root.body-top;
+        width: root.body-width; height: root.body-height;
+        clip: true;
+        // Blank body areas must never activate the outside-dismiss surface.
+        TouchArea { scroll-event(event) => { accept } }
+        @children
+        chrome := DialogFrameChrome { frame-width: root.width; frame-height: root.height; }
+    }
+}
+
+export component DialogHeader inherits Rectangle {
+    in property <bool> enabled: true;
+    in property <string> title;
+    in property <string> detail;
+    in property <image> native-icon;
+    in property <image> fallback-icon;
+    in property <color> foreground: Theme.strong-text;
+    in property <bool> compact;
+    in property <bool> error;
+    in property <length> text-size: max(20px, Theme.font-size + 4px);
+    callback dragged(length, length);
+    callback close();
+    in property <string> close-label: "Cancel dialog";
+    // The key that does what the close button does, named in its tooltip.
+    in property <string> close-key: "Escape";
+    // A window whose own title bar closes it can leave out the header's close button.
+    in property <bool> flat-close <=> close-button.flat;
+    in property <bool> closable: true;
+    // A dialog that runs its own Tab cycle (OperationDialog) includes the close button
+    // through these. It can take the focus only while it is shown and enabled.
+    out property <bool> close-focusable: root.closable && root.enabled;
+    out property <bool> close-has-focus: close-button.has-focus;
+    public function focus-close() { if root.close-focusable { close-button.focus(); } }
+    private property <length> close-size: max(root.compact ? 26px : 30px, Theme.font-size + 8px);
+    private property <length> close-room: root.closable ? root.close-size + 8px : 0px;
+    private property <length> heading-height: max(root.compact ? 28px : 36px, root.text-size + 6px, root.close-size);
+    // The height when not compact. A dialog that sizes its host from its content reads
+    // this instead of `height`: `compact` usually follows the dialog's own height.
+    out property <length> regular-height: max(36px, root.text-size + 6px, Theme.font-size + 8px) + 10px;
+    // The height when compact, read the same way.
+    out property <length> compact-height: max(28px, root.text-size + 6px, Theme.font-size + 8px) + 5px;
+    height: root.heading-height + (root.compact ? 5px : 10px);
+    min-width: 0px;
+    HorizontalLayout {
+        x: 0px; y: 0px; height: root.heading-height;
+        width: max(0px, parent.width - root.close-room);
+        spacing: 10px; cross-axis-alignment: center;
+        if root.error : ErrorGlyph {}
+        if !root.error && (root.native-icon.width > 0 || root.fallback-icon.width > 0) : NativeActionImage {
+            native-icon: root.native-icon; fallback-icon: root.fallback-icon;
+            width: round((root.compact ? 24px : 32px) / 1phx) * 1phx; height: self.width;
+        }
+        Text {
+            text: root.title; color: root.foreground; font-size: root.text-size;
+            font-weight: 600; overflow: elide; horizontal-stretch: 1;
+            vertical-alignment: center;
+        }
+        if root.detail != "" && root.width > 400px : Text {
+            text: root.detail; color: Theme.secondary-text; font-size: Theme.small-font;
+            vertical-alignment: center;
+        }
+    }
+    TouchArea {
+        enabled: root.enabled;
+        x: 0px; y: 0px; height: root.heading-height;
+        width: max(0px, parent.width - root.close-room);
+        private property <length> anchor-x;
+        private property <length> anchor-y;
+        private property <bool> dragging;
+        mouse-cursor: DialogWindowStyle.native-titlebar ? default : move;
+        pointer-event(event) => {
+            if event.kind == PointerEventKind.down && event.button == PointerEventButton.left {
+                self.anchor-x = self.mouse-x; self.anchor-y = self.mouse-y; self.dragging = true;
+            } else if event.kind == PointerEventKind.up || event.kind == PointerEventKind.cancel {
+                self.dragging = false;
+            }
+        }
+        moved => {
+            if self.pressed && self.dragging { root.dragged(self.mouse-x - self.anchor-x, self.mouse-y - self.anchor-y); }
+        }
+    }
+    // Hidden instead of conditional, so that focus-close() can reach it.
+    close-button := CloseButton {
+        visible: root.closable;
+        enabled: root.close-focusable;
+        x: root.width - self.width; y: (root.heading-height - self.height) / 2;
+        width: root.close-size; height: root.close-size;
+        label: root.close-label; key: root.close-key;
+        clicked => { root.close(); }
+    }
+    Rectangle { x: 0px; y: root.height - 1px; width: root.width; height: 1px; background: Theme.frame; }
+}

@@ -1,0 +1,117 @@
+import { Theme } from "theme.slint";
+import { Tip } from "controls.slint";
+import { HintedActionButton } from "hinted-inputs.slint";
+import { FallbackIcons } from "action-icons.slint";
+import { OptionRows, OptionsRule } from "options-rows.slint";
+
+// One setting kept from another operating system: what it is and its path there.
+export struct KeptSettingRow {
+    label: string,
+    location: string,
+}
+
+// Export/Import configuration in Options: in the footer where they fit, otherwise at
+// the end of the General page. The presenter owns this state; choosing files,
+// reading, writing and validation happen on backend workers.
+export global SettingsFileView {
+    // Settings whose paths belong to another operating system, inactive here.
+    in property <string> kept-title;
+    in property <string> kept-hint;
+    in property <[KeptSettingRow]> kept-rows;
+    callback remove-kept(int, string);
+    // A chooser or settings-file transfer is outstanding; no second one may start.
+    in property <bool> busy;
+    // An import is being read or staged; OK and Reset wait for it.
+    in property <bool> importing;
+    // The latest result in this Options session; empty when there is none.
+    in property <string> message;
+    in property <bool> error;
+    // What the footer's Reset to defaults last did; empty when there is nothing to
+    // report. The line above the footer shows it while no Export or Import result does.
+    in property <string> reset-status;
+    // The chosen export destination already exists: Replace or Keep.
+    in property <bool> replace-pending;
+    callback export-file();
+    callback import-file();
+    callback replace();
+    callback keep();
+}
+
+// Export or Import configuration, with the same accessible name in the footer and
+// on the General page. The host sets its icon artwork, enablement and action.
+export component SettingsFileButton inherits HintedActionButton {
+    // Import configuration; otherwise Export configuration.
+    in property <bool> import-action;
+    in property <bool> icon-only;
+    in property <bool> short-label;
+    private property <string> full-label: root.import-action ? "Import configuration…" : "Export configuration…";
+    accessible-label: root.full-label;
+    text: root.icon-only ? "" : !root.short-label ? root.full-label : root.import-action ? "Import…" : "Export…";
+    fallback-icon: root.import-action ? FallbackIcons.open-path : FallbackIcons.save-again;
+    min-height: Theme.control-height;
+    hint: root.import-action
+        ? "Replace all settings with a checked settings file. Options previews it; OK saves it and applies its tabs, hot paths and window placement; Cancel keeps your current settings."
+        : "Save all settings to a JSON settings file: what OK would save now, including tabs, hot paths, window placement and command history. Unfinished page edits are not included.";
+}
+
+// One line above the Options footer; Replace and Keep answer an existing destination.
+export component SettingsFileFeedback inherits HorizontalLayout {
+    spacing: 8px;
+    Text {
+        accessible-label: SettingsFileView.error ? "Settings file error" : "Settings file status";
+        accessible-value: self.text;
+        text: SettingsFileView.message;
+        min-width: 0px; horizontal-stretch: 1;
+        overflow: elide; vertical-alignment: center;
+        font-size: Theme.small-font;
+        color: SettingsFileView.error ? Theme.error-text : Theme.text;
+        Tip { text: SettingsFileView.message; }
+    }
+    if SettingsFileView.replace-pending : HintedActionButton {
+        text: "Replace"; min-height: Theme.control-height;
+        hint: "Replace the existing file with the exported settings. Where the filesystem supports it, the replaced file is kept for recovery.";
+        clicked => { SettingsFileView.replace(); }
+    }
+    if SettingsFileView.replace-pending : HintedActionButton {
+        text: "Keep"; min-height: Theme.control-height;
+        hint: "Keep the existing file and do not export.";
+        clicked => { SettingsFileView.keep(); }
+    }
+}
+
+// Options › General: inactive settings from another operating system. Removing one
+// is an Options edit: OK saves it, Cancel keeps the setting.
+export component KeptSettingsList inherits VerticalLayout {
+    // The General page's rhythm: its rows `row-gap` apart, set apart from the group
+    // above by the same rule as the page's other groups.
+    spacing: OptionRows.row-gap;
+    OptionsRule { }
+    Text {
+        text: SettingsFileView.kept-title;
+        color: Theme.strong-text; font-size: Theme.font-size; font-weight: 600; wrap: word-wrap;
+    }
+    Text {
+        text: SettingsFileView.kept-hint;
+        color: Theme.text; font-size: Theme.small-font; wrap: word-wrap;
+        // Every wrapped line counts in the General page's scroll extent, so its last
+        // row can be scrolled fully into view.
+        min-height: self.preferred-height; vertical-stretch: 0;
+    }
+    for row[index] in SettingsFileView.kept-rows : HorizontalLayout {
+        spacing: 8px;
+        Text {
+            accessible-label: row.label; accessible-value: row.location;
+            text: row.label + ": " + row.location;
+            min-width: 0px; horizontal-stretch: 1;
+            overflow: elide; vertical-alignment: center;
+            color: Theme.text; font-size: Theme.font-size;
+            Tip { text: row.label + "\n" + row.location; }
+        }
+        HintedActionButton {
+            accessible-label: "Remove " + row.label;
+            text: "Remove"; min-height: Theme.control-height;
+            hint: "Remove this inactive setting. OK saves the removal; Cancel keeps it.";
+            clicked => { SettingsFileView.remove-kept(index, row.location); }
+        }
+    }
+}

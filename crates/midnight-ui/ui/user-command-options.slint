@@ -1,0 +1,293 @@
+import { FallbackIcons } from "action-icons.slint";
+import { FieldButton, HintedActionButton } from "hinted-inputs.slint";
+import { ReorderGrip, ReorderPreview, ReorderRowActions } from "reorder-controls.slint";
+import { Tip, TooltipPlacement } from "controls.slint";
+import { ListView } from "scroll-view.slint";
+import { UserCommandSettingsView, UserCommandSettingsForm, UserCommandSettingsRow } from "user-command-models.slint";
+import { UserCommandForm } from "user-command-form.slint";
+import { Theme } from "theme.slint";
+import { ErrorNotice } from "error-notice.slint";
+import { FluentScrollMetrics } from "fluent-scroll-metrics.slint";
+export { UserCommandSettingsView, UserCommandSettingsForm, UserCommandSettingsRow }
+export component UserCommandOptions inherits VerticalLayout {
+    callback show-help();
+    in property <bool> narrow;
+    in property <length> viewport-left;
+    in property <length> viewport-top;
+    in property <length> viewport-width;
+    in property <length> viewport-height;
+    private property <bool> checking;
+    private property <string> gesture-token;
+    private property <string> gesture-id;
+    private property <int> gesture-source: -1;
+    private property <bool> moving;
+    private property <length> press-x;
+    private property <length> press-y;
+    private property <int> drop-boundary: -1;
+    private property <length> command-row-height: Theme.control-height;
+    private property <length> row-actions-width: 4 * root.command-row-height + 9px;
+    private property <int> row-count: UserCommandSettingsView.rows.length;
+    // Keep room for the grip, four targets and at least four em of the name.
+    // First measure the single-line layout, before stacking can add a scrollbar.
+    private property <bool> stacked-actions: root.selected-index >= 0
+        && command-list.visible-width - (root.row-count > 6 ? FluentScrollMetrics.overlay-size : 0px)
+            < 5 * root.command-row-height + 15px + 4 * Theme.font-size;
+    private property <int> line-count: root.row-count + (root.stacked-actions ? 1 : 0);
+    private property <bool> list-editable: UserCommandSettingsView.ready && !UserCommandSettingsView.dirty && !UserCommandSettingsView.busy;
+    private property <string> configuration-revision: UserCommandSettingsView.configuration-revision;
+    private property <bool> drag-active: UserCommandSettingsView.drag-active;
+    private property <length> clip-left: max(drag-input.absolute-position.x, root.viewport-left);
+    private property <length> clip-top: max(drag-input.absolute-position.y, root.viewport-top);
+    private property <length> list-usable-width: max(0px, command-list.visible-width - (root.line-count > 6 ? FluentScrollMetrics.overlay-size : 0px));
+    private property <length> clip-right: min(drag-input.absolute-position.x + root.list-usable-width, root.viewport-left + root.viewport-width);
+    private property <length> clip-bottom: min(drag-input.absolute-position.y + command-list.visible-height, root.viewport-top + root.viewport-height);
+    // Paint the proposed order in the existing slots. The presenter owns the captured
+    // command identity and the one transaction at release.
+    private property <int> preview-from: root.moving && root.drag-active && root.drop-boundary >= 0 ? root.gesture-source : -1;
+    private property <int> preview-to: root.preview-from < 0 ? -1
+        : root.drop-boundary - (root.drop-boundary > root.preview-from ? 1 : 0);
+    private property <int> selected-index: UserCommandSettingsView.selected-index;
+    private property <int> selected-slot: ReorderPreview.slot-of(root.selected-index, root.preview-from, root.preview-to);
+    private property <int> expanded-index: root.stacked-actions ? root.selected-index : -1;
+    private property <int> expanded-slot: root.stacked-actions ? root.selected-slot : -1;
+    changed stacked-actions => {
+        if root.gesture-token != "" { root.abort-gesture(); }
+        root.reveal-selection();
+    }
+    changed selected-index => { root.reveal-selection(); }
+    changed configuration-revision => { root.clear-gesture(); }
+    changed drag-active => { if !root.drag-active { root.clear-gesture(); } }
+    changed command-row-height => {
+        if root.gesture-token != "" { root.abort-gesture(); }
+        root.reveal-selection();
+    }
+    init => { UserCommandSettingsView.drag-cancel(); }
+    function clear-gesture() {
+        root.gesture-token = ""; root.gesture-id = ""; root.gesture-source = -1; root.moving = false;
+        root.drop-boundary = -1; edge-scroll.stop();
+    }
+    function abort-gesture() { UserCommandSettingsView.drag-cancel(); root.clear-gesture(); }
+    pure function inside-viewport(x: length, y: length) -> bool {
+        let px = drag-input.absolute-position.x + x;
+        let py = drag-input.absolute-position.y + y;
+        return root.clip-left < root.clip-right && root.clip-top < root.clip-bottom
+            && px >= root.clip-left && px < root.clip-right && py >= root.clip-top && py < root.clip-bottom;
+    }
+    function reveal-selection() {
+        if root.selected-index < 0 { return; }
+        let top = ReorderPreview.row-top(root.selected-slot, root.expanded-slot, root.command-row-height);
+        let bottom = top + (root.stacked-actions ? 2 : 1) * root.command-row-height;
+        if top < -command-list.content-y { command-list.content-y = -top; }
+        else if bottom > -command-list.content-y + command-list.visible-height {
+            command-list.content-y = min(0px, command-list.visible-height - bottom);
+        }
+    }
+    // The preview moves the selected row's second line. Hit-test the original
+    // order so a stationary pointer cannot alternate between two insertions.
+    pure function row-at(y: length) -> int {
+        return ReorderPreview.row-at(y - command-list.content-y, root.expanded-index, root.command-row-height);
+    }
+    pure function over-grip(y: length) -> bool {
+        let row = root.row-at(y);
+        return row >= 0 && row < root.row-count && y - command-list.content-y
+            < ReorderPreview.row-top(row, root.expanded-index, root.command-row-height) + root.command-row-height;
+    }
+    pure function insertion-at(y: length) -> int {
+        let row = root.row-at(y);
+        let top = ReorderPreview.row-top(row, root.expanded-index, root.command-row-height);
+        let half = row == root.expanded-index ? root.command-row-height : root.command-row-height / 2;
+        return clamp(row + (y - command-list.content-y >= top + half ? 1 : 0), 0, root.row-count);
+    }
+    function update-target() {
+        root.drop-boundary = root.inside-viewport(drag-input.mouse-x, drag-input.mouse-y) ? root.insertion-at(drag-input.mouse-y) : -1;
+    }
+    function update-gesture() {
+        if root.gesture-token == "" { return; }
+        if !UserCommandSettingsView.drag-active || UserCommandSettingsView.dirty { root.abort-gesture(); return; }
+        root.moving = root.moving || abs(drag-input.mouse-x - root.press-x) >= 6px || abs(drag-input.mouse-y - root.press-y) >= 6px;
+        if root.moving { root.update-target(); edge-scroll.running = true; }
+    }
+    edge-scroll := Timer {
+        interval: 30ms; running: false;
+        triggered => {
+            if root.gesture-token == "" || !UserCommandSettingsView.drag-active || UserCommandSettingsView.dirty { root.abort-gesture(); return; }
+            if root.clip-bottom <= root.clip-top || root.clip-right <= root.clip-left { root.abort-gesture(); return; }
+            let visible-top = root.clip-top - drag-input.absolute-position.y;
+            let visible-bottom = root.clip-bottom - drag-input.absolute-position.y;
+            let edge = min(24px, (visible-bottom - visible-top) / 3);
+            let step = clamp(root.command-row-height * 0.4, 8px, 64px);
+            let delta = drag-input.mouse-y < visible-top + edge ? step : drag-input.mouse-y > visible-bottom - edge ? -step : 0px;
+            command-list.content-y = clamp(command-list.content-y + delta, min(0px, command-list.visible-height - root.line-count * root.command-row-height), 0px);
+            root.update-target();
+        }
+    }
+    private property <string> draft-revision: UserCommandSettingsView.draft-revision;
+    private property <string> validation-revision;
+    changed draft-revision => {
+        // Accessibility actions can edit the new draft before this notification runs.
+        // Retire only validation that was armed for an older draft.
+        if root.validation-revision != root.draft-revision { validate.stop(); root.checking = false; }
+    }
+    spacing: 8px; alignment: start;
+    function edited() {
+        root.validation-revision = UserCommandSettingsView.draft-revision;
+        UserCommandSettingsView.dirty = true;
+        UserCommandSettingsView.can-apply = false; UserCommandSettingsView.can-preview = false;
+        root.checking = true; UserCommandSettingsView.draft-edited(UserCommandSettingsView.token, UserCommandSettingsView.draft);
+        validate.running = true;
+        validate.restart();
+    }
+    validate := Timer {
+        interval: 120ms; running: false;
+        triggered => {
+            self.stop(); root.checking = false;
+            if root.validation-revision == UserCommandSettingsView.draft-revision {
+                UserCommandSettingsView.validate(UserCommandSettingsView.token, UserCommandSettingsView.draft);
+            }
+        }
+    }
+    HorizontalLayout {
+        spacing: 6px; cross-axis-alignment: center;
+        Text {
+            text: "Custom Commands"; color: Theme.strong-text; font-weight: 600; font-size: Theme.font-size + 2px;
+            accessible-label: "Custom Commands heading";
+            min-width: 0px; horizontal-stretch: 0; wrap: word-wrap;
+        }
+        FieldButton {
+            text: "Custom Commands help"; fallback-icon: FallbackIcons.about;
+            hint: "Open the guide (F1)";
+            clicked => { root.show-help(); }
+        }
+        Rectangle { min-width: 0px; horizontal-stretch: 1; }
+        HintedActionButton {
+            text: root.narrow ? "Add" : "Add command"; accessible-label: "Add command";
+            compact: true; fallback-icon: FallbackIcons.tab-add;
+            hint: "Add a command or a separator (Insert).";
+            enabled: root.list-editable && UserCommandSettingsView.can-add;
+            clicked => { UserCommandSettingsView.new-command(); }
+        }
+    }
+    Text {
+        text: "Run your tools from the toolbar or the F9 User menu.";
+        color: Theme.secondary-text; font-size: Theme.small-font; wrap: word-wrap;
+    }
+    if !UserCommandSettingsView.ready : Text { text: "Loading saved options…"; color: Theme.secondary-text; font-size: Theme.small-font; wrap: word-wrap; }
+    list-focus := FocusScope {
+        height: UserCommandSettingsView.ready && UserCommandSettingsView.rows.length == 0
+            ? max(root.command-row-height, empty-hint.preferred-height + 12px)
+            : root.command-row-height * clamp(root.line-count, 1, 6) + 2px;
+        key-pressed(event) => {
+            if UserCommandSettingsView.dirty || !UserCommandSettingsView.ready || UserCommandSettingsView.busy { return reject; }
+            if event.text == Key.Insert { UserCommandSettingsView.new-command(); return accept; }
+            if event.text == Key.Delete && UserCommandSettingsView.can-delete { UserCommandSettingsView.delete(UserCommandSettingsView.token); return accept; }
+            if UserCommandSettingsView.rows.length == 0 { return reject; }
+            if event.modifiers.alt && (event.text == Key.UpArrow || event.text == Key.DownArrow) {
+                UserCommandSettingsView.move(UserCommandSettingsView.token, event.text == Key.UpArrow ? -1 : 1); return accept;
+            }
+            if event.text == Key.DownArrow || event.text == Key.UpArrow || event.text == Key.Home || event.text == Key.End {
+                let next = event.text == Key.Home ? 0 : event.text == Key.End ? UserCommandSettingsView.rows.length - 1
+                    : clamp(UserCommandSettingsView.selected-index + (event.text == Key.DownArrow ? 1 : -1), 0, UserCommandSettingsView.rows.length - 1);
+                UserCommandSettingsView.select(UserCommandSettingsView.rows[next].id); return accept;
+            }
+            reject
+        }
+      Rectangle {
+       width: parent.width; height: parent.height; clip: true; background: Theme.pane-background;
+       border-width: 1px; border-color: list-focus.has-focus ? Theme.active-frame : Theme.frame;
+       drag-input := TouchArea {
+        width: parent.width; height: parent.height;
+        mouse-cursor: root.gesture-token != "" ? MouseCursor.grabbing
+            : root.list-editable && self.mouse-x < root.command-row-height + 2px
+                && root.inside-viewport(self.mouse-x, self.mouse-y) && root.over-grip(self.mouse-y)
+            ? MouseCursor.grab : MouseCursor.default;
+        pointer-event(event) => {
+            if event.button == PointerEventButton.right && event.kind == PointerEventKind.down && root.gesture-token != "" {
+                root.abort-gesture();
+            } else if event.button == PointerEventButton.left && event.kind == PointerEventKind.down {
+                let index = root.row-at(self.mouse-y);
+                if root.inside-viewport(self.mouse-x, self.mouse-y) && index >= 0 && index < UserCommandSettingsView.rows.length {
+                    TooltipPlacement.close-shown();
+                    root.gesture-source = index;
+                    root.gesture-id = UserCommandSettingsView.rows[index].id;
+                    root.gesture-token = UserCommandSettingsView.drag-begin(root.gesture-id);
+                    root.press-x = self.mouse-x; root.press-y = self.mouse-y;
+                    root.moving = false; root.drop-boundary = -1;
+                    if root.gesture-token != "" { list-focus.focus(); }
+                }
+            } else if event.button == PointerEventButton.left && event.kind == PointerEventKind.up && root.gesture-token != "" {
+                let token = root.gesture-token; let id = root.gesture-id; let commit = root.moving;
+                let boundary = root.insertion-at(self.mouse-y);
+                let inside = root.inside-viewport(self.mouse-x, self.mouse-y);
+                TooltipPlacement.close-shown();
+                root.clear-gesture();
+                if !inside { UserCommandSettingsView.drag-cancel(); }
+                else if UserCommandSettingsView.drag-end(token, boundary, commit) && !commit { UserCommandSettingsView.select(id); }
+            } else if event.kind == PointerEventKind.cancel { root.abort-gesture(); }
+        }
+        moved => { root.update-gesture(); }
+      command-list := ListView {
+        // Positioned, so that its minimum size stays out of the parent's layout info.
+        x: 0px; y: 0px; width: parent.width; height: parent.height;
+        horizontal-scrollbar-policy: always-off;
+        changed visible-height => { root.reveal-selection(); }
+        accessible-label: "Configured Custom Commands"; accessible-item-count: UserCommandSettingsView.rows.length;
+        // ListView estimates offscreen positions from its visible delegates.
+        // Virtualize equal-height lines, including the selected command's action line.
+        for line in root.line-count : slot := Rectangle {
+            private property <int> row-slot: ReorderPreview.row-at(line * root.command-row-height, root.expanded-slot, root.command-row-height);
+            private property <int> source-index: ReorderPreview.source-at(slot.row-slot, root.preview-from, root.preview-to);
+            private property <UserCommandSettingsRow> entry: UserCommandSettingsView.rows[slot.source-index];
+            private property <bool> dragged: root.preview-from == slot.source-index;
+            width: command-list.visible-width; height: root.command-row-height;
+            background: slot.entry.selected ? Theme.selected-background : slot.dragged ? Theme.hover : Theme.pane-background;
+            if root.expanded-slot < 0 || line != root.expanded-slot + 1 : Rectangle {
+                x: 0px; y: 0px; width: parent.width; height: (slot.row-slot == root.expanded-slot ? 2 : 1) * root.command-row-height;
+                accessible-role: list-item; accessible-label: slot.entry.name + " · " + slot.entry.summary + (slot.entry.enabled ? "" : " · disabled");
+                accessible-item-index: slot.row-slot; accessible-item-selectable: true; accessible-item-selected: slot.entry.selected;
+                accessible-action-default => { if !UserCommandSettingsView.dirty { UserCommandSettingsView.select(slot.entry.id); } }
+                grip := ReorderGrip {
+                    x: 2px; y: 0px; active: slot.dragged; enabled: root.list-editable;
+                    accessible-name: "Reorder " + slot.entry.name; hint: "Drag to reorder this command, or use Alt+Up or Alt+Down in the list.";
+                    activated => { UserCommandSettingsView.select(slot.entry.id); list-focus.focus(); }
+                }
+                Text {
+                    x: grip.x + grip.width + 3px; y: 0px;
+                    width: max(0px, root.list-usable-width - self.x - 6px - (slot.entry.selected && !root.stacked-actions ? root.row-actions-width : 0px));
+                    height: root.command-row-height;
+                    text: slot.entry.separator ? "────────  " + slot.entry.name + "  ────────" : slot.entry.name + (slot.entry.enabled ? "" : " · disabled");
+                    color: slot.entry.selected ? Theme.selected-text : slot.entry.separator ? Theme.secondary-text : Theme.text;
+                    font-size: Theme.font-size; vertical-alignment: center; overflow: elide;
+                    Tip { text: slot.entry.summary; }
+                }
+            }
+        }
+      }
+       // Keep one set of controls on the selected command as neighbouring rows shift.
+       if root.selected-index >= 0 : ReorderRowActions {
+           x: max(0px, root.list-usable-width - self.width - 2px);
+           y: ReorderPreview.row-top(root.selected-slot, root.expanded-slot, root.command-row-height)
+               + (root.stacked-actions ? root.command-row-height : 0px) + command-list.content-y;
+           accessible-item: "Custom Command"; hint-item: "command"; remove-label: "Delete Custom Command";
+           enabled: root.list-editable; can-up: UserCommandSettingsView.can-up; can-down: UserCommandSettingsView.can-down;
+           can-duplicate: UserCommandSettingsView.can-duplicate; can-remove: UserCommandSettingsView.can-delete;
+           move(step) => { UserCommandSettingsView.move(UserCommandSettingsView.token, step); }
+           duplicate => { UserCommandSettingsView.duplicate(UserCommandSettingsView.token); }
+           remove => { UserCommandSettingsView.delete(UserCommandSettingsView.token); }
+       }
+       }
+      }
+      empty-hint := Text {
+          visible: UserCommandSettingsView.ready && UserCommandSettingsView.rows.length == 0;
+          x: 8px; width: max(0px, parent.width - 16px); height: parent.height;
+          text: "Add your first command to use a tool with the files in your panels.";
+          color: Theme.secondary-text; font-size: Theme.small-font; vertical-alignment: center; wrap: word-wrap;
+      }
+    }
+    if UserCommandSettingsView.has-draft : UserCommandForm {
+        narrow: root.narrow; viewport-left: root.viewport-left; viewport-top: root.viewport-top;
+        viewport-width: root.viewport-width; viewport-height: root.viewport-height;
+        edited => { root.edited(); }
+    }
+    if UserCommandSettingsView.error != "" : ErrorNotice { text: UserCommandSettingsView.error; }
+    if UserCommandSettingsView.status != "" : Text { text: UserCommandSettingsView.status; color: Theme.secondary-text; font-size: Theme.small-font; wrap: word-wrap; }
+}

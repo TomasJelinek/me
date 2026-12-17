@@ -1,0 +1,48 @@
+import { Theme } from "theme.slint";
+import { ActionGlyph } from "action-icons.slint";
+import { Tip } from "controls.slint";
+
+// Square icon control: text-button padding cannot displace the close glyph.
+export component CloseButton inherits Rectangle {
+    in property <string> label: "Cancel dialog";
+    in property <string> hint: root.label;
+    // The key that does the same, named in the tooltip: "Cancel dialog (Escape)".
+    in property <string> key;
+    in property <bool> flat;
+    in property <bool> enabled: true;
+    out property <bool> has-focus: focus.has-focus;
+    callback clicked();
+    width: max(26px, Theme.control-height); height: self.width;
+    border-radius: 4px;
+    border-width: 1px;
+    border-color: focus.has-focus ? Theme.active-frame : root.flat ? transparent : Theme.frame;
+    background: area.has-hover && root.enabled ? Theme.hover : root.flat ? transparent : Theme.secondary-surface;
+    accessible-role: button; accessible-label: root.label;
+    accessible-description: root.hint;
+    accessible-enabled: root.enabled;
+    accessible-action-default => { if root.enabled { root.clicked(); } }
+    forward-focus: focus;
+    Image {
+        source: @image-url("icons/close.svg");
+        width: round(min(root.width - 8px, root.height - 8px, max(12px, Theme.font-size)) / 1phx) * 1phx;
+        height: self.width;
+        x: (root.width - self.width) / 2; y: (root.height - self.height) / 2;
+        image-fit: contain; colorize: ActionGlyph.tint(root.enabled);
+    }
+    focus := FocusScope {
+        enabled: root.enabled;
+        key-pressed(event) => {
+            if !event.modifiers.control && !event.modifiers.alt && !event.modifiers.meta
+                && (event.text == Key.Return || event.text == Key.Space) {
+                root.clicked(); return accept;
+            }
+            reject
+        }
+        area := TouchArea {
+            enabled: root.enabled;
+            clicked => { focus.focus(); root.clicked(); }
+        }
+    }
+    // The glyph has no caption. Last, so that it sees the pointer before the input area.
+    Tip { text: root.key == "" ? root.hint : root.hint + " (" + root.key + ")"; }
+}

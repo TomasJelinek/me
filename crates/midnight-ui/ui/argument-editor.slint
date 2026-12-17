@@ -1,0 +1,372 @@
+import { FallbackIcons } from "action-icons.slint";
+import { CompactPicker, TooltipPlacement } from "controls.slint";
+import { HintedActionButton, HintedLineEdit, RemoveButton } from "hinted-inputs.slint";
+import { ReorderGrip, ReorderPreview, ReorderRowActions } from "reorder-controls.slint";
+import { VScrollView } from "scroll-view.slint";
+import { Theme } from "theme.slint";
+
+export struct LiteralArgumentInsertion { label: string, value: string, hint: string }
+export global ArgumentEditing { in-out property <bool> escape-cancels; }
+
+export component ArgumentEditor inherits VerticalLayout {
+    in property <[string]> values;
+    in property <string> label-prefix;
+    in property <string> context;
+    in property <string> revision;
+    in property <bool> narrow;
+    in property <bool> enabled: true;
+    in property <bool> command-values;
+    in property <[LiteralArgumentInsertion]> literal-insertions: [];
+    in property <length> viewport-left;
+    in property <length> viewport-top;
+    in property <length> viewport-width: -1px;
+    in property <length> viewport-height: -1px;
+    callback edit(int, string);
+    callback add(string);
+    callback remove(int);
+    callback move(int, int);
+    callback reorder(int, int);
+    callback duplicate(int);
+
+    private property <int> count: root.values.length;
+    private property <bool> adding;
+    private property <int> selected: -1;
+    private property <int> focused-row: -1;
+    private property <int> focus-request: -1;
+    private property <int> visible-count: root.count + (root.adding ? 1 : 0);
+    // A numeric repeater creates a new model when its binding runs. Preserve the
+    // native input and caret when the first keystroke commits the pending row.
+    private property <int> row-count;
+    private property <length> line: Theme.dialog-field-height;
+    private property <length> step: root.line + 4px;
+    private property <length> row-gap: 2px;
+    private property <length> number-width: max(14px, Theme.small-font * 1.3);
+    private property <length> row-actions-width: 3 * Theme.control-height + 6px;
+    // The grip and Remove each take one control width. Keep six characters
+    // visible between the line edit's two 6px insets before putting actions beside it.
+    private property <length> inline-field-width: rows.visible-width - 2 * Theme.control-height
+        - root.number-width - root.row-actions-width - 4 * root.row-gap;
+    private property <bool> stack-actions: root.inline-field-width < six-digits.preferred-width + 12px;
+    private property <int> expanded-slot: root.selected >= 0 && root.selected < root.count
+        ? ReorderPreview.slot-of(root.selected, root.drag-from, root.drag-to) : -1;
+    private property <length> extra: root.stack-actions && root.expanded-slot >= 0 ? Theme.control-height + 2px : 0px;
+    private property <bool> escape-cancels: root.drag-from >= 0 || (root.adding && root.focused-row == root.count);
+    changed escape-cancels => { ArgumentEditing.escape-cancels = self.escape-cancels; }
+    out property <length> value-top: rows.absolute-position.y - root.absolute-position.y + rows.content-y + root.top(max(0, root.selected));
+    out property <length> value-height: root.line;
+    min-width: 0px; spacing: 6px; alignment: start;
+    init => { root.row-count = root.visible-count; root.selected = root.count == 0 ? -1 : 0; }
+    changed visible-count => {
+        TooltipPlacement.close-shown(); root.row-count = self.visible-count;
+        root.selected = self.visible-count == 0 ? -1 : clamp(root.selected, 0, self.visible-count - 1);
+        root.reveal();
+    }
+    changed context => {
+        let editing = root.focused-row >= 0;
+        let browsing = list-focus.has-focus;
+        root.cancel-drag(); root.adding = false; root.focus-request = -1;
+        if browsing && root.count > 0 { root.browse-row(0); }
+        else if editing && root.count > 0 { root.focus-row(0); }
+        else { root.select(root.count == 0 ? -1 : 0); }
+    }
+    changed revision => { root.cancel-drag(); }
+    changed enabled => { if !root.enabled { root.cancel-drag(); } }
+    changed count => { root.cancel-drag(); if self.count >= 64 { root.adding = false; } }
+    changed line => { root.cancel-drag(); root.reveal(); }
+    changed stack-actions => { root.cancel-drag(); root.reveal(); }
+    pure function top(slot: int) -> length {
+        return slot * root.step + (root.expanded-slot >= 0 && slot > root.expanded-slot ? root.extra : 0px);
+    }
+    function reveal() {
+        if root.selected < 0 || root.drag-from >= 0 { return; }
+        let y = root.top(root.selected);
+        let bottom = y + root.step + (root.expanded-slot == root.selected ? root.extra : 0px);
+        let offset = clamp(rows.content-y, -y, rows.visible-height - bottom);
+        rows.content-y = clamp(offset, min(0px, rows.visible-height - rows.content-height), 0px);
+    }
+    function select(index: int) {
+        if root.selected != index { TooltipPlacement.close-shown(); root.selected = index; }
+        root.reveal();
+    }
+    function focus-row(index: int) { root.select(index); root.focus-request = index; }
+    function browse-row(index: int) {
+        if !root.enabled || index < 0 || index >= root.count { return; }
+        root.adding = false; root.focus-request = -1; root.select(index); list-focus.focus();
+    }
+    public function focus-value() {
+        if !root.enabled { return; }
+        if root.count == 0 { root.begin-argument(); }
+        else { root.focus-row(clamp(root.selected, 0, root.count - 1)); }
+    }
+    function begin-argument() {
+        if !root.enabled || root.count >= 64 { return; }
+        root.adding = true; root.focus-row(root.count);
+    }
+    function append(value: string) {
+        if !root.enabled || root.count >= 64 { return; }
+        let index = root.count; root.add(value); root.adding = false; root.focus-row(index);
+    }
+    function remove-argument(index: int, browsing: bool) {
+        if !root.enabled { return; }
+        TooltipPlacement.close-shown();
+        if root.adding && index == root.count { root.adding = false; }
+        else if index >= 0 && index < root.count { root.remove(index); }
+        else { return; }
+        if root.visible-count == 0 { root.select(-1); root.focus-request = -1; add-button.focus(); }
+        else if browsing { root.browse-row(min(index, root.count - 1)); }
+        else { root.focus-row(min(index, root.visible-count - 1)); }
+    }
+    function move-argument(index: int, step: int, browsing: bool) {
+        let to = index + step;
+        if !root.enabled || index < 0 || index >= root.count || to < 0 || to >= root.count { return; }
+        TooltipPlacement.close-shown(); root.move(index, step);
+        if browsing { root.browse-row(to); } else { root.focus-row(to); }
+    }
+    function duplicate-argument(index: int) {
+        if !root.enabled || index < 0 || index >= root.count || root.count >= 64 { return; }
+        TooltipPlacement.close-shown(); root.duplicate(index); root.focus-row(index + 1);
+    }
+
+    private property <int> drag-from: -1;
+    private property <int> drag-to: -1;
+    private property <string> drag-owner: root.label-prefix + " arguments";
+    private property <string> shared-owner: ReorderPreview.owner;
+    changed shared-owner => {
+        if root.drag-from >= 0 && self.shared-owner != root.drag-owner {
+            let from = root.drag-from;
+            let restore = self.shared-owner == "" && list-focus.has-focus && root.enabled
+                && root.context == root.drag-context && root.revision == root.drag-revision && root.count == root.drag-count;
+            root.cancel-drag();
+            if restore { root.focus-row(from); }
+        }
+    }
+    private property <string> drag-context;
+    private property <string> drag-revision;
+    private property <int> drag-count;
+    private property <length> press-y;
+    private property <length> pointer-x;
+    private property <length> pointer-y;
+    private property <bool> moving;
+    private property <length> clip-left: max(rows.absolute-position.x, root.viewport-left);
+    private property <length> clip-top: max(rows.absolute-position.y, root.viewport-top);
+    private property <length> clip-right: min(rows.absolute-position.x + rows.visible-width,
+        root.viewport-width >= 0px ? root.viewport-left + root.viewport-width : rows.absolute-position.x + rows.visible-width);
+    private property <length> clip-bottom: min(rows.absolute-position.y + rows.visible-height,
+        root.viewport-height >= 0px ? root.viewport-top + root.viewport-height : rows.absolute-position.y + rows.visible-height);
+    pure function inside(x: length, y: length) -> bool {
+        return x >= root.clip-left && x < root.clip-right && y >= root.clip-top && y < root.clip-bottom;
+    }
+    function cancel-drag() {
+        root.drag-from = -1; root.drag-to = -1; root.moving = false;
+        root.drag-context = ""; root.drag-revision = "";
+        if ReorderPreview.owner == root.drag-owner { ReorderPreview.cancel(); }
+    }
+    function press-grip(index: int, x: length, y: length) {
+        if !root.enabled || root.adding || index < 0 || index >= root.count || !root.inside(x, y) { return; }
+        if root.count == 1 { root.browse-row(index); return; }
+        TooltipPlacement.close-shown(); root.select(index); list-focus.focus();
+        ReorderPreview.owner = root.drag-owner; root.drag-context = root.context; root.drag-revision = root.revision; root.drag-count = root.count;
+        root.press-y = y; root.pointer-x = x; root.pointer-y = y; root.drag-from = index; root.drag-to = index;
+    }
+    function preview-at(x: length, y: length) {
+        if root.drag-from < 0 { return; }
+        root.pointer-x = x; root.pointer-y = y;
+        if !root.enabled || ReorderPreview.owner != root.drag-owner || root.context != root.drag-context || root.revision != root.drag-revision || root.count != root.drag-count {
+            root.cancel-drag(); return;
+        }
+        root.moving = root.moving || abs(y - root.press-y) >= 5px;
+        if !root.moving || !root.inside(x, y) { return; }
+        let offset = y - rows.absolute-position.y - rows.content-y;
+        // Hit-test the original slots; the expanded row moves in the preview.
+        let first = root.step * root.drag-from;
+        root.drag-to = clamp(floor((offset < first ? offset : max(first, offset - root.extra)) / root.step), 0, root.count - 1);
+    }
+    function finish-drag(x: length, y: length) {
+        root.preview-at(x, y);
+        let from = root.drag-from; let to = root.drag-to;
+        let inside = root.inside(x, y); let moved = root.moving;
+        root.cancel-drag();
+        if from < 0 { return; }
+        if inside && moved && to != from { root.reorder(from, to); root.focus-row(to); }
+        else if inside && !moved { root.browse-row(from); }
+        else { root.focus-row(from); }
+    }
+    Timer {
+        interval: 35ms; running: root.moving;
+        triggered => {
+            if !root.inside(root.pointer-x, root.pointer-y) { return; }
+            let edge = min(24px, (root.clip-bottom - root.clip-top) / 4);
+            let delta = root.pointer-y < root.clip-top + edge ? root.step / 2
+                : root.pointer-y >= root.clip-bottom - edge ? -root.step / 2 : 0px;
+            if delta != 0px {
+                rows.content-y = clamp(rows.content-y + delta, min(0px, rows.visible-height - rows.content-height), 0px);
+                root.preview-at(root.pointer-x, root.pointer-y);
+            }
+        }
+    }
+    Text { text: root.command-values ? "Arguments (optional)" : "Arguments";
+        color: Theme.strong-text; font-size: Theme.font-size; font-weight: 600; wrap: word-wrap; min-width: 0px; }
+    list-focus := FocusScope {
+        six-digits := Text {
+            visible: false; accessible-role: none; text: "000000";
+            font-size: Theme.font-size; font-family: Theme.effective-font-family;
+        }
+        min-width: 0px; height: min(root.visible-count, 4) * root.step + root.extra;
+        visible: root.visible-count > 0; enabled: root.enabled;
+        focus-on-click: false; focus-on-tab-navigation: root.count > 0 && !root.adding;
+        accessible-role: list; accessible-label: root.label-prefix + " arguments"; accessible-item-count: root.count;
+        accessible-description: "Up and Down select an argument. Enter edits it, Delete removes it, and Alt+Up or Alt+Down moves it.";
+        key-pressed(event) => {
+            if root.drag-from >= 0 {
+                if event.text == Key.Escape { let index = root.drag-from; root.cancel-drag(); root.focus-row(index); }
+                return accept;
+            }
+            // Descendant text inputs keep their own caret, selection and Delete keys.
+            if !self.has-focus || event.modifiers.control || event.modifiers.meta || event.modifiers.shift { return reject; }
+            let step = event.text == Key.UpArrow ? -1 : event.text == Key.DownArrow ? 1 : 0;
+            if event.modifiers.alt {
+                if step != 0 { root.move-argument(root.selected, step, true); return accept; }
+                return reject;
+            }
+            if event.text == Key.Insert { root.begin-argument(); return accept; }
+            if root.count == 0 { return reject; }
+            if step != 0 { root.browse-row(clamp(root.selected + step, 0, root.count - 1)); return accept; }
+            if event.text == Key.Home || event.text == Key.End { root.browse-row(event.text == Key.Home ? 0 : root.count - 1); return accept; }
+            if event.text == Key.Delete { root.remove-argument(root.selected, true); return accept; }
+            if event.text == Key.Return { root.focus-row(root.selected); return accept; }
+            reject
+        }
+        rows := VScrollView {
+            content-height: root.visible-count * root.step + root.extra;
+            changed visible-height => { root.reveal(); }
+            for index in root.row-count : argument := Rectangle {
+                private property <int> source-index: ReorderPreview.source-at(index, root.drag-from, root.drag-to);
+                private property <bool> pending: index == root.count;
+                private property <bool> selected: self.source-index == root.selected;
+                private property <string> stored: self.source-index >= 0 && self.source-index < root.count ? root.values[self.source-index] : "";
+                private property <int> count-at-creation;
+                private property <bool> requested: root.focus-request == index && self.count-at-creation == root.visible-count;
+                x: 0px; y: root.top(index); width: rows.visible-width;
+                height: root.step + (index == root.expanded-slot ? root.extra : 0px);
+                private property <bool> highlighted: argument.selected && (root.moving || list-focus.has-focus);
+                background: argument.highlighted ? Theme.selected-background : transparent;
+                border-width: argument.highlighted && root.drag-from < 0 ? 1px : 0px;
+                border-color: Theme.active-frame;
+                accessible-role: list-item; accessible-label: root.label-prefix + " argument " + (index + 1);
+                accessible-enabled: root.enabled; accessible-item-index: index; accessible-item-selectable: true; accessible-item-selected: self.selected;
+                accessible-description: self.stored == "" ? "Empty argument" : self.stored;
+                accessible-action-default => {
+                    if !root.enabled { return; }
+                    if argument.pending { root.focus-row(index); } else { root.browse-row(index); }
+                }
+                function focus-requested() {
+                    if argument.requested {
+                        if !field.has-focus { field.focus(); }
+                        if field.has-focus { root.focused-row = index; }
+                        root.focus-request = -1;
+                    }
+                }
+                init => { self.count-at-creation = root.row-count; argument.focus-requested(); }
+                changed requested => { argument.focus-requested(); }
+                changed stored => { if field.text != self.stored { field.text = self.stored; } }
+                HorizontalLayout {
+                    x: 0px; y: 0px; width: parent.width; height: root.line; spacing: root.row-gap; cross-axis-alignment: center;
+                    TouchArea {
+                        width: Theme.control-height; height: self.width;
+                        enabled: root.enabled && !root.adding;
+                        mouse-cursor: root.drag-from == index ? MouseCursor.grabbing : root.count > 1 ? MouseCursor.grab : MouseCursor.default;
+                        pointer-event(event) => {
+                            let x = self.absolute-position.x + self.mouse-x; let y = self.absolute-position.y + self.mouse-y;
+                            if event.kind == PointerEventKind.down && event.button == PointerEventButton.left { root.press-grip(index, x, y); }
+                            else if event.kind == PointerEventKind.up && event.button == PointerEventButton.left { root.finish-drag(x, y); }
+                            else if event.kind == PointerEventKind.cancel { root.cancel-drag(); }
+                        }
+                        moved => { if self.pressed { root.preview-at(self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y); } }
+                        ReorderGrip {
+                            active: argument.highlighted; enabled: parent.enabled;
+                            accessible-name: "Drag argument " + (index + 1);
+                            hint: (root.count > 1 ? "Drag to change the order of the arguments. " : "") + "Use Up or Down to select, Enter to edit, or Delete to remove.";
+                            activated => { root.browse-row(index); }
+                        }
+                    }
+                    Text { text: index + 1; width: root.number-width; color: argument.highlighted ? Theme.selected-text : Theme.secondary-text;
+                        font-size: Theme.small-font; horizontal-alignment: center; vertical-alignment: center; accessible-role: none; }
+                    field := HintedLineEdit {
+                        min-width: 0px; horizontal-stretch: 1; height: root.line;
+                        enabled: root.enabled; read-only: root.drag-from >= 0; clear-button: false;
+                        text: argument.stored; accessible-label: argument.pending && !root.command-values ? root.label-prefix + " new argument" : root.label-prefix + " argument " + (index + 1);
+                        placeholder-text: argument.pending ? "Argument" : "Empty argument";
+                        hint: argument.pending ? "Type an argument, or press Enter to add an empty one. Escape cancels."
+                            : "Edit this argument. Alt+Up or Alt+Down moves it.";
+                        changed has-focus => {
+                            if self.has-focus { root.focused-row = index; root.select(index); }
+                            else if root.focused-row == index { root.focused-row = -1; }
+                        }
+                        edited(value) => {
+                            root.select(index);
+                            if argument.pending { if value != "" { root.append(value); } }
+                            else { root.edit(index, value); }
+                        }
+                        key-pressed(event) => {
+                            if argument.pending && event.text == Key.Escape { root.remove-argument(index, false); return accept; }
+                            if argument.pending && event.text == Key.Return { root.append(self.text); return accept; }
+                            if event.text == Key.Insert && !event.modifiers.shift && !event.modifiers.control && !event.modifiers.alt && !event.modifiers.meta { root.begin-argument(); return accept; }
+                            if event.modifiers.alt && (event.text == Key.UpArrow || event.text == Key.DownArrow) { root.move-argument(index, event.text == Key.UpArrow ? -1 : 1, false); return accept; }
+                            reject
+                        }
+                    }
+                    Rectangle { width: !root.stack-actions && argument.selected && !argument.pending ? root.row-actions-width : 0px; }
+                    RemoveButton { text: argument.pending ? "Cancel new argument" : "Remove argument " + (index + 1);
+                        accessible-label: "Remove argument " + (index + 1); accessible-description: self.text;
+                        enabled: root.enabled && root.drag-from < 0; clicked => { root.remove-argument(index, false); } }
+                }
+                if argument.selected && !argument.pending : ReorderRowActions {
+                    x: max(0px, parent.width - self.width - Theme.control-height - root.row-gap);
+                    y: root.stack-actions ? root.line : (root.line - self.height) / 2;
+                    accessible-item: "argument " + (index + 1);
+                    show-remove: false; button-size: Theme.control-height;
+                    duplicate-hint: "Insert a copy directly below this argument.";
+                    enabled: root.enabled && root.drag-from < 0;
+                    can-up: index > 0; can-down: index + 1 < root.count; can-duplicate: root.count < 64;
+                    move(step) => { root.move-argument(index, step, false); }
+                    duplicate => { root.duplicate-argument(index); }
+                }
+            }
+        }
+    }
+    GridLayout {
+        min-width: 0px; spacing: 6px;
+        add-button := HintedActionButton {
+            row: 0; col: 0; text: "Add argument"; compact: true; fallback-icon: FallbackIcons.tab-add;
+            hint: "Type another argument (Insert)."; enabled: root.enabled && root.count < 64;
+            clicked => { root.begin-argument(); }
+        }
+        if root.command-values : CompactPicker {
+            row: root.narrow ? 1 : 0; col: root.narrow ? 0 : 1;
+            label: root.width < Theme.font-size * 11 ? "File or folder…" : "Insert file or folder…";
+            accessible-name: "Insert file or folder"; hint: "Add a file or folder from your panels as an argument.";
+            preferred-width: self.compact-width; minimum-control-width: 0px; height: add-button.min-height;
+            popup-width: 160px; fit-popup-to-content: true; fill-available-height: true; show-row-icons: false;
+            context: root.context; enabled: root.enabled && root.count < 64;
+            model: ["File path", "File name", "Name without extension", "Extension", "Active folder", "Other folder", "All selected paths"];
+            selected(index) => { root.append(["${file.path}", "${file.name}", "${file.stem}", "${file.extension}",
+                "${active.path}", "${other.path}", "${selected.paths}"][index]); }
+        }
+        if !root.command-values && root.literal-insertions.length == 0 : HintedActionButton {
+            row: root.narrow ? 1 : 0; col: root.narrow ? 0 : 1; text: "Insert file"; accessible-label: "Insert editor file argument";
+            hint: "Append the focused file as one argument for F4."; compact: true; enabled: root.enabled && root.count < 64;
+            clicked => { root.append("{file}"); }
+        }
+        for insertion[index] in root.literal-insertions : HintedActionButton {
+            row: root.narrow ? index + 1 : 0; col: root.narrow ? 0 : index + 1;
+            text: insertion.label; accessible-label: insertion.label; hint: insertion.hint; compact: true;
+            enabled: root.enabled && root.count < 64; clicked => { root.append(insertion.value); }
+        }
+        Rectangle { row: 0; col: root.narrow ? 1 : max(2, root.literal-insertions.length + 1); horizontal-stretch: 1; }
+    }
+    Text {
+        text: root.command-values && root.count == 0 ? "For git status, choose Git as the program and add status here."
+            : "Each row is one argument. Spaces stay together and quotes are literal.";
+        color: Theme.secondary-text; font-size: Theme.small-font; wrap: word-wrap; min-width: 0px;
+    }
+}

@@ -1,0 +1,92 @@
+export component PositionBar inherits Rectangle {
+    in property <float> position;
+    in property <color> accent;
+    in property <bool> horizontal;
+    in property <float> extent: 0.05;
+    in property <string> context-key;
+    private property <bool> dragging;
+    private property <float> drag-position;
+    private property <length> grab-offset;
+    private property <length> drag-thumb-length;
+    private property <length> drag-track-length;
+    private property <length> track-length: root.horizontal ? root.width : root.height;
+    private property <length> thumb-length: root.dragging ? root.drag-thumb-length
+        : min(root.track-length, max(28px, root.track-length * clamp(root.extent, 0, 1)));
+    out property <float> shown-position: root.dragging ? root.drag-position : clamp(root.position, 0, 1);
+    // What assistive technology announces the bar as, such as "Vertical position".
+    in property <string> label;
+    callback seek(float);
+    callback drag-started();
+    callback drag-ended();
+    function finish-drag() {
+        if root.dragging { root.dragging = false; root.drag-ended(); }
+    }
+    // An assistive-technology seek: one complete drag to `position`, as a click is.
+    function jump(position: float) {
+        if !root.dragging {
+            root.drag-started();
+            root.seek(clamp(position, 0, 1));
+            root.drag-ended();
+        }
+    }
+    // Slint has no scroll-bar role; a slider exposes the same absolute position.
+    accessible-role: slider;
+    accessible-label: root.label;
+    accessible-orientation: root.horizontal ? Orientation.horizontal : Orientation.vertical;
+    accessible-value: round(root.shown-position * 100);
+    accessible-value-minimum: 0;
+    accessible-value-maximum: 100;
+    accessible-value-step: 1;
+    accessible-action-set-value(value) => {
+        if value.is-float() { root.jump(value.to-float() / 100); }
+    }
+    accessible-action-increment => { root.jump(root.shown-position + max(root.extent, 0.01)); }
+    accessible-action-decrement => { root.jump(root.shown-position - max(root.extent, 0.01)); }
+    changed width => { root.finish-drag(); }
+    changed height => { root.finish-drag(); }
+    changed context-key => { root.finish-drag(); }
+    changed visible => { if !root.visible { root.finish-drag(); } }
+    background: #80808020;
+    min-width: horizontal ? 0px : 14px;
+    max-width: horizontal ? 1000000px : 14px;
+    min-height: horizontal ? 14px : 0px;
+    max-height: horizontal ? 14px : 1000000px;
+    thumb := Rectangle {
+        width: root.horizontal ? root.thumb-length : max(0px, parent.width - 4px);
+        height: root.horizontal ? max(0px, parent.height - 4px) : root.thumb-length;
+        x: root.horizontal ? root.shown-position * max(0px, root.width - self.width) : 2px;
+        y: root.horizontal ? 2px : root.shown-position * max(0px, root.height - self.height);
+        background: root.accent; border-radius: 3px;
+    }
+    TouchArea {
+        function drag() {
+            let position = clamp(((root.horizontal ? self.mouse-x : self.mouse-y) - root.grab-offset)
+                / max(1px, root.drag-track-length - root.drag-thumb-length), 0, 1);
+            if position != root.drag-position {
+                root.drag-position = position;
+                root.seek(position);
+            }
+        }
+        pointer-event(event) => {
+            if event.kind == PointerEventKind.down && event.button == PointerEventButton.left {
+                let pointer = root.horizontal ? self.mouse-x : self.mouse-y;
+                let start = root.horizontal ? thumb.x : thumb.y;
+                root.drag-track-length = root.track-length;
+                root.drag-thumb-length = root.thumb-length;
+                let on-thumb = pointer >= start && pointer <= start + root.thumb-length;
+                root.grab-offset = on-thumb
+                    ? pointer - start : root.thumb-length / 2;
+                root.drag-position = root.shown-position;
+                root.dragging = true;
+                root.drag-started();
+                if !on-thumb { self.drag(); }
+            }
+            if event.kind == PointerEventKind.up && event.button == PointerEventButton.left && root.dragging {
+                self.drag();
+                root.finish-drag();
+            }
+            if event.kind == PointerEventKind.cancel { root.finish-drag(); }
+        }
+        moved => { if root.dragging && self.pressed { self.drag(); } }
+    }
+}

@@ -1,0 +1,144 @@
+import { Theme } from "theme.slint";
+import { NativeActionImage } from "action-icons.slint";
+import { Tip } from "controls.slint";
+
+// Native buttons enforce a taller minimum; these fixed-height function keys
+// share the same focus, pointer and accessibility behavior at either density.
+export component FunctionButton inherits Rectangle {
+    in property <image> native-icon;
+    in property <image> fallback-icon;
+    in property <bool> has-icon: true;
+    in property <string> text;
+    in property <string> caption: root.text;
+    in property <string> compact-text;
+    // The bar's one caption size and its choice of icons, so that every key of a bar
+    // shows its caption in the same size, all with their icons or none.
+    in property <length> font-limit: Theme.font-size;
+    in property <bool> icon-allowed: true;
+    in property <string> hint;
+    in property <bool> enabled: true;
+    in property <string> action-id;
+    in property <int> pane;
+    in property <bool> pointer-snapshot;
+    in property <bool> press-cancelled;
+    in property <string> snapshot-action;
+    in property <int> snapshot-pane;
+    private property <bool> pointer-armed;
+    private property <string> pressed-action;
+    private property <int> pressed-pane;
+    callback clicked();
+    callback activated(string, int);
+    function trigger(action: string, pane: int) { root.clicked(); root.activated(action, pane); }
+    height: Theme.bottom-height;
+    min-width: max(Theme.touch ? 44px : 40px, Theme.icon-size + 12px);
+    preferred-width: max(root.min-width, caption-metrics.preferred-width + Theme.icon-size + 12px);
+    // The caption gives up its icon first, then shrinks to the readable minimum. A
+    // caption that still does not fit whole yields to the key alone: a cell never shows
+    // a cut caption such as "F7 Crea…". Very narrow cells always show the key alone.
+    private property <bool> full-caption: caption-metrics.preferred-width <= root.width - Theme.icon-size - 12px;
+    // The text box is 8px narrower than the cell. A preferred width is the text's width
+    // rounded up to a whole pixel, and Slint elides only a line that ends a whole pixel
+    // or more beyond its box, so a caption whose preferred width exceeds the box by one
+    // pixel still draws whole.
+    // A caption that would need a smaller size than the bar's shows its key alone: every
+    // caption of a bar has one size.
+    private property <bool> caption-fits: root.own-font-size + 0.5px >= root.font-limit && (root.full-caption
+        || (root.width >= 56px && fitted-metrics.preferred-width <= root.width - 7px));
+    private property <bool> key-only: !root.caption-fits && root.compact-text != "";
+    private property <bool> show-icon: root.has-icon && root.full-caption && root.icon-allowed;
+    private property <length> caption-icon-width: root.show-icon ? Theme.icon-size + 4px : 0px;
+    // Fit compact keys to host font metrics without increasing footer layout minima.
+    // Keep normal-density text readable and leave smaller user font choices intact.
+    // Whole sizes: glyphs are hinted per size, so a fractional one gives neighbouring
+    // keys different stem weights.
+    private property <length> compact-font-size: floor(clamp(
+        Theme.font-size * max(0px, root.width - 9px)
+            / max(1px, compact-metrics.preferred-width),
+        min(Theme.font-size, Theme.touch ? 15px : 11px), Theme.font-size) / 1px) * 1px;
+    // A caption that fits beside its icon keeps the full size; one without the icon
+    // shrinks to its cell, never below the readable minimum.
+    private property <length> caption-font-size: min(root.font-limit, root.own-font-size);
+    private property <length> own-font-size: root.full-caption ? Theme.font-size : floor(clamp(
+        Theme.font-size * max(0px, root.width - 9px)
+            / max(1px, caption-metrics.preferred-width),
+        min(Theme.font-size, Theme.touch ? 15px : 11px), Theme.font-size) / 1px) * 1px;
+    caption-metrics := Text { visible: false; text: root.caption; font-size: Theme.font-size; }
+    compact-metrics := Text { visible: false; text: root.compact-text; font-size: Theme.font-size; }
+    horizontal-stretch: 1;
+    border-radius: 3px;
+    border-width: 1px;
+    border-color: focus.has-focus ? Theme.active-frame : Theme.frame;
+    background: area.has-hover && root.enabled ? Theme.hover : Theme.surface;
+    accessible-role: button;
+    accessible-label: root.text + (root.enabled ? "" : " — unavailable");
+    accessible-enabled: root.enabled;
+    accessible-action-default => { if root.enabled { root.trigger(root.action-id, root.pane); } }
+    forward-focus: focus;
+    // Explicit geometry keeps width-dependent caption choices out of parent
+    // layout metrics, avoiding a preferred-width binding cycle.
+    Rectangle {
+        width: parent.width - 8px; height: parent.height; x: 4px;
+        // The caption at its reduced size. Its size depends on the cell width, so it
+        // stays inside this explicitly sized box, out of the cell's layout metrics.
+        fitted-metrics := Text { visible: false; text: root.caption; font-size: root.caption-font-size; }
+        NativeActionImage {
+            visible: root.show-icon;
+            native-icon: root.native-icon; fallback-icon: root.fallback-icon; glyph: true;
+            action-enabled: root.enabled; width: round(Theme.icon-size / 1phx) * 1phx; height: self.width;
+            x: root.full-caption || root.compact-text != "" ? 0px : (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+        }
+        Text {
+            visible: true;
+            x: root.caption-icon-width; width: max(0px, parent.width - self.x);
+            height: parent.height;
+            text: root.key-only ? root.compact-text : root.caption;
+            // A key shown alone keeps the bar's one caption size too.
+            font-size: min(root.font-limit, root.key-only ? root.compact-font-size : root.caption-font-size);
+            color: root.enabled ? Theme.text : Theme.muted-text;
+            horizontal-alignment: center; vertical-alignment: center;
+            overflow: elide;
+        }
+    }
+    focus := FocusScope {
+        enabled: root.enabled || root.pointer-armed || (root.pointer-snapshot && root.snapshot-action != "");
+        key-pressed(event) => {
+            if !event.modifiers.control && !event.modifiers.alt && !event.modifiers.shift && !event.modifiers.meta
+                && (event.text == Key.Return || event.text == Key.Space) {
+                if root.enabled { root.trigger(root.action-id, root.pane); }
+                return accept;
+            }
+            reject
+        }
+        // Enabled on an unassigned key too: passed on, its press would focus the
+        // window's shortcut scope and take the keyboard from the file list. Only an
+        // armed press acts.
+        area := TouchArea {
+            pointer-event(event) => {
+                // A scrolling parent can deliver pointer-up before clicked.
+                // Keep the pressed action until click, outside release or cancellation.
+                if event.kind == PointerEventKind.down {
+                    root.pointer-armed = (root.pointer-snapshot ? root.snapshot-action != "" : root.enabled)
+                        && event.button == PointerEventButton.left;
+                    root.pressed-action = root.pointer-snapshot ? root.snapshot-action : root.action-id;
+                    root.pressed-pane = root.pointer-snapshot ? root.snapshot-pane : root.pane;
+                } else if event.kind == PointerEventKind.cancel
+                    || (event.kind == PointerEventKind.up && event.button == PointerEventButton.left
+                        && (self.mouse-x < 0px || self.mouse-x >= self.width
+                            || self.mouse-y < 0px || self.mouse-y >= self.height)) {
+                    root.pointer-armed = false;
+                }
+            }
+            clicked => {
+                if root.pointer-armed {
+                    if !root.press-cancelled {
+                        focus.focus();
+                        root.trigger(root.pressed-action, root.pressed-pane);
+                    }
+                    root.pointer-armed = false;
+                }
+            }
+        }
+    }
+    Tip { text: root.hint; }
+}

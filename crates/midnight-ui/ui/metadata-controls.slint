@@ -1,0 +1,319 @@
+import { WrappingCheckBox } from "wrapping-check-box.slint";
+import { Theme } from "theme.slint";
+import { HintedActionButton, HintedComboBox } from "hinted-inputs.slint";
+import { ScrollView } from "scroll-view.slint";
+import { ErrorNotice } from "error-notice.slint";
+import { DialogTabs } from "dialog-tabs.slint";
+import { DialogHeader } from "dialog-frame.slint";
+import { DialogFooter } from "dialog-footer.slint";
+import { DialogText } from "dialog-text.slint";
+import { FallbackIcons } from "action-icons.slint";
+import { MetadataAttribute } from "metadata-attribute.slint";
+import { MetadataTime, MetadataTimeCodec, MetadataTimeDraft, MetadataTimeValue } from "metadata-time-field.slint";
+import { UnixPermissions } from "unix-permissions.slint";
+
+export struct MetadataDraft {
+    read-only: int, hidden: int, system: int, archive: int, compressed: int,
+    unix-edit: bool, unix-mode: string, unix-mask: int, unix-value: int,
+    created: MetadataTimeDraft, modified: MetadataTimeDraft, accessed: MetadataTimeDraft,
+    case-enabled: bool, case-mode: int, case-scope: int, recursive: bool,
+}
+
+component MetadataChoice inherits GridLayout {
+    in property <string> label;
+    in property <string> hint;
+    in property <[string]> choices: ["Leave unchanged", "Set", "Clear"];
+    in property <bool> enabled: true;
+    in-out property <int> choice;
+    callback edited();
+    in property <bool> narrow;
+    spacing: 12px;
+    Text { row: 0; col: 0; colspan: root.narrow ? 2 : 1;
+        text: root.label; color: Theme.text; font-size: Theme.font-size;
+        min-width: 0px; preferred-width: root.narrow ? 0px : max(160px, Theme.font-size * 7);
+        horizontal-stretch: root.narrow ? 1 : 0;
+        // On the picker's centre beside it, as every label beside its control.
+        vertical-alignment: center; }
+    HintedComboBox {
+        row: root.narrow ? 1 : 0; col: root.narrow ? 0 : 1; colspan: root.narrow ? 2 : 1;
+        accessible-label: root.label;
+        model: root.choices; current-index <=> root.choice;
+        enabled: root.enabled; hint: root.hint;
+        horizontal-stretch: 1; min-height: Theme.control-height;
+        selected(value) => { root.edited(); }
+    }
+}
+
+export component MetadataDialog inherits Rectangle {
+    accessible-role: groupbox; accessible-label: "Attributes, times and case";
+    callback move-dialog(length, length);
+    in property <string> token;
+    in property <string> revision;
+    in property <string> summary;
+    in property <string> preview-text;
+    in property <string> list-status;
+    in property <bool> preview-current;
+    in property <string> error;
+    in property <bool> ready;
+    in property <bool> busy;
+    in property <bool> can-windows;
+    in property <int> windows-mask;
+    in property <bool> can-unix;
+    in property <int> unix-current-mode;
+    in property <int> unix-known-mask;
+    in property <int> unix-supported-mask;
+    in property <bool> can-compress;
+    in property <bool> can-created;
+    in property <bool> can-modified;
+    in property <bool> can-accessed;
+    in property <bool> can-rename;
+    callback preview(MetadataDraft);
+    callback dirty();
+    callback confirm(int);
+    callback cancel();
+    callback dismiss-hints();
+    private property <MetadataDraft> draft;
+    out property <bool> unix-visible: root.can-unix || root.draft.unix-edit || root.draft.unix-mask != 0;
+    private property <int> topic;
+    private property <bool> draft-edited: true;
+    private property <bool> has-reviewed: false;
+    private property <bool> review-requested;
+    private property <bool> reviewing;
+    private property <string> reviewed-revision;
+    private property <bool> narrow-fields: root.width < max(500px, Theme.font-size * 24);
+    // A timestamp row holds a label, three fields, two pickers and Now. Narrow, its fields
+    // go below the label and Now; where the form is narrower than the fields need on one
+    // line, the UTC offset also goes below the time (each row's `stacked`).
+    private property <bool> narrow-times: root.width < max(560px, Theme.font-size * 34);
+    // A compact viewport can fully clip the focused page field. Keep Escape
+    // reachable; Slint drops keyboard events aimed at an invisible item. Act
+    // once on entering the compact height, not on every resize step inside it.
+    private property <bool> compact-height: root.height < 350px;
+    changed compact-height => { if root.compact-height { footer.focus-dismiss(); } }
+    changed ready => { if root.ready { root.draft-edited = false; } }
+    changed preview-current => {
+        if root.preview-current {
+            root.draft-edited = false; root.has-reviewed = true;
+            if root.review-requested && !root.busy {
+                root.review-requested = false;
+                root.reviewed-revision = root.revision;
+                root.reviewing = true;
+                footer.focus-dismiss();
+            }
+        } else { root.reviewing = false; }
+    }
+    changed revision => {
+        if root.reviewing && root.reviewed-revision != root.revision {
+            root.reviewing = false;
+        }
+    }
+    function edited() {
+        // The presenter hears of the first change after a review, and of any change
+        // while a review is requested or prepared; later changes of the same draft need
+        // no word until Review sends it. Each word also retires hints with a synthetic
+        // pointer exit, which would end a time picker arrow held down for repeats.
+        let tell = !root.draft-edited || root.review-requested || root.busy;
+        root.draft-edited = true; root.review-requested = false; root.reviewing = false;
+        if tell { root.dirty(); }
+    }
+    // Every time field shows its item's current value from the start, ticked or not. A
+    // field that still shows the starting value it was given follows a newer one (the
+    // worker's local time replaces the first UTC placeholder); an edited field keeps
+    // its text.
+    private property <MetadataTimeValue> created-start: MetadataTimeCodec.created-default;
+    private property <MetadataTimeValue> modified-start: MetadataTimeCodec.modified-default;
+    private property <MetadataTimeValue> accessed-start: MetadataTimeCodec.accessed-default;
+    private property <MetadataTimeValue> created-shown;
+    private property <MetadataTimeValue> modified-shown;
+    private property <MetadataTimeValue> accessed-shown;
+    changed created-start => { root.follow-starts(); }
+    changed modified-start => { root.follow-starts(); }
+    changed accessed-start => { root.follow-starts(); }
+    pure function follow(current: MetadataTimeDraft, shown: MetadataTimeValue, start: MetadataTimeValue) -> MetadataTimeDraft {
+        return {
+            mode: current.mode,
+            date: current.date == shown.date ? start.date : current.date,
+            time: current.time == shown.time ? start.time : current.time,
+            offset: current.offset == shown.offset ? start.offset : current.offset,
+        };
+    }
+    function follow-starts() {
+        root.draft.created = root.follow(root.draft.created, root.created-shown, root.created-start);
+        root.draft.modified = root.follow(root.draft.modified, root.modified-shown, root.modified-start);
+        root.draft.accessed = root.follow(root.draft.accessed, root.accessed-shown, root.accessed-start);
+        root.created-shown = root.created-start;
+        root.modified-shown = root.modified-start;
+        root.accessed-shown = root.accessed-start;
+    }
+    public function begin(case-enabled: bool) {
+        root.draft = {
+            read-only: 0, hidden: 0, system: 0, archive: 0, compressed: 0,
+            unix-edit: false, unix-mode: "", unix-mask: 0, unix-value: 0,
+            created: { mode: 0 }, modified: { mode: 0 }, accessed: { mode: 0 },
+            case-enabled: case-enabled, case-mode: 0, case-scope: 0, recursive: false,
+        };
+        root.created-shown = { date: "", time: "", offset: "" };
+        root.modified-shown = { date: "", time: "", offset: "" };
+        root.accessed-shown = { date: "", time: "", offset: "" };
+        root.follow-starts();
+        root.draft-edited = true;
+        root.has-reviewed = false;
+        root.review-requested = false; root.reviewing = false; root.reviewed-revision = "";
+        root.topic = case-enabled ? 2 : 0;
+        footer.focus-dismiss();
+    }
+    background: Theme.surface; border-color: Theme.active-frame; border-width: 1px;
+    border-radius: 6px;
+    forward-focus: scope;
+    scope := FocusScope { focus-on-tab-navigation: false;
+        capture-key-pressed(event) => {
+            if event.text == Key.Escape { root.cancel(); return accept; }
+            reject
+        }
+        VerticalLayout {
+            padding: root.height < 350px ? 6px : 16px; spacing: root.height < 350px ? 4px : 10px;
+            DialogHeader { title: root.reviewing ? "Review changes" : "Attributes, times and case"; text-size: Theme.font-size * 1.2;
+                fallback-icon: FallbackIcons.attributes; compact: root.height < 350px;
+                close => { root.cancel(); }
+                dragged(dx, dy) => { root.move-dialog(dx, dy); } }
+            if root.reviewing : DialogText {
+                text: root.summary + "\n\n" + root.preview-text;
+                min-height: 0px; vertical-stretch: 1;
+            }
+            if !root.reviewing : editor-scroll := ScrollView {
+                min-height: 0px; min-width: 0px; vertical-stretch: 1;
+                horizontal-scrollbar-policy: as-needed;
+                // The form's width: the view's beside its vertical bar (nothing lies under
+                // the bar), or what a large font needs, scrolled sideways.
+                // The time rows read it to stack their fields. Reading the content width
+                // instead is a binding loop: the compiler's check follows its default, the
+                // rows' minimum width.
+                property <length> form-width: max(self.visible-width - self.bar-column, Theme.font-size * 18);
+                content-width: self.form-width;
+                content-height: max(self.visible-height, fields.preferred-height);
+                fields := VerticalLayout {
+                    height: editor-scroll.content-height;
+                    spacing: 10px; alignment: start;
+            Text { text: root.summary; color: Theme.secondary-text; font-size: Theme.small-font; wrap: word-wrap; min-height: self.preferred-height; vertical-stretch: 0; }
+            WrappingCheckBox {
+                text: "Include subfolders"; checked <=> root.draft.recursive;
+                hint: "Applies to Attributes, Times and Case together. Descendants are processed before their parent. Links and mount points are not followed. Large batches can exceed the explicit resource budget.";
+                toggled => { root.edited(); }
+            }
+            DialogTabs { labels: ["Attributes", "Times", "Case"]; current-index <=> root.topic;
+                changing => { root.dismiss-hints(); } }
+            VerticalLayout {
+                VerticalLayout {
+                    spacing: 10px; alignment: start;
+                    if root.topic == 0 : VerticalLayout {
+                        spacing: 10px; alignment: start;
+                        if root.can-windows : VerticalLayout {
+                            spacing: 6px;
+                            MetadataAttribute { label: "Read-only";
+                                enabled: mod(root.windows-mask, 2) >= 1;
+                                choice <=> root.draft.read-only; edited => { root.edited(); } }
+                            MetadataAttribute { label: "Hidden";
+                                enabled: mod(floor(root.windows-mask / 2), 2) >= 1;
+                                choice <=> root.draft.hidden; edited => { root.edited(); } }
+                            MetadataAttribute { label: "System";
+                                enabled: mod(floor(root.windows-mask / 4), 2) >= 1;
+                                choice <=> root.draft.system; edited => { root.edited(); } }
+                            MetadataAttribute { label: "Archive";
+                                enabled: mod(floor(root.windows-mask / 32), 2) >= 1;
+                                choice <=> root.draft.archive; edited => { root.edited(); } }
+                        }
+                        if root.unix-visible : UnixPermissions {
+                            current-mode: root.unix-current-mode; known-mask: root.unix-known-mask;
+                            supported-mask: root.unix-supported-mask;
+                            enabled: root.can-unix; busy: root.busy;
+                            edit-mask <=> root.draft.unix-mask; edit-value <=> root.draft.unix-value;
+                            octal-edit <=> root.draft.unix-edit; octal-mode <=> root.draft.unix-mode;
+                            edited => { root.edited(); }
+                        }
+                        if root.can-windows || root.can-compress : MetadataAttribute {
+                            label: "Compression"; enabled: root.can-compress;
+                            set-caption: "Compress"; clear-caption: "Uncompress";
+                            choice <=> root.draft.compressed;
+                            edited => { root.edited(); }
+                        }
+                    }
+                    if root.topic == 1 : VerticalLayout {
+                        spacing: 14px; alignment: start;
+                        Text { text: "Only ticked timestamps are applied. Clicking or changing a date, time or offset ticks its row; Up/Down change the part under the cursor."; color: Theme.secondary-text; font-size: Theme.small-font; wrap: word-wrap; min-height: self.preferred-height; vertical-stretch: 0; }
+                        MetadataTime { narrow: root.narrow-times; stacked: root.narrow-times && editor-scroll.form-width < self.line-width; label: "Modified"; index: 1; enabled: root.can-modified; default: MetadataTimeCodec.modified-default; value <=> root.draft.modified; edited => { root.edited(); } }
+                        MetadataTime { narrow: root.narrow-times; stacked: root.narrow-times && editor-scroll.form-width < self.line-width; label: "Created"; index: 0; enabled: root.can-created; default: MetadataTimeCodec.created-default; value <=> root.draft.created; edited => { root.edited(); } }
+                        MetadataTime { narrow: root.narrow-times; stacked: root.narrow-times && editor-scroll.form-width < self.line-width; label: "Accessed"; index: 2; enabled: root.can-accessed; default: MetadataTimeCodec.accessed-default; value <=> root.draft.accessed; edited => { root.edited(); } }
+                        Text { text: "Times start from the current value, and Now fills in the current one. The UTC offset is used exactly as shown: after moving a date into or out of daylight-saving time, change the offset too. Review notes any offset that differs from local time."; color: Theme.secondary-text; font-size: Theme.small-font; wrap: word-wrap; min-height: self.preferred-height; vertical-stretch: 0; }
+                    }
+                    if root.topic == 2 : VerticalLayout {
+                        spacing: 12px; alignment: start;
+                        WrappingCheckBox {
+                            text: "Change filename case"; enabled: root.can-rename;
+                            checked <=> root.draft.case-enabled;
+                            hint: "Unicode-aware conversion. Existing destination names are never overwritten.";
+                            toggled => { root.edited(); }
+                        }
+                        MetadataChoice {
+                            narrow: root.narrow-fields;
+                            label: "Conversion"; enabled: root.can-rename && root.draft.case-enabled && !root.busy;
+                            choices: ["lowercase", "UPPERCASE", "Mixed Case", "Mixed name.lower extension"];
+                            choice <=> root.draft.case-mode;
+                            hint: "Mixed case starts a word after a space or dot. The last suffix is the extension; dotfiles have no extension.";
+                            edited => { root.edited(); }
+                        }
+                        MetadataChoice {
+                            narrow: root.narrow-fields;
+                            label: "Apply to"; enabled: root.can-rename && root.draft.case-enabled && !root.busy;
+                            choices: ["Whole filename", "Base name", "Extension"];
+                            choice <=> root.draft.case-scope;
+                            hint: "Native filename data outside the chosen component remains unchanged. Invalid Unicode in the chosen component is reported.";
+                            edited => { root.edited(); }
+                        }
+                    }
+                }
+            }
+            Text {
+                text: root.busy ? "Checking captured files…" : root.draft-edited ? (root.has-reviewed ? "Draft changed. Review it again before applying." : "Review changes before applying them.") : root.list-status;
+                color: root.draft-edited ? Theme.pending-size : Theme.secondary-text;
+                font-size: Theme.small-font; overflow: elide;
+            }
+            if root.error != "" : ErrorNotice {
+                text: root.error;
+                minimum-notice-height: max(56px, Theme.font-size * 2);
+                preferred-notice-height: max(80px, Theme.font-size * 2.5);
+                maximum-notice-height: max(100px, Theme.font-size * 3);
+            }
+                }
+            }
+            footer := DialogFooter {
+                compact-height: root.height < 350px;
+                dismiss-hint: "Close the editor without applying the draft (Escape).";
+                dismiss => { root.cancel(); }
+                // Review changes shows its glyph alone where its caption does not fit beside
+                // the dismiss button (a small window with a large font).
+                measure-text: "Review changes"; measure-primary: true;
+                if !root.reviewing : HintedActionButton {
+                    text: "Review changes"; enabled: !root.busy; primary: true; fallback-icon: FallbackIcons.view;
+                    glyph-only: footer.inline-room + 0.5px < 28px + Theme.icon-size + ceil(footer.measured-width / 1px) * 1px;
+                    hint: "Check the captured files and exact draft, then review the confirmation before Apply.";
+                    clicked => { root.review-requested = true; root.preview(root.draft); }
+                }
+                // One conditional, with the footer's spacing, instead of one per button.
+                if root.reviewing : HorizontalLayout {
+                    spacing: 8px;
+                    HintedActionButton {
+                        text: "Back to editing"; fallback-icon: FallbackIcons.edit;
+                        hint: "Keep this draft and return to its editable fields.";
+                        clicked => { root.dismiss-hints(); root.reviewing = false; root.review-requested = false; }
+                    }
+                    HintedActionButton {
+                        text: "Apply"; primary: true; fallback-icon: FallbackIcons.done; enabled: root.ready && root.preview-current && !root.busy
+                            && !root.draft-edited && root.reviewed-revision == root.revision;
+                        hint: "Queue the exact reviewed draft. Conflicts offer Skip, Skip all or Cancel. Completed changes are retained if later steps fail.";
+                        clicked => { root.confirm(0); }
+                    }
+                }
+            }
+        }
+    }
+}

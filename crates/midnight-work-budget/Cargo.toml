@@ -1,0 +1,16 @@
+[package]
+name = "midnight-work-budget"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[features]
+resident-workers = ["dep:tokio"]
+
+[dependencies]
+tokio = { workspace = true, optional = true }
+
+[lints.rust]
+unsafe_code = "forbid"

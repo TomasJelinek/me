@@ -1,0 +1,259 @@
+name: acceptance
+
+# The end-to-end acceptance suite (docs/developer/acceptance.md) on hosted Windows and
+# Linux runners, so that it need not run on a developer's machine. Each job builds the
+# suite's test executable from the ref and runs scripts/acceptance.ps1 or
+# scripts/acceptance.sh with plugin packages of that same commit: those of a successful
+# release-packages run when packages-run names one (the files a release would publish),
+# otherwise those of a release build it makes as release-packages does. It uploads the
+# report (index.html, summary.json, review-flags.tsv and the screenshots) as an artifact.
+# It runs by hand only: a run takes one to two hours on each platform.
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: The branch, tag or commit to test
+        required: true
+        default: main
+      packages-run:
+        description: The ID of a successful release-packages run of the same commit whose packages to test (empty builds them here)
+        required: false
+        default: ""
+      only:
+        description: Run only the scenarios whose names contain one of these comma-separated parts (empty runs all)
+        required: false
+        default: ""
+      scale:
+        description: Bulk fixture sizes
+        type: choice
+        options: [full, smoke]
+        default: full
+      strict-review:
+        description: UI review flags fail the run instead of warning
+        type: boolean
+        default: false
+      fresh-caches:
+        description: Build FFmpeg and download CEF again instead of restoring them
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ inputs.ref || github.ref }}
+  cancel-in-progress: false
+
+env:
+  PYTHONUTF8: "1"
+  PACKAGES_RUN: ${{ inputs.packages-run }}
+  ONLY: ${{ inputs.only }}
+  SCALE: ${{ inputs.scale || 'full' }}
+  STRICT_REVIEW: ${{ inputs.strict-review || 'false' }}
+
+jobs:
+  windows:
+    runs-on: windows-2025
+    timeout-minutes: 360
+    # Reading another run's artifact (packages-run) needs actions: read.
+    permissions:
+      contents: read
+      actions: read
+    env:
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.ref || github.sha }}
+      # TEMP on local fixed NTFS whose 8.3 short-name creation is disabled: the run
+      # folders go there, as the runner requires of them (acceptance.md, "Windows").
+      - uses: ./.github/actions/private-test-installation
+      - uses: ./.github/actions/rust-setup
+      - name: The packages to test
+        id: packages
+        shell: pwsh
+        run: |
+          if ($env:PACKAGES_RUN -and $env:PACKAGES_RUN -notmatch '^[1-9][0-9]*$') { throw "packages-run must be a run ID, not $env:PACKAGES_RUN" }
+          $version = python -B -c "import tomllib; print(tomllib.load(open('Cargo.toml', 'rb'))['workspace']['package']['version'])"
+          $revision = git rev-parse HEAD
+          # release-packages names its artifact after the version and the commit it built,
+          # so only a run of this very commit has it.
+          "artifact=release-packages-$version-$revision" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+          "name=midnight-explorer-$version-x86_64-pc-windows-msvc" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+          $source = if ($env:PACKAGES_RUN) { "the packages of release-packages run $env:PACKAGES_RUN" } else { 'a release build made in this job' }
+          "Windows: commit $revision ($version), $source." | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Encoding utf8 -Append
+      - if: env.PACKAGES_RUN == ''
+        uses: ./.github/actions/windows-release-build
+        with:
+          fresh-caches: ${{ inputs.fresh-caches || 'false' }}
+      - if: env.PACKAGES_RUN != ''
+        uses: ./.github/actions/download-artifacts
+        with:
+          name: ${{ steps.packages.outputs.artifact }}
+          run-id: ${{ env.PACKAGES_RUN }}
+          path: _build/release-packages
+      - name: Acceptance suite
+        shell: pwsh
+        env:
+          RELEASE_NAME: ${{ steps.packages.outputs.name }}
+        run: |
+          $runs = Join-Path $env:TEMP 'acceptance-runs'
+          New-Item -ItemType Directory -Force -Path $runs | Out-Null
+          "ACCEPTANCE_RUNS=$runs" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          $arguments = @('release', '--scale', $env:SCALE, '--run-dir', $runs)
+          if ($env:PACKAGES_RUN) {
+            # The published ZIP's viewers, filesystems and thumbnailers, which the runner
+            # copies into its private installation.
+            Expand-Archive -LiteralPath "_build/release-packages/$env:RELEASE_NAME.zip" -DestinationPath _build/release-unpacked
+            $arguments += @('--plugins', (Resolve-Path -LiteralPath "_build/release-unpacked/$env:RELEASE_NAME").Path)
+          }
+          if ($env:ONLY) { $arguments += @('--only', $env:ONLY) }
+          if ($env:STRICT_REVIEW -eq 'true') { $arguments += '--strict-review' }
+          Write-Output "Commit $(git rev-parse HEAD); scripts\acceptance.ps1 $($arguments -join ' ')"
+          pwsh -NoLogo -NoProfile -File scripts/acceptance.ps1 @arguments 2>&1 |
+            Tee-Object -FilePath (Join-Path $runs 'console.txt')
+          $code = $LASTEXITCODE
+          python -B scripts/acceptance-summary.py --run-dir $runs --platform Windows --append-to $env:GITHUB_STEP_SUMMARY
+          exit $code
+      # The report, also of a failed run.
+      - if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: acceptance-windows
+          if-no-files-found: warn
+          retention-days: 14
+          path: |
+            ${{ env.ACCEPTANCE_RUNS }}/console.txt
+            ${{ env.ACCEPTANCE_RUNS }}/*/index.html
+            ${{ env.ACCEPTANCE_RUNS }}/*/summary.json
+            ${{ env.ACCEPTANCE_RUNS }}/*/review-flags.tsv
+            ${{ env.ACCEPTANCE_RUNS }}/*/shots/
+
+  linux:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 360
+    # Reading another run's artifact (packages-run) needs actions: read.
+    permissions:
+      contents: read
+      actions: read
+    env:
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
+    steps:
+      # The release build and the suite's test build need more room than the image
+      # leaves free; these preinstalled toolchains are unused here.
+      - name: Free disk space
+        shell: bash
+        run: |
+          df -h /
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL
+          df -h /
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.ref || github.sha }}
+      - uses: ./.github/actions/private-test-installation
+      - uses: ./.github/actions/rust-setup
+      - name: The packages to test
+        id: packages
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ -n "$PACKAGES_RUN" && ! "$PACKAGES_RUN" =~ ^[1-9][0-9]*$ ]]; then
+            echo "::error title=packages-run::packages-run must be a run ID, not $PACKAGES_RUN"
+            exit 1
+          fi
+          version=$(python3 -B -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["workspace"]["package"]["version"])')
+          revision=$(git rev-parse HEAD)
+          # release-packages names its artifact after the version and the commit it built,
+          # so only a run of this very commit has it.
+          { echo "artifact=release-packages-$version-$revision"
+            echo "name=midnight-explorer-$version-x86_64-unknown-linux-gnu"; } >> "$GITHUB_OUTPUT"
+          if [[ -n "$PACKAGES_RUN" ]]; then source="the packages of release-packages run $PACKAGES_RUN"
+          else source='a release build made in this job'; fi
+          echo "Linux: commit $revision ($version), $source." >> "$GITHUB_STEP_SUMMARY"
+      # The build and runtime packages always (the runtime libraries of the HTML viewer and
+      # the workers); the release build only without packages-run. Xvfb and xauth give the
+      # plugin workers a private display (acceptance.md); the compressors let the archive
+      # scenarios make every format, and ffmpeg the H.264 + AAC movie of viewers_video; the
+      # fonts draw the fixture's Japanese names and emoji.
+      - uses: ./.github/actions/linux-release-build
+        with:
+          build: ${{ env.PACKAGES_RUN == '' }}
+          fresh-caches: ${{ inputs.fresh-caches || 'false' }}
+          extra-packages: xvfb xauth zstd p7zip-full zip ffmpeg fonts-noto-cjk fonts-noto-color-emoji
+      - if: env.PACKAGES_RUN != ''
+        uses: ./.github/actions/download-artifacts
+        with:
+          name: ${{ steps.packages.outputs.artifact }}
+          run-id: ${{ env.PACKAGES_RUN }}
+          path: _build/release-packages
+      # Ubuntu 24.04 restricts unprivileged user namespaces through AppArmor, so the HTML
+      # viewer's Chromium sandbox needs its profile, as on a desktop where an administrator
+      # installs it (acceptance.md); the stages under _build are builds of the checkout
+      # that it covers. The script runs as root only from a root-owned copy, never from
+      # the checkout that the account can change (SECURITY.md). The sandbox is never
+      # turned off instead.
+      - name: The HTML viewer's AppArmor profile
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ "$(sysctl -n kernel.apparmor_restrict_unprivileged_userns 2>/dev/null || echo 0)" != 1 ]]; then
+            echo 'AppArmor does not restrict user namespaces here; no profile needed.'
+            exit 0
+          fi
+          sudo install -o root -g root -m 0755 -D scripts/install-html-viewer-apparmor.sh \
+            /usr/local/lib/midnight-explorer/install-html-viewer-apparmor.sh
+          sudo /usr/local/lib/midnight-explorer/install-html-viewer-apparmor.sh "$PWD"
+      - name: Acceptance suite
+        shell: bash
+        env:
+          RELEASE_NAME: ${{ steps.packages.outputs.name }}
+        run: |
+          set -uo pipefail
+          runs=$RUNNER_TEMP/acceptance-runs
+          mkdir -p "$runs"
+          echo "ACCEPTANCE_RUNS=$runs" >> "$GITHUB_ENV"
+          # The HTML viewer's Chromium needs a writable cgroup-v2 delegation, which a desktop
+          # login has and a runner's service does not: a lingering user manager gives the
+          # account its runtime folder and session bus, and the suite runs in a delegated
+          # scope of it, as on a desktop.
+          sudo loginctl enable-linger "$(id -un)"
+          export XDG_RUNTIME_DIR=/run/user/$(id -u)
+          export DBUS_SESSION_BUS_ADDRESS=unix:path=$XDG_RUNTIME_DIR/bus
+          for attempt in $(seq 1 60); do
+            [[ -S "$XDG_RUNTIME_DIR/bus" ]] && break
+            sleep 1
+          done
+          if [[ ! -S "$XDG_RUNTIME_DIR/bus" ]]; then
+            echo '::error title=User manager::The lingering user manager did not start its session bus'
+            exit 1
+          fi
+          if [[ -n "$PACKAGES_RUN" ]]; then
+            # The published tar.gz's viewers, filesystems and thumbnailers, staged from here.
+            mkdir -p _build/release-unpacked
+            tar -xzf "_build/release-packages/$RELEASE_NAME.tar.gz" -C _build/release-unpacked || exit 1
+            export MIDNIGHT_ACCEPTANCE_PLUGINS=$PWD/_build/release-unpacked/$RELEASE_NAME
+          fi
+          arguments=(release --scale "$SCALE" --run-dir "$runs")
+          if [[ -n "$ONLY" ]]; then arguments+=(--only "$ONLY"); fi
+          if [[ "$STRICT_REVIEW" == true ]]; then arguments+=(--strict-review); fi
+          echo "Commit $(git rev-parse HEAD); scripts/acceptance.sh ${arguments[*]}"
+          systemd-run --user --scope --quiet -p Delegate=yes -- \
+            bash scripts/acceptance.sh "${arguments[@]}" 2>&1 | tee "$runs/console.txt"
+          code=${PIPESTATUS[0]}
+          python3 -B scripts/acceptance-summary.py --run-dir "$runs" --platform Linux --append-to "$GITHUB_STEP_SUMMARY"
+          exit "$code"
+      # The report, also of a failed run.
+      - if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: acceptance-linux
+          if-no-files-found: warn
+          retention-days: 14
+          path: |
+            ${{ env.ACCEPTANCE_RUNS }}/console.txt
+            ${{ env.ACCEPTANCE_RUNS }}/*/index.html
+            ${{ env.ACCEPTANCE_RUNS }}/*/summary.json
+            ${{ env.ACCEPTANCE_RUNS }}/*/review-flags.tsv
+            ${{ env.ACCEPTANCE_RUNS }}/*/shots/

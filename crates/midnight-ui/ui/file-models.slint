@@ -1,0 +1,82 @@
+export struct FileRow {
+    identity: string,
+    tree-depth: int,
+    // None, unknown, loading, collapsed, expanded, empty, failed.
+    tree-disclosure: int,
+    tree-expanded: bool,
+    tree-error: string,
+    name: string,
+    // The final dot suffix of a file, with the byte offset used by prefix highlighting.
+    thumbnail-stem: string,
+    thumbnail-extension: string,
+    thumbnail-stem-end: int,
+    parent-entry: bool,
+    prefix-end: int,
+    compressed: bool,
+    // An encrypted archive member: a small lock beside its icon.
+    encrypted: bool,
+    browsable-archive: bool,
+    dim-icon: bool,
+    size: string,
+    size-state: int,
+    // Active calculation is independent of retained warning severity.
+    size-running: bool,
+    size-hint: string,
+    warning-revision: string,
+    modified-date: string,
+    modified-time: string,
+    attributes: string,
+    creation-time: string,
+    file-type: string,
+    link-target: string,
+    // A directory link; accessibility announces it as a folder link.
+    folder-link: bool,
+    // A file or directory link with a stored target to show on hover.
+    link: bool,
+    icon: image,
+    // `icon` is a decoded image or video preview: a Thumbnails tile fits it to the
+    // tile's preview box instead of an icon's square.
+    preview: bool,
+    directory: bool,
+    selected: bool,
+    cursor: bool,
+    // Compare directories with subfolders: 1 matches, 2 differs, 3 this panel only,
+    // 4 not verified; 0 nothing to show (`CompareBadge`).
+    compare-mark: int,
+    // What the comparison found for this row, worded when the row is shown: the
+    // badge's tooltip and accessible description.
+    compare-detail: string,
+    color-rule: bool,
+    custom-foreground: bool,
+    foreground: color,
+    custom-background: bool,
+    background: color,
+}
+
+export global FileColumnLayout {
+    public pure function slot(width: length) -> length { return width > 0px ? width + 8px : 0px; }
+
+    // Reserve space for the remaining selected headings before growing this one.
+    public pure function optional-width(minimum: length, preferred: length, room: length, following: length) -> length {
+        return minimum <= 0px || room < root.slot(minimum) ? 0px
+            : min(preferred, max(minimum, room - 8px - following));
+    }
+}
+
+export struct DirectoryLinkTooltip {
+    pane: int,
+    row: string,
+    text: string,
+}
+
+// Captured before Flickable can defer a native touch's child pointer-down.
+export struct TreePress {
+    active: bool,
+    cancelled: bool,
+    control: bool,
+    identity: string,
+    disclosure: int,
+    expanded: bool,
+    context: string,
+    view-mode: int,
+}

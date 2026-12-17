@@ -1,0 +1,47 @@
+[package]
+name = "midnight-ui"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+# All tests/*.rs files are modules of one binary; see tests/integration.rs.
+autotests = false
+
+[features]
+# Native-equivalent input for the acceptance harness's software windows
+# (src/acceptance_seams.rs). Only midnight-acceptance enables it; the application and
+# every other package build without it (docs/developer/scrolling.md).
+acceptance-seams = []
+
+[dependencies]
+midnight-core.workspace = true
+midnight-thumbnail-api = { path = "../../thumbnail-api/midnight-thumbnail-api" }
+midnight-ui-bindings = { path = "../midnight-ui-bindings" }
+midnight-ui-input = { path = "../midnight-ui-input" }
+slint = { workspace = true, features = ["unstable-winit-030"] }
+chrono = { version = "0.4", default-features = false, features = ["std", "clock"] }
+unicode-segmentation = "=1.13.3"
+serde_json.workspace = true
+# Exact pinned internal event observation for embedded tooltip host coordinates.
+i-slint-core = { version = "=1.18.1", default-features = false, features = ["std"] }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_UI_Input_KeyboardAndMouse", "Win32_UI_WindowsAndMessaging", "Win32_Graphics_Gdi", "Win32_System_LibraryLoader"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+x11-dl = "=2.21.0"
+
+[dev-dependencies]
+midnight-engine.workspace = true
+midnight-platform.workspace = true
+tokio.workspace = true
+
+# The Windows tests' directory junctions (the engine's
+# tests/support/checksum_verify_links_windows.rs), set natively without a shell.
+[target.'cfg(windows)'.dev-dependencies]
+midnight-platform-windows = { workspace = true, features = ["test-fixtures"] }
+
+[[test]]
+name = "integration"
+path = "tests/integration.rs"

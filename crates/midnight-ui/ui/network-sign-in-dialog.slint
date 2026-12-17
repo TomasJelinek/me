@@ -1,0 +1,151 @@
+import { HintedActionButton } from "hinted-inputs.slint";
+import { ThemedLineEdit } from "content-controls.slint";
+import { VScrollView } from "scroll-view.slint";
+import { Theme } from "theme.slint";
+import { ErrorNotice } from "error-notice.slint";
+import { DialogHeader } from "dialog-frame.slint";
+import { DialogFooter } from "dialog-footer.slint";
+import { FallbackIcons } from "action-icons.slint";
+
+export global NetworkSignIn {
+    // An empty token means closed. Only callbacks carry typed credentials.
+    in-out property <string> token;
+    in-out property <string> device;
+    in-out property <string> error;
+    callback submit(string, string, string, string);
+    callback dismiss(string);
+}
+
+export component NetworkSignInDialog inherits Rectangle {
+    in property <bool> input-enabled: true;
+    callback submit(string, string, string);
+    callback cancel();
+    callback move-dialog(length, length);
+    // Measure the regular form independently of the available height. The popup
+    // uses this size; a smaller viewport switches to placeholders before clipping
+    // the labelled fields. Font metrics matter as well as control heights.
+    out property <length> natural-height: 32px + header.regular-height + 16px
+        + device-label.preferred-height
+        + 3 * (label-measure.preferred-height + 2px + root.regular-field-height)
+        + 24px + max(Theme.control-height, footer-measure.preferred-height)
+        + (NetworkSignIn.error == "" ? 0px : 8px + root.error-height);
+    private property <length> error-height: max(100px, Theme.font-size * 4);
+    private property <bool> compact: root.width < 400px || root.height + 0.5px < root.natural-height;
+    private property <length> regular-field-height: Theme.dialog-field-height;
+    private property <length> field-height: root.compact ? max(26px, Theme.control-height, Theme.font-size + 12px) : root.regular-field-height;
+    // The focused field with its label, which scrolling keeps in view together. A compact
+    // dialog names its fields by placeholders instead, so that they keep fitting.
+    private property <length> focused-y: password.has-focus ? password-group.y
+        : domain.has-focus ? domain-group.y : username-group.y;
+    private property <length> focused-height: password.has-focus ? password-group.height
+        : domain.has-focus ? domain-group.height : username-group.height;
+    public function begin() {
+        if root.input-enabled { username.focus-value(); }
+    }
+    function submit-fields() {
+        if !root.input-enabled || username.text == "" { return; }
+        let secret = password.text;
+        password.text = "";
+        password.focus-value();
+        root.submit(username.text, domain.text, secret);
+    }
+    function cancel-form() {
+        if !root.input-enabled { return; }
+        password.text = "";
+        root.cancel();
+    }
+    changed focused-y => {
+        body.viewport-y = min(0px, max(-root.focused-y,
+            min(body.viewport-y, body.visible-height - root.focused-y - root.focused-height)));
+    }
+    background: Theme.surface; border-radius: 8px;
+    border-width: 1px; border-color: Theme.active-frame;
+    accessible-role: groupbox;
+    accessible-label: "Network sign-in";
+    label-measure := Text {
+        visible: false; accessible-role: none;
+        text: "Domain (optional)"; font-size: Theme.small-font;
+    }
+    footer-measure := HintedActionButton {
+        visible: false; enabled: false; accessible-role: none;
+        text: "Cancel"; fallback-icon: FallbackIcons.close;
+        minimum-control-height: 32px;
+    }
+    FocusScope {
+        focus-on-tab-navigation: false;
+        key-pressed(event) => {
+            if root.input-enabled && event.text == Key.Escape { root.cancel-form(); return accept; }
+            reject
+        }
+        VerticalLayout {
+            padding: root.compact ? 8px : 16px; spacing: root.compact ? 4px : 8px;
+            header := DialogHeader {
+                title: "Network sign-in";
+                fallback-icon: FallbackIcons.network;
+                compact: root.compact; enabled: root.input-enabled;
+                close => { root.cancel-form(); }
+                dragged(dx, dy) => { root.move-dialog(dx, dy); }
+            }
+            body := VScrollView {
+                min-height: 0px; vertical-stretch: 1;
+                VerticalLayout {
+                    spacing: root.compact ? 4px : 8px; alignment: start;
+                    device-label := Text {
+                        text: "Sign in to " + NetworkSignIn.device;
+                        color: Theme.text; font-size: Theme.font-size; overflow: elide;
+                        accessible-role: text;
+                    }
+                    username-group := VerticalLayout {
+                        spacing: 2px;
+                        if !root.compact : Text { text: "Username"; color: Theme.secondary-text; font-size: Theme.small-font; accessible-role: none; }
+                        username := ThemedLineEdit {
+                            enabled: root.input-enabled; clear-button: true; accessible-label: "Username";
+                            placeholder-text: root.compact ? "Username" : "";
+                            min-width: 0px; control-height: root.field-height;
+                            accepted => { password.focus-value(); }
+                        }
+                    }
+                    password-group := VerticalLayout {
+                        spacing: 2px;
+                        if !root.compact : Text { text: "Password"; color: Theme.secondary-text; font-size: Theme.small-font; accessible-role: none; }
+                        password := ThemedLineEdit {
+                            enabled: root.input-enabled; clear-button: true; accessible-label: "Password";
+                            placeholder-text: root.compact ? "Password" : "";
+                            accessible-description: NetworkSignIn.error;
+                            input-type: InputType.password; protected-value: true;
+                            min-width: 0px; control-height: root.field-height;
+                            accepted => { root.submit-fields(); }
+                        }
+                    }
+                    domain-group := VerticalLayout {
+                        spacing: 2px;
+                        if !root.compact : Text { text: "Domain (optional)"; color: Theme.secondary-text; font-size: Theme.small-font; accessible-role: none; }
+                        domain := ThemedLineEdit {
+                            enabled: root.input-enabled; clear-button: true; accessible-label: "Domain (optional)";
+                            placeholder-text: root.compact ? "Domain (optional)" : "";
+                            min-width: 0px; control-height: root.field-height;
+                            accepted => { root.submit-fields(); }
+                        }
+                    }
+                    // Under the fields, as in Archive password: the fields keep their place.
+                    if NetworkSignIn.error != "": ErrorNotice {
+                        text: NetworkSignIn.error;
+                        preferred-notice-height: root.error-height;
+                    }
+                }
+            }
+            footer := DialogFooter {
+                compact-height: root.compact;
+                dismiss-enabled: root.input-enabled;
+                dismiss => { root.cancel-form(); }
+                HintedActionButton {
+                    text: "Sign in"; primary: true;
+                    enabled: root.input-enabled && username.text != "";
+                    min-width: 72px; min-height: Theme.control-height;
+                    hint: "Connect to this network device. Its other shares and folders use this sign-in until Midnight Explorer closes.";
+                    clicked => { root.submit-fields(); }
+                }
+            }
+        }
+    }
+}

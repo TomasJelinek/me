@@ -1,0 +1,26 @@
+name: midnight-explorer
+title: Midnight Explorer
+version: '@VERSION@'
+summary: Two-panel desktop file manager
+description: |
+  Midnight Explorer pairs two independent panels with tabs, verified Copy and Move,
+  internal viewers, archives browsed as folders, Find, comparison tools and checksums.
+license: GPL-3.0-only
+base: core24
+architectures:
+  - amd64
+confinement: classic
+grade: stable
+apps:
+  midnight-explorer:
+    command: opt/midnight-explorer/midnight-explorer
+    common-id: io.github.TomasJelinek.MidnightExplorer
+    environment:
+      MIDNIGHT_DESKTOP_ENTRY: '0'
+links:
+  website:
+    - https://github.com/TomasJelinek/fm
+  source-code:
+    - https://github.com/TomasJelinek/fm
+  issues:
+    - https://github.com/TomasJelinek/fm/issues

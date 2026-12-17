@@ -1,0 +1,205 @@
+import { Theme } from "theme.slint";
+import { HintedActionButton } from "hinted-inputs.slint";
+import { ActionCaptionMeasure, FallbackIcons } from "action-icons.slint";
+
+// One action of a dialog footer that lets `DialogFooter` fit its actions.
+export struct FooterAction {
+    text: string,
+    fallback-icon: image,
+    // The tooltip, also the accessible description (it says why an action is disabled).
+    hint: string,
+    enabled: bool,
+    primary: bool,
+    // 0: keeps its caption until every other action shows its glyph alone. Otherwise the
+    // order in which the action shows its glyph alone when the footer is too narrow: 1
+    // first, then 2, and so on (equal ranks together).
+    drop: int,
+    // Not offered now (the dialog's state): no button.
+    hidden: bool,
+}
+
+// The actions of a footer, every one a button in their order and 8 px apart, never in a
+// menu: as the footer narrows, buttons show their glyphs alone instead of their captions.
+// The fit is computed from each caption's measured width, as `ActionButton` lays it out
+// (12 px padding, the glyph and 4 px before the caption, 12 px padding), so a button is
+// never cut and never scrolled. Each step below is taken only when the row does not fit
+// after the one before it (`level`), on every platform and with any font:
+//   0  every action shows its caption;
+//   1  the actions of rank 1 and up show their glyphs alone: rank 1 first, then 2, and so
+//      on;
+//   2  the rank 0 actions show their glyphs alone too;
+//   3  the dismiss button shows its glyph alone too (`compact-dismiss`: `DialogFooter`
+//      passes the room beside its glyph as `compact-room`);
+//   4  only in a footer narrower than its glyphs, the actions of rank 1 and up leave the
+//      row in their rank order, so that no button is ever cut; the rank 0 actions and the
+//      dismiss button stay.
+// A button that shows its glyph alone keeps its caption as its accessible name and on the
+// first line of its tooltip, so the actions of one footer need glyphs of their own; an
+// action without a glyph keeps its caption. At most eight actions.
+export component FooterActions inherits Rectangle {
+    in property <[FooterAction]> actions;
+    // The width the row may take beside the dismiss button with its caption, and beside it
+    // showing its glyph alone; the row's last button ends at the right edge.
+    in property <length> room;
+    in property <length> compact-room;
+    in property <bool> compact-controls;
+    // An action was chosen, by its index in `actions`.
+    callback activated(int);
+    // The button of the row that had the keyboard left it: a footer narrower than its
+    // glyphs took it out (level 4), or the dialog's state hid the focused action. Slint
+    // 1.18.1 keeps such a removed item as the window's focus and delivers no key to it,
+    // not even Escape, so the owner gives the keyboard to a control that stays
+    // (`DialogFooter`: its dismiss button).
+    callback keyboard-left();
+    // The row's button that has the keyboard: an action's slot, -1 for none. The buttons
+    // report each change as it happens; a removed button reports nothing, so its slot
+    // stays here until the check below hands the keyboard on.
+    private property <int> keyboard-slot: -1;
+    function keyboard-moved(slot: int, gained: bool) {
+        if gained { root.keyboard-slot = slot; }
+        else if root.keyboard-slot == slot { root.keyboard-slot = -1; }
+    }
+    private property <bool> keyboard-gone: root.keyboard-slot >= 0 && !root.kept(root.keyboard-slot, root.removed);
+    changed keyboard-gone => {
+        if !root.keyboard-gone { return; }
+        root.keyboard-slot = -1;
+        root.keyboard-left();
+    }
+    // How many actions show as buttons, and how many of those show their glyphs alone.
+    out property <int> shown: root.count-kept(root.removed);
+    out property <int> glyphs: root.count-glyphs(root.glyphed, root.removed);
+    // Whether the dismiss button needs to show its glyph alone.
+    out property <bool> compact-dismiss: root.glyphed >= 9 && !root.fits(9);
+    // Every action as its glyph alone, with the gaps between them (not before the first):
+    // the narrowest row that keeps them all. It does not depend on the room.
+    out property <length> glyph-row-width: max(0px, root.row-width(9, 0) - 8px);
+    // Each action's button and the gap before it; the gap before the first is outside
+    // the buttons, at the left end.
+    preferred-width: row.preferred-width;
+    min-width: row.min-width;
+    max-width: row.preferred-width;
+    // Captions, measured as the buttons draw them.
+    private property <length> caption-0: m0.preferred-width;
+    private property <length> caption-1: m1.preferred-width;
+    private property <length> caption-2: m2.preferred-width;
+    private property <length> caption-3: m3.preferred-width;
+    private property <length> caption-4: m4.preferred-width;
+    private property <length> caption-5: m5.preferred-width;
+    private property <length> caption-6: m6.preferred-width;
+    private property <length> caption-7: m7.preferred-width;
+    m0 := ActionCaptionMeasure { text: root.caption(0); primary: root.is-primary(0); }
+    m1 := ActionCaptionMeasure { text: root.caption(1); primary: root.is-primary(1); }
+    m2 := ActionCaptionMeasure { text: root.caption(2); primary: root.is-primary(2); }
+    m3 := ActionCaptionMeasure { text: root.caption(3); primary: root.is-primary(3); }
+    m4 := ActionCaptionMeasure { text: root.caption(4); primary: root.is-primary(4); }
+    m5 := ActionCaptionMeasure { text: root.caption(5); primary: root.is-primary(5); }
+    m6 := ActionCaptionMeasure { text: root.caption(6); primary: root.is-primary(6); }
+    m7 := ActionCaptionMeasure { text: root.caption(7); primary: root.is-primary(7); }
+    pure function is-primary(index: int) -> bool {
+        return index < root.actions.length && root.actions[index].primary;
+    }
+    pure function caption(index: int) -> string {
+        return index < root.actions.length ? root.actions[index].text : "";
+    }
+    // The glyph `ActionButtonContent` draws for a caption, when it draws one.
+    pure function has-glyph(text: string, icon: image) -> bool {
+        return text == "Close" || icon.width > 0 || FallbackIcons.for-label(text).width > 0;
+    }
+    pure function button-width(text: string, icon: image, caption: length) -> length {
+        return max(32px, 24px + ceil(caption / 1px) * 1px
+            + (root.has-glyph(text, icon) ? Theme.icon-size + (text != "" ? 4px : 0px) : 0px));
+    }
+    pure function measured(index: int) -> length {
+        return index >= root.actions.length ? 0px
+            : root.button-width(root.actions[index].text, root.actions[index].fallback-icon,
+                index == 0 ? root.caption-0 : index == 1 ? root.caption-1 : index == 2 ? root.caption-2
+                : index == 3 ? root.caption-3 : index == 4 ? root.caption-4 : index == 5 ? root.caption-5
+                : index == 6 ? root.caption-6 : root.caption-7);
+    }
+    // A button showing its glyph alone, as a compact `ActionButton` lays it out (4 px
+    // padding each side): six of them and Close's fit Find's 320 px minimum.
+    private property <length> glyph-button: max(32px, 8px + Theme.icon-size);
+    pure function glyph-action(index: int) -> bool {
+        return index < root.actions.length
+            && root.has-glyph(root.actions[index].text, root.actions[index].fallback-icon);
+    }
+    // Whether action `index` shows its glyph alone when the ranks 1 to `glyphed` do (with
+    // `glyphed` 9, every action that has a glyph does).
+    pure function as-glyph(index: int, glyphed: int) -> bool {
+        return root.glyph-action(index)
+            && (glyphed >= 9 || (root.actions[index].drop > 0 && root.actions[index].drop <= glyphed));
+    }
+    // Whether action `index` is a button when the ranks 1 to `removed` left the row.
+    pure function kept(index: int, removed: int) -> bool {
+        return index >= 0 && index < root.actions.length && index < 8 && !root.actions[index].hidden
+            && (root.actions[index].drop <= 0 || root.actions[index].drop > removed);
+    }
+    pure function count-kept(removed: int) -> int {
+        return (root.kept(0, removed) ? 1 : 0) + (root.kept(1, removed) ? 1 : 0) + (root.kept(2, removed) ? 1 : 0)
+            + (root.kept(3, removed) ? 1 : 0) + (root.kept(4, removed) ? 1 : 0) + (root.kept(5, removed) ? 1 : 0)
+            + (root.kept(6, removed) ? 1 : 0) + (root.kept(7, removed) ? 1 : 0);
+    }
+    pure function glyph-kept(index: int, glyphed: int, removed: int) -> int {
+        return root.kept(index, removed) && root.as-glyph(index, glyphed) ? 1 : 0;
+    }
+    pure function count-glyphs(glyphed: int, removed: int) -> int {
+        return root.glyph-kept(0, glyphed, removed) + root.glyph-kept(1, glyphed, removed)
+            + root.glyph-kept(2, glyphed, removed) + root.glyph-kept(3, glyphed, removed)
+            + root.glyph-kept(4, glyphed, removed) + root.glyph-kept(5, glyphed, removed)
+            + root.glyph-kept(6, glyphed, removed) + root.glyph-kept(7, glyphed, removed);
+    }
+    pure function slot(index: int, glyphed: int, removed: int) -> length {
+        return !root.kept(index, removed) ? 0px
+            : (root.as-glyph(index, glyphed) ? root.glyph-button : root.measured(index)) + 8px;
+    }
+    // The row's width: every button with the 8 px gap before it.
+    pure function row-width(glyphed: int, removed: int) -> length {
+        return root.slot(0, glyphed, removed) + root.slot(1, glyphed, removed) + root.slot(2, glyphed, removed)
+            + root.slot(3, glyphed, removed) + root.slot(4, glyphed, removed) + root.slot(5, glyphed, removed)
+            + root.slot(6, glyphed, removed) + root.slot(7, glyphed, removed);
+    }
+    // The gap before the first button may lie outside the room.
+    pure function fits(glyphed: int) -> bool {
+        return root.row-width(glyphed, 0) <= root.room + 8px + 0.01px;
+    }
+    pure function fits-compact(removed: int) -> bool {
+        return root.row-width(9, removed) <= root.compact-room + 8px + 0.01px;
+    }
+    // The fewest ranks that show their glyphs alone for the row to fit; 9 when the rank 0
+    // actions must too.
+    private property <int> glyphed: root.fits(0) ? 0 : root.fits(1) ? 1 : root.fits(2) ? 2 : root.fits(3) ? 3
+        : root.fits(4) ? 4 : root.fits(5) ? 5 : root.fits(6) ? 6 : root.fits(7) ? 7 : root.fits(8) ? 8 : 9;
+    // Level 4: the fewest ranks that leave the row for its glyphs to fit beside the
+    // dismiss glyph.
+    private property <int> removed: !root.compact-dismiss || root.fits-compact(0) ? 0
+        : root.fits-compact(1) ? 1 : root.fits-compact(2) ? 2 : root.fits-compact(3) ? 3
+        : root.fits-compact(4) ? 4 : root.fits-compact(5) ? 5 : root.fits-compact(6) ? 6
+        : root.fits-compact(7) ? 7 : 8;
+    row := HorizontalLayout {
+        x: 0px; y: 0px; height: root.height;
+        spacing: 0px;
+        // Eight fixed slots, not one per element of `actions`: a dialog builds its list
+        // anew whenever any state in it changes (a streamed result, the cursor), and a
+        // repeater over that list would recreate every button then, dropping the keyboard
+        // focus. Each button reads its action's current state, so an activation never acts
+        // on a state older than the dialog's.
+        for index in 8: HorizontalLayout {
+            padding-left: root.kept(index, root.removed) ? 8px : 0px;
+            if root.kept(index, root.removed): HintedActionButton {
+                minimum-control-height: root.compact-controls ? 0px : 32px;
+                vertical-padding: root.compact-controls && !Theme.touch ? 4px : 5px;
+                height: root.height;
+                text: root.actions[index].text; fallback-icon: root.actions[index].fallback-icon;
+                glyph-only: root.as-glyph(index, root.glyphed);
+                compact: self.glyph-only;
+                width: self.glyph-only ? root.glyph-button : root.measured(index);
+                hint: root.actions[index].hint;
+                // Screen readers get the hint too (it also says why an action is disabled).
+                accessible-description: root.actions[index].hint;
+                enabled: root.actions[index].enabled; primary: root.actions[index].primary;
+                clicked => { root.activated(index); }
+                focus-moved(gained) => { root.keyboard-moved(index, gained); }
+            }
+        }
+    }
+}

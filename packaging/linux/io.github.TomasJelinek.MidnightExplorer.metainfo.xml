@@ -1,0 +1,40 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- AppStream metadata of the .deb, .rpm and AppImage packages (scripts/package-linux.py
+     adds the release element of the packaged version). -->
+<component type="desktop-application">
+  <id>io.github.TomasJelinek.MidnightExplorer</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>GPL-3.0-or-later</project_license>
+  <name>Midnight Explorer</name>
+  <summary>Dual-pane file manager</summary>
+  <developer id="io.github.tomasjelinek">
+    <name>Tomas Jelinek</name>
+  </developer>
+  <description>
+    <p>
+      Midnight Explorer is a fast, keyboard-friendly two-panel file manager. It pairs two
+      independent panels with tabs, internal viewers, verified Copy and Move, archives
+      browsed as folders, Find, comparison tools and checksums.
+    </p>
+    <ul>
+      <li>Copy and Move that read every copied file back and compare it</li>
+      <li>Viewers for text, source code, Markdown, images, PDF and HTML</li>
+      <li>ZIP, TAR, 7z and compressed archives browsed as folders</li>
+      <li>Find, file and folder comparison, and checksums</li>
+      <li>Network Neighborhood for the local network and SMB shares</li>
+    </ul>
+  </description>
+  <launchable type="desktop-id">io.github.TomasJelinek.MidnightExplorer.desktop</launchable>
+  <url type="homepage">https://github.com/TomasJelinek/fm</url>
+  <url type="bugtracker">https://github.com/TomasJelinek/fm/issues</url>
+  <url type="vcs-browser">https://github.com/TomasJelinek/fm</url>
+  <categories>
+    <category>System</category>
+    <category>FileTools</category>
+    <category>FileManager</category>
+  </categories>
+  <provides>
+    <binary>midnight-explorer</binary>
+  </provides>
+  <content_rating type="oars-1.1"/>
+</component>

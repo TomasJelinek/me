@@ -1,0 +1,104 @@
+import { ThemeColors, ThemePalettes } from "theme-palettes.slint";
+
+// Semantic application colors and geometry. Native widgets follow Palette's
+// explicit light/dark scheme; file icons keep their original host colors.
+export global Theme {
+    in-out property <int> scheme: 0;
+    in-out property <int> density: 0;
+    in-out property <string> font-family;
+    // One application default for every client area; native titlebars remain OS-owned.
+    out property <string> effective-font-family: font-family != "" ? font-family : "Segoe UI";
+    in-out property <int> desktop-font-size: 12;
+    in-out property <int> touch-font-size: 15;
+    private property <ThemeColors> palette: ThemePalettes.colors(scheme);
+    out property <bool> light: palette.light;
+    out property <bool> touch: density == 1;
+    out property <color> window-background: palette.window-background;
+    out property <color> pane-background: palette.pane-background;
+    out property <color> alternate-row: palette.alternate-row;
+    out property <color> surface: palette.surface;
+    out property <color> secondary-surface: palette.secondary-surface;
+    out property <color> header: palette.header;
+    out property <color> active-header: palette.active-header;
+    out property <color> frame: palette.frame;
+    out property <color> active-frame: palette.active-frame;
+    // The resting border of a text field on the window background: 3:1 against it.
+    out property <color> input-border: palette.input-border;
+    out property <color> hover: palette.hover;
+    out property <color> text: palette.text;
+    out property <color> strong-text: palette.strong-text;
+    out property <color> secondary-text: palette.secondary-text;
+    out property <color> muted-text: palette.muted-text;
+    out property <float> disabled-toolbar-opacity: 0.40;
+    out property <color> pending-size: palette.pending-size;
+    out property <color> accent: palette.accent;
+    out property <color> directory-text: palette.directory-text;
+    out property <color> selected-text: palette.selected-text;
+    out property <color> search-match: palette.search-match;
+    out property <color> compression-mark: palette.compression-mark;
+    out property <color> cursor-background: palette.cursor-background;
+    out property <color> inactive-cursor: palette.inactive-cursor;
+    out property <color> selected-background: palette.selected-background;
+    out property <color> selected-edge: palette.selected-edge;
+    out property <color> cursor-edge: palette.cursor-edge;
+    out property <color> error-background: palette.error-background;
+    out property <color> error-text: palette.error-text;
+    // Selected text in fields and content views; the inactive pair while the window is
+    // inactive (a field without focus keeps a selection only then).
+    out property <color> selection-background: palette.selection-background;
+    out property <color> selection-text: palette.selection-text;
+    out property <color> inactive-selection-background: palette.inactive-selection-background;
+    out property <color> inactive-selection-text: palette.inactive-selection-text;
+    // The height of one line of text in the application font at `font-size`, in whole
+    // pixels, as the window's ThemeLineProbe measures it. Fonts differ in line height (on
+    // Linux fontconfig substitutes the system default for Segoe UI), so the heights below
+    // also hold one such line; 0 where no probe is placed leaves them as they are.
+    in-out property <length> text-line;
+    out property <length> row-height: max(touch ? 40px : 22px, font-size + (touch ? 12px : 8px));
+    out property <length> control-height: max(touch ? 40px : 24px, font-size + (touch ? 14px : 10px), text-line);
+    out property <length> dialog-field-height: max(32px, control-height, font-size + 12px);
+    out property <length> tab-width: min(220px, max(110px, font-size * 8 + tool-width));
+    out property <length> tool-width: touch ? 40px : 26px;
+    out property <length> toolbar-height: max(touch ? 48px : 34px, control-height + (touch ? 8px : 10px));
+    out property <length> path-height: max(touch ? 48px : 32px, control-height + 8px);
+    out property <length> column-height: max(touch ? 40px : 24px, small-font + 10px);
+    out property <length> status-height: max(touch ? 36px : 24px, ceil(small-font * 1.5 / 1px) * 1px + 2px);
+    out property <length> command-height: bottom-height;
+    out property <length> bottom-height: max(touch ? 40px : 22px, font-size + (touch ? 12px : 8px));
+    out property <length> window-padding: touch ? 10px : 6px;
+    out property <length> gap: touch ? 6px : 4px;
+    out property <length> control-padding: touch ? 6px : 3px;
+    out property <length> font-size: (touch ? touch-font-size : desktop-font-size) * 1px;
+    out property <length> small-font: max(8px, font-size - (touch ? 2px : 1px));
+    out property <length> hint-font: max(8px, font-size - (touch ? 3px : 1px));
+    // A glyph's box is this size rounded to whole device pixels where the glyph is drawn
+    // (`round(Theme.icon-size / 1phx) * 1phx`; a global cannot convert to device pixels):
+    // an SVG drawn into a fractional box is resampled.
+    out property <length> icon-size: touch ? 20px : 14px;
+    // Snap in window coordinates since a toolbar or scroll offset can be fractional.
+    pure public function snap-icon-offset(origin: length, offset: length, pixel: length) -> length {
+        return round((origin + offset) / pixel) * pixel - origin;
+    }
+    // Grow artwork inside the existing control and row bounds.
+    // Fill the existing row, preserving one logical pixel on either edge.
+    out property <length> file-icon-size: row-height - 2px;
+    out property <length> location-icon-size: touch ? 26px : 20px;
+    // A whole size: an image is resampled to a fractional box, and an SVG is
+    // rasterized at the truncated size and then stretched.
+    out property <length> picker-location-icon-size: 20px;
+}
+
+component ThemeLineTarget {
+    in-out property <length> line <=> Theme.text-line;
+}
+
+// Measures Theme.text-line: one line of the application font at the theme's font size.
+// Every window places one; it draws nothing and takes no room.
+export component ThemeLineProbe {
+    width: 0px; height: 0px;
+    sample := Text {
+        visible: false; accessible-role: none;
+        text: "Xg"; font-family: Theme.effective-font-family; font-size: Theme.font-size;
+    }
+    ThemeLineTarget { line: ceil(sample.preferred-height / 1px) * 1px; }
+}

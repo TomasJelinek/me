@@ -1,0 +1,49 @@
+import { Theme } from "theme.slint";
+
+// A column's sort heading: a Tab stop that Return or Space sorts by, with a hover
+// fill and a focus frame. A click sorts and leaves the keyboard where it was.
+export component SortHeading inherits Rectangle {
+    in property <string> title;
+    in property <bool> sorted;
+    in property <bool> descending;
+    in property <bool> align-right;
+    // The width its caption needs with a sort arrow, in whole device pixels: a column at
+    // least this wide shows its heading whole, sorted or not.
+    out property <length> needed-width: ceil(caption-measure.preferred-width / 1phx) * 1phx;
+    callback sort();
+    // The heading took the keyboard: the table scrolls it into view.
+    callback focused();
+    background: area.has-hover ? Theme.hover : transparent;
+    // The caption is drawn over the frame, so the frame never cuts a glyph.
+    border-width: focus.has-focus ? 2px : 0px;
+    border-color: Theme.active-frame;
+    accessible-role: button;
+    accessible-label: "Sort by " + root.title;
+    accessible-value: root.sorted ? (root.descending ? "Descending" : "Ascending") : "Not sorted";
+    accessible-action-default => { root.sort(); }
+    forward-focus: focus;
+    Text {
+        x: 0px; y: 0px; width: parent.width; height: parent.height;
+        text: root.title + (root.sorted ? (root.descending ? " ↓" : " ↑") : "");
+        color: root.sorted ? Theme.accent : Theme.secondary-text;
+        font-size: Theme.small-font; font-weight: 600;
+        vertical-alignment: center; horizontal-alignment: root.align-right ? right : left;
+        overflow: elide;
+    }
+    caption-measure := Text {
+        visible: false; accessible-role: none;
+        text: root.title + " ↓"; font-size: Theme.small-font; font-weight: 600;
+    }
+    focus := FocusScope {
+        focus-on-click: false;
+        changed has-focus => { if self.has-focus { root.focused(); } }
+        key-pressed(event) => {
+            if !event.modifiers.control && !event.modifiers.alt && !event.modifiers.meta
+                && (event.text == Key.Return || event.text == Key.Space) {
+                root.sort(); return accept;
+            }
+            reject
+        }
+        area := TouchArea { clicked => { root.sort(); } }
+    }
+}
