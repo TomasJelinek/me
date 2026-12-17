@@ -1,0 +1,148 @@
+import { WrappingCheckBox } from "wrapping-check-box.slint";
+import { HintedActionButton, HintedComboBox, HintedLineEdit } from "hinted-inputs.slint";
+import { VScrollView } from "scroll-view.slint";
+import { Theme } from "theme.slint";
+import { ErrorNotice } from "error-notice.slint";
+import { DialogHeader } from "dialog-frame.slint";
+import { DialogFooter } from "dialog-footer.slint";
+import { FallbackIcons } from "action-icons.slint";
+
+// Shared panel visibility choices and the Select/Deselect by mask dialog.
+export global PanelChoices {
+    in-out property <bool> show-hidden-files: true;
+    callback show-hidden-files-changed(bool);
+    // Every other row of the panels' lists is shaded (Options › General).
+    in-out property <bool> striped-rows: true;
+    callback striped-rows-changed(bool);
+    in-out property <bool> show-attributes-column: false;
+    in-out property <bool> show-creation-time-column: false;
+    in-out property <bool> show-file-type-column: false;
+    in-out property <bool> show-link-target-column: false;
+    callback detailed-column-toggled(int);
+    // An empty token means the mask dialog is closed; each opening has a new one.
+    in-out property <string> mask-token;
+    in-out property <bool> mask-select: true;
+    in-out property <int> mask-mode;
+    in-out property <bool> mask-case-sensitive;
+    in-out property <string> mask-pattern;
+    in-out property <bool> mask-folders;
+    in-out property <string> mask-error;
+    callback mask-apply(string, int, string, bool, bool);
+    callback mask-dismiss(string);
+}
+
+// Select files (keypad +) or Deselect files (keypad −) by pattern.
+export component MaskSelectionDialog inherits Rectangle {
+    in property <bool> input-enabled: true;
+    callback apply(int, string, bool, bool);
+    callback cancel();
+    callback move-dialog(length, length);
+    public function begin() {
+        mode.current-index = PanelChoices.mask-mode;
+        names.checked = PanelChoices.mask-case-sensitive;
+        pattern.text = PanelChoices.mask-pattern;
+        folders.checked = PanelChoices.mask-folders;
+        if root.input-enabled { pattern.focus-value(); pattern.select-all(); }
+    }
+    function submit() {
+        root.apply(mode.current-index, pattern.text, names.checked, folders.checked);
+    }
+    pure function outside-body(top: length, height: length) -> bool {
+        return top + body.content-y + height <= 0px || top + body.content-y >= body.visible-height;
+    }
+    // When scrolling or a resize hides the focused control, Slint drops its focus
+    // before delivering the next key. Keep Escape reachable through the fixed footer.
+    private property <bool> focused-control-clipped:
+        (mode.has-focus && root.outside-body(mode.y, mode.height))
+        || (pattern.has-focus && root.outside-body(pattern.y, pattern.height))
+        || (names.has-focus && root.outside-body(names.y, names.height))
+        || (folders.has-focus && root.outside-body(folders.y, folders.height));
+    changed focused-control-clipped => {
+        if root.input-enabled && root.focused-control-clipped { footer.focus-dismiss(); }
+    }
+    private property <bool> compact: root.height < 240px;
+    private property <length> field-height: max(32px, Theme.control-height);
+    background: Theme.surface; border-radius: 8px;
+    border-width: 1px; border-color: Theme.active-frame;
+    accessible-role: groupbox;
+    accessible-label: PanelChoices.mask-select ? "Select files" : "Deselect files";
+    FocusScope {
+        // A key router, not a Tab stop.
+        focus-on-tab-navigation: false;
+        key-pressed(event) => {
+            if root.input-enabled && event.text == Key.Escape { root.cancel(); return accept; }
+            reject
+        }
+        VerticalLayout {
+            padding: root.compact ? 8px : 16px; spacing: root.compact ? 4px : 8px;
+            DialogHeader {
+                available-height: root.height;
+                title: PanelChoices.mask-select ? "Select files" : "Deselect files";
+                fallback-icon: PanelChoices.mask-select ? FallbackIcons.done : FallbackIcons.close;
+                compact: root.compact; enabled: root.input-enabled;
+                close => { root.cancel(); }
+                dragged(dx, dy) => { root.move-dialog(dx, dy); }
+            }
+            // The header and the footer stay; the rest scrolls where the dialog is short
+            // (320 × 200 with touch density or large fonts), as in Compare directories.
+            body := VScrollView {
+                scrollbar-room: root.compact ? 6px : 14px;
+                min-height: 0px; vertical-stretch: 1;
+                // A body too short for the field opens scrolled to it, and follows a resize
+                // until the user scrolls: the field has the keyboard, and Slint 1.18.1 sends
+                // no key to a focused control scrolled out of view, Escape included.
+                viewport-y: min(0px, self.visible-height - pattern.y - pattern.height);
+                VerticalLayout {
+                    spacing: root.compact ? 4px : 8px; alignment: start;
+                    Text {
+                        text: PanelChoices.mask-select ? "Select the shown entries that match:"
+                            : "Deselect the shown entries that match:";
+                        color: Theme.text; font-size: Theme.font-size; wrap: word-wrap;
+                    }
+                    mode := HintedComboBox {
+                        model: ["Masks", "Regex", "Expression"];
+                        enabled: root.input-enabled; min-height: Theme.control-height;
+                        accessible-label: "Selection mode";
+                        hint: "Masks and Regex match names. Expression tests captured metadata.";
+                    }
+                    pattern := HintedLineEdit {
+                        enabled: root.input-enabled;
+                        accessible-label: mode.current-index == 0 ? "Selection mask" : "Selection pattern";
+                        min-height: root.field-height; preferred-height: root.field-height;
+                        min-width: 0px; horizontal-stretch: 1; vertical-stretch: 0;
+                        placeholder-text: mode.current-index == 2 ? "kind = file and size >= 10MiB"
+                            : mode.current-index == 1 ? "\\.(txt|md)$" : "*.txt;*.md";
+                        accepted => { root.submit(); }
+                        hint: mode.current-index == 2 ? "Typed expression, for example kind = file and size >= 10MiB. Uses captured metadata."
+                                : mode.current-index == 1 ? "Rust regular expression syntax. A match anywhere in the filename counts. Use ^ and $ for a whole name."
+                                : "Masks: * matches any text, ? one character, ; separates masks, | starts exclusions, ;; means a literal semicolon. Example: *.txt;*.md|draft*.";
+                    }
+                    names := WrappingCheckBox {
+                        text: "Case sensitive"; enabled: root.input-enabled;
+                        min-height: Theme.control-height;
+                        hint: "Compare Unicode letters with exact case.";
+                    }
+                    folders := WrappingCheckBox {
+                        text: "Include folders"; enabled: root.input-enabled;
+                        min-height: Theme.control-height;
+                        hint: "Matching folders change too. Keypad * then inverts folders as well as files.";
+                    }
+                    if PanelChoices.mask-error != "": ErrorNotice {
+                        dismissed => { footer.focus-dismiss(); }
+                        text: PanelChoices.mask-error; }
+                }
+            }
+            footer := DialogFooter {
+                compact-height: root.compact;
+                dismiss-enabled: root.input-enabled;
+                dismiss => { root.cancel(); }
+                HintedActionButton {
+                    text: "OK"; primary: true; enabled: root.input-enabled;
+                    min-width: 72px; min-height: Theme.control-height;
+                    hint: PanelChoices.mask-select ? "Select the matching entries (Enter)." : "Deselect the matching entries (Enter).";
+                    clicked => { root.submit(); }
+                }
+            }
+        }
+    }
+}

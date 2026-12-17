@@ -1,0 +1,203 @@
+import { ActionButton } from "action-icons.slint";
+import { HintedLineEdit, HintedComboBox, HintedActionButton } from "hinted-inputs.slint";
+import { ArgumentEditor } from "argument-editor.slint";
+import { Theme } from "theme.slint";
+import { ErrorNotice } from "error-notice.slint";
+import { WrappingCheckBox } from "wrapping-check-box.slint";
+import { ListHeader } from "list-header.slint";
+import { RulePriorityList } from "rule-priority-list.slint";
+
+export struct EditorOptionsDraft {
+    executable: string, arguments: string, use-default: bool,
+    enabled: bool, mode: int, expression: string, case-sensitive: bool,
+    working-directory: string,
+}
+export global EditorOptionsView {
+    in-out property <EditorOptionsDraft> draft;
+    in property <[string]> argument-rows;
+    in property <[string]> labels;
+    in property <int> selected: -1;
+    in property <int> rule-count;
+    in property <int> rule-limit: 64;
+    in property <string> argument-context;
+    in property <string> argument-revision;
+    in property <string> revision;
+    in property <string> default-label;
+    in-out property <bool> dirty;
+    in property <bool> busy;
+    in property <string> error;
+    callback select(int);
+    callback action(int);
+    callback reorder(int, int);
+    callback edit(EditorOptionsDraft);
+    callback argument(int, int, string);
+    callback reorder-argument(int, int);
+    callback duplicate-argument(int);
+    callback browse();
+    callback browse-directory();
+    callback discard();
+}
+
+export component EditorOptions inherits VerticalLayout {
+    callback error-dismissed();
+    in property <bool> narrow;
+    in property <length> viewport-left;
+    in property <length> viewport-top;
+    in property <length> viewport-width;
+    in property <length> viewport-height;
+    private property <bool> rule-selected: EditorOptionsView.selected >= 0
+        && EditorOptionsView.selected < EditorOptionsView.rule-count;
+    spacing: 8px; alignment: start;
+    ListHeader {
+        title: "Editor rules";
+        hint: "F4 uses the first enabled rule matching the filename. The fallback handles other files.";
+        enabled: !EditorOptionsView.busy;
+        can-add: EditorOptionsView.rule-count < EditorOptionsView.rule-limit;
+        show-remove: false;
+        show-move: false;
+        action-labels: ["Add editor rule"];
+        action-hints: ["Add a custom editor rule (Insert)"];
+        action(index) => { EditorOptionsView.action(index); }
+    }
+    RulePriorityList {
+        list-name: "Editor rules";
+        rule-name: "editor rule";
+        labels: EditorOptionsView.labels;
+        selected: EditorOptionsView.selected;
+        rule-count: EditorOptionsView.rule-count;
+        enabled: !EditorOptionsView.busy;
+        can-add: EditorOptionsView.rule-count < EditorOptionsView.rule-limit;
+        revision: EditorOptionsView.revision;
+        max-visible-rows: 4;
+        viewport-left: root.viewport-left;
+        viewport-top: root.viewport-top;
+        viewport-width: root.viewport-width;
+        viewport-height: root.viewport-height;
+        select(row) => { EditorOptionsView.select(row); }
+        action(operation) => { EditorOptionsView.action(operation); }
+        reorder(from, to) => { EditorOptionsView.reorder(from, to); }
+    }
+    Text {
+        text: "First enabled match wins. Fallback handles all other files.";
+        color: Theme.secondary-text; font-size: Theme.small-font; wrap: word-wrap;
+    }
+    if root.rule-selected : VerticalLayout {
+        spacing: 6px; alignment: start;
+        WrappingCheckBox {
+            text: "Enable this rule"; checked <=> EditorOptionsView.draft.enabled;
+            hint: "Disabled rules are kept in the list but skipped when choosing an editor.";
+            toggled => { EditorOptionsView.edit(EditorOptionsView.draft); }
+        }
+        GridLayout {
+            spacing: 6px;
+            HintedComboBox {
+                row: 0; col: 0;
+                model: ["Wildcards", "Regex"];
+                current-index <=> EditorOptionsView.draft.mode;
+                accessible-label: "Editor matching mode";
+                hint: "Match the filename using wildcard masks or a regular expression.";
+                selected => { EditorOptionsView.edit(EditorOptionsView.draft); }
+            }
+            HintedLineEdit {
+                row: root.narrow ? 1 : 0; col: root.narrow ? 0 : 1;
+                text <=> EditorOptionsView.draft.expression;
+                accessible-label: "Editor filename pattern";
+                placeholder-text: EditorOptionsView.draft.mode == 0 ? "*.txt;*.md" : "\\.(txt|md)$";
+                hint: EditorOptionsView.draft.mode == 0
+                    ? "Use * and ?, separate masks with ; and exclusions with |. Matches the filename only."
+                    : "Regular expression searched in the filename. Use ^ and $ to anchor it.";
+                min-width: 0px; horizontal-stretch: 1;
+                edited => { EditorOptionsView.edit(EditorOptionsView.draft); }
+            }
+        }
+        WrappingCheckBox {
+            text: "Case sensitive"; checked <=> EditorOptionsView.draft.case-sensitive;
+            hint: "Distinguish uppercase and lowercase filename characters.";
+            toggled => { EditorOptionsView.edit(EditorOptionsView.draft); }
+        }
+    }
+    WrappingCheckBox {
+        text: "Use the system default editor"; checked <=> EditorOptionsView.draft.use-default;
+        hint: "Use the system editor instead of choosing your own executable.";
+        toggled => { EditorOptionsView.edit(EditorOptionsView.draft); }
+    }
+    if EditorOptionsView.draft.use-default : Text {
+        text: EditorOptionsView.default-label; color: Theme.secondary-text;
+        font-size: Theme.small-font; wrap: word-wrap;
+    }
+    if !EditorOptionsView.draft.use-default : VerticalLayout {
+        spacing: 6px; alignment: start;
+        // Captions wrap, as on Comparators: at 320 px a 32 px font is wider than the page.
+        Text { text: "Editor executable"; color: Theme.text; font-size: Theme.font-size; wrap: word-wrap; }
+        if EditorOptionsView.draft.executable == "" : Text {
+            text: "Choose an editor executable to complete this rule, or select the system default editor.";
+            color: Theme.secondary-text; font-size: Theme.small-font; wrap: word-wrap;
+        }
+        GridLayout {
+            spacing: 6px;
+            HintedLineEdit {
+                row: 0; col: 0;
+                text <=> EditorOptionsView.draft.executable; accessible-label: "Editor executable";
+                hint: "Choose a program or enter its complete path.";
+                min-width: 0px; horizontal-stretch: 1;
+                edited => { EditorOptionsView.edit(EditorOptionsView.draft); }
+            }
+            ActionButton {
+                text: "Browse…"; accessible-label: "Browse editor executable";
+                row: root.narrow ? 1 : 0; col: root.narrow ? 0 : 1;
+                enabled: !EditorOptionsView.busy; clicked => { EditorOptionsView.browse(); }
+            }
+        }
+        ArgumentEditor {
+            context: EditorOptionsView.argument-context;
+            revision: EditorOptionsView.argument-revision;
+            viewport-left: root.viewport-left;
+            viewport-top: root.viewport-top;
+            viewport-width: root.viewport-width;
+            viewport-height: root.viewport-height;
+            narrow: root.narrow;
+            values: EditorOptionsView.argument-rows; label-prefix: "Editor";
+            enabled: !EditorOptionsView.busy;
+            edit(row, text) => { EditorOptionsView.argument(0, row, text); }
+            add(text) => { EditorOptionsView.argument(1, 0, text); }
+            remove(row) => { EditorOptionsView.argument(2, row, ""); }
+            move(row, direction) => { EditorOptionsView.argument(direction < 0 ? -1 : 3, row, ""); }
+            reorder(from, to) => { EditorOptionsView.reorder-argument(from, to); }
+            duplicate(row) => { EditorOptionsView.duplicate-argument(row); }
+        }
+    }
+    if root.rule-selected : VerticalLayout {
+        spacing: 6px; alignment: start;
+        Text { text: "Working folder"; color: Theme.text; font-size: Theme.font-size; wrap: word-wrap; }
+        GridLayout {
+            spacing: 6px;
+            HintedLineEdit {
+                row: 0; col: 0;
+                text <=> EditorOptionsView.draft.working-directory;
+                accessible-label: "Editor working folder";
+                placeholder-text: "Executable folder (default)";
+                hint: "Absolute folder path. Leave empty to use the editor executable's folder.";
+                min-width: 0px; horizontal-stretch: 1;
+                edited => { EditorOptionsView.edit(EditorOptionsView.draft); }
+            }
+            ActionButton {
+                row: root.narrow ? 1 : 0; col: root.narrow ? 0 : 1;
+                text: "Browse…"; accessible-label: "Browse editor working folder";
+                enabled: !EditorOptionsView.busy;
+                clicked => { EditorOptionsView.browse-directory(); }
+            }
+        }
+    }
+    if EditorOptionsView.error != "" : ErrorNotice {
+        text: EditorOptionsView.error;
+        dismissed => { root.error-dismissed(); }
+    }
+    HorizontalLayout {
+        alignment: start;
+        HintedActionButton {
+            text: "Discard changes"; accessible-label: "Discard editor changes";
+            hint: "Discard the editor draft. Options OK saves changes; Cancel restores them.";
+            enabled: EditorOptionsView.dirty; clicked => { EditorOptionsView.discard(); }
+        }
+    }
+}

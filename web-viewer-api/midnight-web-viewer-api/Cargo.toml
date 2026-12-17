@@ -1,0 +1,12 @@
+[package]
+name = "midnight-web-viewer-api"
+description = "Bounded interactive web-viewer process protocol"
+readme = "../README.md"
+version.workspace = true
+license = "GPL-3.0-or-later"
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lints.rust]
+unsafe_code = "forbid"

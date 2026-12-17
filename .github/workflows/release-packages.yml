@@ -1,0 +1,287 @@
+name: release-packages
+
+# Builds the published file set of a release (docs/release-build.md, "Release builds on
+# GitHub"): the Windows ZIP and MSI, the Linux tar.gz, .deb, .rpm and AppImage and the
+# AppImage runtime's source, with the pre-publish checks that a hosted runner can run.
+# It uploads them as one artifact, release-packages-<version>-<revision>, with
+# release-manifest.json. It neither signs nor publishes: the owner downloads the artifact
+# with scripts/release-build-artifact.py fetch, which checks it against the tag, and
+# writes and signs SHA256SUMS on their own machine.
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: The tag, branch or commit to build, such as v0.8.2
+        required: true
+      fresh-caches:
+        description: Build FFmpeg and download CEF again instead of restoring them
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+# One build per ref at a time; a release build is never cancelled by a newer one.
+concurrency:
+  group: ${{ github.workflow }}-${{ inputs.ref || github.ref }}
+  cancel-in-progress: false
+
+env:
+  PYTHONUTF8: "1"
+
+jobs:
+  source:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    outputs:
+      revision: ${{ steps.source.outputs.revision }}
+      version: ${{ steps.source.outputs.version }}
+      tag: ${{ steps.source.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.ref || github.ref }}
+      - name: Revision and version of the ref
+        id: source
+        shell: bash
+        env:
+          REF: ${{ inputs.ref || github.ref }}
+        run: |
+          set -euo pipefail
+          revision=$(git rev-parse HEAD)
+          version=$(python3 -B -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["workspace"]["package"]["version"])')
+          tag=
+          case "$REF" in
+            refs/tags/v*) tag=${REF#refs/tags/} ;;
+            v[0-9]*) tag=$REF ;;
+          esac
+          # A release tag must name the version its commit builds.
+          if [[ -n "$tag" && "$tag" != "v$version" ]]; then
+            echo "::error title=Release tag::$tag does not match the workspace version $version"
+            exit 1
+          fi
+          echo "Building $version from $revision${tag:+ (tag $tag)}"
+          { echo "revision=$revision"; echo "version=$version"; echo "tag=$tag"; } >> "$GITHUB_OUTPUT"
+
+  windows:
+    needs: source
+    # The VS 2026 image; the job selects the release's MSVC 14.44 tools explicitly.
+    runs-on: windows-2025
+    timeout-minutes: 300
+    env:
+      CARGO_INCREMENTAL: "0"
+      MSVC_TOOLSET: "14.44"
+      VERSION: ${{ needs.source.outputs.version }}
+      REVISION: ${{ needs.source.outputs.revision }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.source.outputs.revision }}
+      - uses: ./.github/actions/private-test-installation
+      - uses: ./.github/actions/rust-setup
+      - uses: ./.github/actions/windows-release-build
+        with:
+          fresh-caches: ${{ inputs.fresh-caches || 'false' }}
+          msvc-toolset: ${{ env.MSVC_TOOLSET }}
+      - name: Windows ZIP and MSI
+        shell: pwsh
+        run: |
+          if ((git rev-parse HEAD) -ne $env:REVISION) { throw 'The checkout is not the revision to build' }
+          $target = 'x86_64-pc-windows-msvc'
+          $output = "_build/releases/v$env:VERSION"
+          $sysroot = (rustc --print sysroot)
+          cargo metadata --locked --format-version 1 --filter-platform $target | Out-File -Encoding utf8 _build/windows-metadata.json
+          if ($LASTEXITCODE -ne 0) { throw 'cargo metadata failed' }
+          cargo tree -p midnight-explorer --locked --target $target --edges 'normal,build' --prefix none --format '{p}' |
+            Out-File -Encoding utf8 _build/windows-dependencies.txt
+          if ($LASTEXITCODE -ne 0) { throw 'cargo tree failed' }
+          python -B scripts/package-release.py --binary _build/release/midnight-explorer.exe `
+            --metadata _build/windows-metadata.json --target $target `
+            --dependency-list _build/windows-dependencies.txt `
+            --format zip --readme packaging/windows/README.txt `
+            --revision $env:REVISION --rust-docs "$sysroot/share/doc/rust" `
+            --license-overrides packaging/licenses --output $output
+          if ($LASTEXITCODE -ne 0) { throw 'Packaging the ZIP failed' }
+          $name = "midnight-explorer-$env:VERSION-$target"
+          python -B scripts/package-msi.py build --zip "$output/$name.zip"
+          if ($LASTEXITCODE -ne 0) { throw 'Building the MSI failed' }
+          python -B scripts/package-msi.py verify --msi "$output/$name.msi" --zip "$output/$name.zip"
+          if ($LASTEXITCODE -ne 0) { throw 'The MSI does not match the ZIP' }
+          "RELEASE_NAME=$name" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+      - name: Unpacked ZIP checks
+        shell: pwsh
+        run: |
+          $zip = "_build/releases/v$env:VERSION/$env:RELEASE_NAME.zip"
+          python -B scripts/release-build-artifact.py check-archive --archive $zip --build _build/release
+          if ($LASTEXITCODE -ne 0) { throw 'The ZIP does not hold the tested build' }
+          # Unpacked in the user's profile, a private folder on local NTFS as on a user's
+          # computer (the work drive may be ReFS).
+          $check = Join-Path $env:USERPROFILE ('midnight-release-check-' + [guid]::NewGuid().ToString('N'))
+          Expand-Archive -LiteralPath $zip -DestinationPath $check
+          $root = Join-Path $check $env:RELEASE_NAME
+          # A ZIP carries no NTFS permissions: the application adds the workers'
+          # AppContainer grant at run time, so before any start the unpacked thumbnailers
+          # must not name an AppContainer SID.
+          $thumbnailers = Join-Path $root 'thumbnailers'
+          $granted = icacls $thumbnailers /T /C /Q | Select-String -SimpleMatch 'S-1-15-2-'
+          if ($granted) { throw "The unpacked thumbnailers name an AppContainer SID: $($granted | Select-Object -First 3)" }
+          $env:MIDNIGHT_THUMBNAILERS_TEST_PACKAGE = $thumbnailers
+          cargo test -p midnight-thumbnail-host --locked --test integration extracted_installation -- --ignored
+          if ($LASTEXITCODE -ne 0) { throw 'The extracted thumbnail installation test failed' }
+          cargo test -p midnight-media-host --locked --test extracted_installation -- --ignored
+          if ($LASTEXITCODE -ne 0) { throw 'The extracted playback installation test failed' }
+          $executable = Join-Path $root 'midnight-explorer.exe'
+          foreach ($arguments in @('--smoke-test', '--ui-smoke-test --software')) {
+            $process = Start-Process -FilePath $executable -ArgumentList $arguments -WindowStyle Hidden -Wait -PassThru
+            if ($process.ExitCode -ne 0) { throw "The unpacked executable failed $arguments ($($process.ExitCode))" }
+          }
+      - uses: actions/upload-artifact@v7
+        with:
+          name: release-windows
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 3
+          path: |
+            _build/releases/v${{ needs.source.outputs.version }}/*.zip
+            _build/releases/v${{ needs.source.outputs.version }}/*.msi
+
+  linux:
+    needs: source
+    runs-on: ubuntu-24.04
+    timeout-minutes: 240
+    env:
+      CARGO_INCREMENTAL: "0"
+      FM_BUILD_BACKEND: native
+      VERSION: ${{ needs.source.outputs.version }}
+      REVISION: ${{ needs.source.outputs.revision }}
+    steps:
+      # The release build and its tar.gz, .deb, .rpm and AppImage payloads need more room
+      # than the image leaves free (the 0.8.3 .rpm ran out); these preinstalled
+      # toolchains are unused here.
+      - name: Free disk space
+        shell: bash
+        run: |
+          df -h /
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL
+          df -h /
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.source.outputs.revision }}
+      - uses: ./.github/actions/private-test-installation
+      - uses: ./.github/actions/rust-setup
+      # rpmbuild (Ubuntu's rpm package), mksquashfs, the metadata validators and a display.
+      - uses: ./.github/actions/linux-release-build
+        with:
+          fresh-caches: ${{ inputs.fresh-caches || 'false' }}
+          extra-packages: rpm squashfs-tools desktop-file-utils appstream xvfb xauth
+      - name: Linux tar.gz, .deb, .rpm and AppImage
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ $(git rev-parse HEAD) == "$REVISION" ]] || { echo 'The checkout is not the revision to build' >&2; exit 1; }
+          target=x86_64-unknown-linux-gnu
+          output=_build/releases/v$VERSION
+          sysroot=$(rustc --print sysroot)
+          cargo metadata --locked --format-version 1 --filter-platform "$target" > _build/linux-metadata.json
+          cargo tree -p midnight-explorer --locked --target "$target" --edges normal,build --prefix none \
+            --format '{p}' > _build/linux-dependencies.txt
+          python3 -B scripts/package-release.py --binary _build/release/midnight-explorer \
+            --metadata _build/linux-metadata.json --target "$target" \
+            --dependency-list _build/linux-dependencies.txt \
+            --format tar.gz --readme packaging/linux/README.txt \
+            --desktop-entry packaging/linux/io.github.TomasJelinek.MidnightExplorer.desktop \
+            --revision "$REVISION" --rust-docs "$sysroot/share/doc/rust" \
+            --license-overrides packaging/licenses --output "$output"
+          name=midnight-explorer-$VERSION-$target
+          python3 -B scripts/package-linux.py build --archive "$output/$name.tar.gz" --formats deb,rpm,appimage
+          echo "RELEASE_NAME=$name" >> "$GITHUB_ENV"
+      - name: Unpacked tar.gz checks
+        shell: bash
+        run: |
+          set -euo pipefail
+          archive=_build/releases/v$VERSION/$RELEASE_NAME.tar.gz
+          # Layout, owners 0/0, modes 0755/0644, no links or debug files, the tested binaries.
+          python3 -B scripts/release-build-artifact.py check-archive --archive "$archive" --build _build/release
+          mkdir -p _build/release-check
+          tar -xzf "$archive" -C _build/release-check
+          root=_build/release-check/$RELEASE_NAME
+          "$root/midnight-explorer" --smoke-test
+          xvfb-run -a "$root/midnight-explorer" --ui-smoke-test --software
+          # The release runs on glibc 2.39 (Ubuntu 24.04) and later.
+          newest=$(find "$root" -type f -exec sh -c 'head -c 4 "$1" | grep -q "ELF" && readelf -V --wide "$1"' _ {} \; |
+            grep -o 'GLIBC_[0-9][0-9.]*' | sed 's/GLIBC_//' | sort -uV | tail -n 1)
+          echo "Newest glibc version needed: $newest"
+          if [[ $(printf '%s\n' "$newest" 2.39 | sort -V | tail -n 1) != 2.39 ]]; then
+            echo "::error title=glibc::The release needs glibc $newest, newer than 2.39"
+            exit 1
+          fi
+      - name: Install and start the .deb, .rpm and AppImage in containers
+        shell: bash
+        run: |
+          set -euo pipefail
+          output=_build/releases/v$VERSION
+          python3 -B scripts/test-linux-packages.py --deb "$output/$RELEASE_NAME.deb" \
+            --rpm "$output/$RELEASE_NAME.rpm" --appimage "$output/$RELEASE_NAME.AppImage"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: release-linux
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 3
+          path: |
+            _build/releases/v${{ needs.source.outputs.version }}/*.tar.gz
+            _build/releases/v${{ needs.source.outputs.version }}/*.deb
+            _build/releases/v${{ needs.source.outputs.version }}/*.rpm
+            _build/releases/v${{ needs.source.outputs.version }}/*.AppImage
+            _build/releases/v${{ needs.source.outputs.version }}/*-appimage-runtime-source.tar
+
+  packages:
+    needs: [source, windows, linux]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      VERSION: ${{ needs.source.outputs.version }}
+      REVISION: ${{ needs.source.outputs.revision }}
+      TAG: ${{ needs.source.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.source.outputs.revision }}
+      - uses: ./.github/actions/download-artifacts
+        with:
+          name: release-windows
+          path: _build/release-parts/windows
+      - uses: ./.github/actions/download-artifacts
+        with:
+          name: release-linux
+          path: _build/release-parts/linux
+      - name: The release files and their manifest
+        shell: bash
+        env:
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          folder=_build/release-packages/v$VERSION
+          mkdir -p "$folder"
+          mv _build/release-parts/windows/* _build/release-parts/linux/* "$folder/"
+          python3 -B scripts/release-build-artifact.py manifest --folder "$folder" --version "$VERSION" \
+            --revision "$REVISION" ${TAG:+--tag "$TAG"} --run "$RUN_URL" | tee _build/release-hashes.txt
+          {
+            echo "### Midnight Explorer $VERSION from \`$REVISION\`${TAG:+ (tag $TAG)}"
+            echo
+            echo 'Unsigned. Fetch, check and sign on the owner'"'"'s machine:'
+            echo "\`python -B scripts/release-build-artifact.py fetch --tag v$VERSION\`"
+            echo
+            echo '```'
+            cat _build/release-hashes.txt
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: release-packages-${{ needs.source.outputs.version }}-${{ needs.source.outputs.revision }}
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 30
+          path: _build/release-packages/v${{ needs.source.outputs.version }}/

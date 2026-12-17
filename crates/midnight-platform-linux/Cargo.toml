@@ -1,0 +1,38 @@
+[package]
+name = "midnight-platform-linux"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+# All tests/*.rs files are modules of one binary; see tests/integration.rs.
+autotests = false
+
+[target.'cfg(target_os = "linux")'.dependencies]
+midnight-core.workspace = true
+midnight-platform-common.workspace = true
+libc = "0.2"
+fontdb = { version = "=0.24.0", default-features = false, features = ["std", "fs"] }
+image = { version = "0.25.10", default-features = false, features = ["png"] }
+resvg = { version = "=0.48.1", default-features = false }
+rustix = { version = "1.1.6", features = ["fs", "process", "event"] }
+chrono = { version = "=0.4.45", default-features = false, features = ["clock"] }
+notify = { version = "=8.2.1", default-features = false }
+arboard = { version = "=3.7.0", default-features = false, features = ["wayland-data-control"] }
+x11rb = "=0.13.2"
+# Wayland drag and drop on winit's own connection (guest `Backend`); the same versions
+# winit uses. `dlopen` keeps libwayland-client a runtime, not link-time, dependency.
+wayland-client = "=0.31.15"
+wayland-backend = { version = "=0.3.17", features = ["client_system", "dlopen"] }
+wl-clipboard-rs = "=0.9.5"
+zbus = { version = "=5.19.0", default-features = false, features = ["tokio"] }
+futures-lite = { version = "=2.6.1", default-features = false, features = ["std"] }
+tokio.workspace = true
+
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+tempfile.workspace = true
+x11rb = { version = "=0.13.2", features = ["xtest"] }
+
+[[test]]
+name = "integration"
+path = "tests/integration.rs"

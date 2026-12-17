@@ -1,0 +1,98 @@
+[package]
+name = "midnight-thumbnail-video"
+version = "0.1.0"
+license = "GPL-3.0-or-later"
+edition = "2024"
+rust-version = "1.99"
+publish = false
+
+[workspace]
+
+# `bundled` builds the helpers with the bundled FFmpeg profile. `system` builds the platform
+# helpers, which link no FFmpeg: Media Foundation on Windows; on Linux the distribution's
+# FFmpeg, then GStreamer, loaded at run time. Build them separately, with
+# `--no-default-features --features system[,playback-worker]`.
+[features]
+default = ["bundled"]
+bundled = ["dep:ffmpeg-next"]
+# On Linux the playback helpers also limit glibc's allocator arenas (libc).
+playback-worker = ["dep:midnight-worker-sdk", "dep:libc"]
+system = ["dep:windows", "dep:windows-core", "dep:libc"]
+
+[[bin]]
+name = "midnight-thumbnail-video"
+path = "src/main.rs"
+required-features = ["bundled"]
+
+[[bin]]
+name = "midnight-video-playback"
+path = "src/bin/midnight-video-playback.rs"
+required-features = ["bundled", "playback-worker"]
+
+[[bin]]
+name = "midnight-thumbnail-video-system"
+path = "src/bin/midnight-thumbnail-video-system.rs"
+required-features = ["system"]
+
+[[bin]]
+name = "midnight-video-playback-system"
+path = "src/bin/midnight-video-playback-system.rs"
+required-features = ["system", "playback-worker"]
+
+[[test]]
+name = "decode"
+required-features = ["bundled"]
+
+[[test]]
+name = "playback"
+required-features = ["bundled"]
+
+[[test]]
+name = "media_foundation"
+required-features = ["system"]
+
+[dependencies]
+midnight-thumbnail-sdk = { version = "=0.2.4", registry = "midnight" }
+midnight-worker-sdk = { version = "=0.2.2", registry = "midnight", optional = true }
+ffmpeg-next = { version = "=9.0.0", default-features = false, features = ["codec", "format", "software-scaling", "software-resampling"], optional = true }
+
+[target.'cfg(windows)'.dependencies]
+windows = { version = "=0.62.2", optional = true, features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Direct3D",
+    "Win32_Graphics_Direct3D11",
+    "Win32_Graphics_Dxgi",
+    "Win32_Graphics_Dxgi_Common",
+    "Win32_Media_MediaFoundation",
+    "Win32_System_Com",
+    "Win32_System_Com_StructuredStorage",
+    "Win32_System_Ole",
+    "Win32_System_SystemServices",
+    "Win32_System_Threading",
+    "Win32_System_Variant",
+] }
+windows-core = { version = "=0.62.2", optional = true }
+
+[target.'cfg(windows)'.dev-dependencies]
+windows = { version = "=0.62.2", features = ["Win32_System_LibraryLoader", "Win32_System_ProcessStatus"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+libc = { version = "=0.2.191", default-features = false, features = ["std"], optional = true }
+
+[lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+
+# The development application loads development helper builds, which convert every played
+# frame. Unoptimized, the Media Foundation helper's conversion of one 1080p frame took
+# 177 ms, so debug playback fell to about five frames a second and used a whole core.
+# This crate's own loops get level 2 and keep their debug assertions; dependencies get 3.
+# Measurements: docs/verification/2026-12-03-video-playback-cpu.md.
+[profile.dev]
+opt-level = 2
+
+[profile.dev.package."*"]
+opt-level = 3
+
+[profile.release]
+debug = false
+strip = "symbols"

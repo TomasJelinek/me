@@ -1,0 +1,68 @@
+import { Theme } from "../../midnight-ui/ui/theme.slint";
+import { ActionButton, ActionGlyph } from "../../midnight-ui/ui/action-icons.slint";
+import { Tip } from "../../midnight-ui/ui/controls.slint";
+
+// One of the previous and next file buttons (`file_buttons.rs`): the glyph only, a bar on
+// the side it goes to. Its caption stays the accessible label, and its tip names the
+// keys that do the same, with Ctrl+Space or Ctrl+Backspace where the viewer came from a
+// panel or Find window that can have selected files. The glyph's box is the action
+// glyph's, whole device pixels, and the vector glyph is drawn at the box's size. The
+// footer's padding can leave the button between device pixels (6 px is 13.5 at 225 %),
+// so the glyph is placed here, on the device pixel nearest the button's centre, instead
+// of by the button's own layout, which would resample it.
+component FileButton inherits ActionButton {
+    in property <bool> forward;
+    in property <bool> selected-keys;
+    private property <length> glyph-size: round(Theme.icon-size / 1phx) * 1phx;
+    glyph-only: true;
+    accessible-label: root.forward ? "Next file" : "Previous file";
+    accessible-description: root.enabled
+        ? (root.forward ? "Open the next file (Space)" : "Open the previous file (Backspace)")
+        : "No other file to open";
+    Image {
+        source: root.forward ? @image-url("icons/next-file.svg") : @image-url("icons/previous-file.svg");
+        image-fit: contain;
+        width: root.glyph-size; height: root.glyph-size;
+        x: round((root.absolute-position.x + (root.width - self.width) / 2) / 1phx) * 1phx - root.absolute-position.x;
+        y: round((root.absolute-position.y + (root.height - self.height) / 2) / 1phx) * 1phx - root.absolute-position.y;
+        colorize: ActionGlyph.tint(root.enabled);
+        accessible-role: none;
+    }
+    Tip {
+        text: (root.forward ? "Next file (Space)" : "Previous file (Backspace)")
+            + (root.selected-keys
+                ? (root.forward ? "\nNext selected file: Ctrl+Space" : "\nPrevious selected file: Ctrl+Backspace")
+                : "")
+            + (root.enabled ? "" : "\nNo other file to open");
+    }
+}
+
+// The pair at the start of every viewer's footer, beside the status line: they open the
+// previous and next file as Backspace and Space do. Disabled while the viewer's order holds
+// no other file: a generated list, a clipboard image, a lone file. They are a footer row's
+// controls, so they never cover a picture or a video. Tab reaches them like the footer's
+// other buttons; Space or Return presses them.
+export component FileButtons inherits HorizontalLayout {
+    in property <bool> available;
+    in property <bool> selected-keys;
+    in property <bool> compact;
+    in property <length> font-size;
+    in property <length> control-height;
+    callback open-file(bool);
+    spacing: 3px;
+    horizontal-stretch: 0;
+    FileButton {
+        forward: false; selected-keys: root.selected-keys; enabled: root.available;
+        font-size: root.font-size; control-height: root.control-height; compact: true;
+        min-width: root.compact ? 26px : max(32px, root.control-height);
+        max-width: self.min-width;
+        clicked => { root.open-file(true); }
+    }
+    FileButton {
+        forward: true; selected-keys: root.selected-keys; enabled: root.available;
+        font-size: root.font-size; control-height: root.control-height; compact: true;
+        min-width: root.compact ? 26px : max(32px, root.control-height);
+        max-width: self.min-width;
+        clicked => { root.open-file(false); }
+    }
+}

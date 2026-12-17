@@ -1,0 +1,54 @@
+import { Theme } from "theme.slint";
+import { RightClickArea, Tip } from "controls.slint";
+
+// The 10px drag separator after a table's header column (Find results, Checksums), or
+// before a right-aligned one (`leading`, the file panel's Size, Modified and Time), which
+// a drag to the left widens. Rows only pad their cells: a grip per row cell would be
+// about 20 items per row for nothing. A double click gives the column back its own width
+// (`reset`), where the table has one.
+export component ColumnGrip inherits Rectangle {
+    in property <bool> active;
+    in property <length> start-width;
+    in property <string> title;
+    in property <bool> leading;
+    callback resize(length);
+    callback reset();
+    callback configure(length, length);
+    width: 10px;
+    accessible-role: none;
+    Rectangle {
+        visible: root.active;
+        x: (parent.width - self.width) / 2; y: 4px; width: 1px; height: max(0px, parent.height - 8px);
+        background: grip.has-hover || grip.pressed ? Theme.active-frame : Theme.frame;
+    }
+    grip := RightClickArea {
+        enabled: root.active;
+        mouse-cursor: col-resize;
+        private property <length> pressed-at;
+        private property <length> pressed-width;
+        left-pressed(x) => {
+            self.pressed-at = x;
+            self.pressed-width = root.start-width;
+        }
+        right-clicked(x, y) => { root.configure(x, y); }
+        moved => {
+            if self.pressed {
+                root.resize(max(Theme.small-font * 3, self.pressed-width
+                    + (root.leading ? -1 : 1) * (self.absolute-position.x + self.mouse-x - self.pressed-at)));
+            }
+        }
+        double-clicked => { root.reset(); }
+    }
+    Tip { text: root.active ? "Drag to resize the " + root.title + " column" : ""; }
+}
+
+// The line of a `ColumnGrip` without the grip: the divider before a column that is not
+// resized by dragging (the file panel's optional Attributes, Created, Type and Link target).
+export component ColumnDivider inherits Rectangle {
+    width: 10px;
+    accessible-role: none;
+    Rectangle {
+        x: (parent.width - self.width) / 2; y: 4px; width: 1px; height: max(0px, parent.height - 8px);
+        background: Theme.frame;
+    }
+}

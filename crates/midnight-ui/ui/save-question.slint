@@ -1,0 +1,53 @@
+import { ActionCaptionMeasure, FallbackIcons } from "action-icons.slint";
+import { HintedActionButton } from "hinted-inputs.slint";
+import { VScrollView } from "scroll-view.slint";
+import { Theme } from "theme.slint";
+
+// Save as and Save manifest ask in the window. Keep the question readable
+// beside its answers even at the smallest size and the largest text setting.
+// A long file name wraps and scrolls, with both buttons always in view.
+export component SaveQuestion inherits Rectangle {
+    in property <string> question;
+    in property <string> action;
+    in property <string> action-hint;
+    in property <string> cancel-hint;
+    in property <string> cancel-action: "Cancel";
+    in property <bool> destructive;
+    callback answer(bool);
+
+    min-width: 0px; horizontal-stretch: 1;
+    height: max(accept-button.min-height, cancel-button.min-height);
+    // Compact buttons have 4px padding on either side and 4px after the
+    // glyph. Keep the affirmative caption longer than Cancel's.
+    confirm := ActionCaptionMeasure { text: root.action; primary: !root.destructive; }
+    cancel := ActionCaptionMeasure { text: root.cancel-action; }
+    private property <length> caption-pad: Theme.icon-size + 12px;
+    private property <length> button-room: root.width - max(112px, Theme.font-size * 4) - 12px;
+    private property <length> confirm-width: max(32px, confirm.preferred-width + root.caption-pad);
+    HorizontalLayout {
+        spacing: 6px;
+        message := VScrollView {
+            min-width: 0px; min-height: 0px;
+            horizontal-stretch: 1;
+            content-height: max(self.visible-height, label.preferred-height);
+            label := Text {
+                x: 0px; y: 0px; width: message.visible-width; height: message.content-height;
+                text: root.question; color: Theme.text; wrap: word-wrap; vertical-alignment: center;
+                accessible-role: text; accessible-label: root.question;
+            }
+        }
+        accept-button := HintedActionButton {
+            text: root.action; primary: !root.destructive; destructive: root.destructive;
+            compact: true; fallback-icon: FallbackIcons.done;
+            glyph-only: root.button-room < root.confirm-width + 32px;
+            hint: root.action-hint;
+            clicked => { root.answer(true); }
+        }
+        cancel-button := HintedActionButton {
+            text: root.cancel-action; compact: true; fallback-icon: FallbackIcons.close;
+            glyph-only: root.button-room < root.confirm-width + max(32px, cancel.preferred-width + root.caption-pad);
+            hint: root.cancel-hint;
+            clicked => { root.answer(false); }
+        }
+    }
+}

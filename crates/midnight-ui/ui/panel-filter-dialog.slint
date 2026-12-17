@@ -1,0 +1,160 @@
+import { WrappingCheckBox } from "wrapping-check-box.slint";
+import { VScrollView } from "scroll-view.slint";
+import { HintedActionButton, HintedComboBox, HistoryLineEdit } from "hinted-inputs.slint";
+import { Theme } from "theme.slint";
+import { ErrorNotice } from "error-notice.slint";
+import { DialogHeader } from "dialog-frame.slint";
+import { DialogFooter } from "dialog-footer.slint";
+import { FallbackIcons } from "action-icons.slint";
+
+export struct PanelFilterHistoryItem {
+    label: string, mode: int, expression: string, case-sensitive: bool,
+}
+// `history-labels` holds the labels of `history`, newest first.
+export struct PanelFilterView {
+    history: [PanelFilterHistoryItem], history-labels: [string],
+    open: bool, pane: int, enabled: bool, mode: int,
+    expression: string, case-sensitive: bool, busy: bool, error: string,
+}
+
+export component PanelFilterDialog inherits Rectangle {
+    in property <PanelFilterView> model;
+    // Conditional children must default to disabled when their weak parent retires.
+    in property <bool> input-enabled: true;
+    callback apply(bool, int, string, bool);
+    callback cancel();
+    callback clear();
+    callback help();
+    callback move-dialog(length, length);
+    // Move focus once when the compact layout begins (it can clip the focused
+    // field); resizing inside it must not take focus from the edited field.
+    // Size the frame independently of its scroll viewport and responsive footer.
+    // Measuring their laid-out children here would make the frame depend on itself.
+    private property <length> label-height: max(Theme.text-line, Theme.small-font + 4px);
+    out property <length> natural-height: 32px + header.regular-height + 16px
+        + 2 * Theme.control-height + root.label-height + 2px + Theme.dialog-field-height + 16px
+        + max(32px, Theme.control-height, Theme.text-line + 10px)
+        + (root.model.busy ? 8px + Theme.text-line : 0px)
+        + (root.model.error != "" ? 8px + max(100px, Theme.font-size * 4) : 0px);
+    private property <bool> short: root.height < 210px;
+    private property <bool> compact: root.width < 400px || root.short;
+    changed compact => { if root.input-enabled && root.compact { footer.focus-dismiss(); } }
+    public function begin() {
+        mode.current-index = root.model.mode;
+        expression.text = root.model.expression;
+        names.checked = root.model.case-sensitive;
+        if !root.input-enabled { return; }
+        if root.compact { footer.focus-dismiss(); }
+        else { expression.focus-line(); }
+    }
+    background: Theme.surface; border-radius: 8px;
+    border-width: 1px; border-color: Theme.active-frame;
+    accessible-role: groupbox;
+    accessible-label: "Panel filter";
+    FocusScope {
+        // A key router, not a Tab stop.
+        focus-on-tab-navigation: false;
+        key-pressed(event) => {
+            if !root.input-enabled { return reject; }
+            if event.text == Key.F1 { root.help(); return accept; }
+            if event.text == Key.Escape { root.cancel(); return accept; }
+            return reject;
+        }
+        VerticalLayout {
+            padding: root.compact ? 8px : 16px; spacing: root.compact ? 4px : 8px;
+            header := DialogHeader {
+                available-height: root.height; title: "Panel filter"; fallback-icon: FallbackIcons.filter; compact: root.compact;
+                enabled: root.input-enabled;
+                close => { root.cancel(); }
+                dragged(dx, dy) => { root.move-dialog(dx, dy); } }
+            VScrollView {
+                scrollbar-room: root.compact ? 6px : 14px;
+                min-height: 0px; vertical-stretch: 1;
+                VerticalLayout {
+                    spacing: 8px; alignment: start;
+                    mode := HintedComboBox {
+                        model: ["Masks", "Regex", "Expression"]; enabled: root.input-enabled && !root.model.busy; min-height: Theme.control-height;
+                        accessible-label: "Filter mode";
+                        hint: "Masks and Regex match names and keep folders visible. Expression tests captured metadata and can also filter folders.";
+                    }
+                    VerticalLayout {
+                        spacing: 2px;
+                        Text {
+                            text: mode.current-index == 2 ? "Metadata expression"
+                                : mode.current-index == 1 ? "Regular expression" : "File masks";
+                            height: root.label-height; vertical-alignment: center;
+                            font-size: Theme.small-font; color: Theme.secondary-text;
+                        }
+                        // The shared edit line, as Find's file name masks use it: inline
+                        // clear, the theme's focus frame, hint. Down or Alt+Down lists recent
+                        // filters; choosing one fills the draft (mode, text and case) and
+                        // applies nothing until Apply filter.
+                        expression := HistoryLineEdit {
+                            height: Theme.dialog-field-height;
+                            enabled: root.input-enabled && !root.model.busy;
+                            accessible-name: "File filter expression";
+                            entries: root.model.history-labels;
+                            popup-min-width: 420px;
+                            placeholder-text: mode.current-index == 2 ? "kind = file and size >= 10MiB"
+                                : mode.current-index == 1 ? "\\.(txt|md)$" : "*.txt;*.md";
+                            hint: (mode.current-index == 2 ? "Typed expression, for example kind = file and size >= 10MiB. Maximum 4096 UTF-8 bytes. No scripts or file-content reads."
+                                : mode.current-index == 1 ? "Rust regular expression syntax. A match anywhere in the filename is included; use ^ and $ for a whole name. Maximum 4096 UTF-8 bytes."
+                                : "Masks: * matches any text, ? one character, ; separates masks, | starts exclusions, ;; means a literal semicolon. Example: *.txt;*.md|secret*. *.* includes extensionless files. Maximum 4096 UTF-8 bytes.")
+                                + (root.model.history.length > 0 ? "\nDown: recent filters." : "");
+                            accepted => { root.apply(true, mode.current-index, expression.text, names.checked); }
+                            chosen(index) => {
+                                if index >= 0 && index < root.model.history.length {
+                                    let item = root.model.history[index];
+                                    mode.current-index = item.mode;
+                                    expression.text = item.expression;
+                                    names.checked = item.case-sensitive;
+                                }
+                            }
+                        }
+                    }
+                    names := WrappingCheckBox {
+                        text: "Case sensitive"; enabled: root.input-enabled && !root.model.busy; min-height: Theme.control-height;
+                        hint: "Compare Unicode letters with exact case. Native filenames are never changed.";
+                    }
+                    if root.model.busy: Text { text: "Validating filter…"; color: Theme.text; font-size: Theme.font-size; wrap: word-wrap; }
+                    if root.model.error != "": ErrorNotice {
+                        dismissed => { footer.focus-dismiss(); }
+                        text: root.model.error; }
+                }
+            }
+            footer := DialogFooter {
+                compact-height: root.short;
+                fill-actions: true;
+                dismiss-enabled: root.input-enabled;
+                dismiss => { root.cancel(); }
+                HintedActionButton {
+                    text: "Help"; fallback-icon: FallbackIcons.help;
+                    glyph-only: root.width < max(400px, Theme.font-size * 24);
+                    compact: self.glyph-only;
+                    enabled: root.input-enabled;
+                    hint: "Examples and supported filter syntax (F1).";
+                    min-height: Theme.control-height; horizontal-stretch: 0;
+                    clicked => { root.help(); }
+                }
+                Rectangle { horizontal-stretch: 1; }
+                if root.model.enabled : HintedActionButton {
+                    text: "Turn off filter"; min-height: Theme.control-height;
+                    compact: root.compact;
+                    enabled: root.input-enabled;
+                    hint: "Turn off this panel’s filter and keep the last applied pattern for reuse.";
+                    clicked => { root.clear(); }
+                }
+                HintedActionButton {
+                    text: "Apply filter"; fallback-icon: FallbackIcons.done;
+                    primary: true; enabled: root.input-enabled && !root.model.busy;
+                    // Keep the form visible when large captions would add a second footer row.
+                    glyph-only: (root.width < 400px && root.short) || root.width < Theme.font-size * 19;
+                    compact: root.compact || self.glyph-only;
+                    min-height: Theme.control-height;
+                    hint: "Apply the filter to this panel.";
+                    clicked => { root.apply(true, mode.current-index, expression.text, names.checked); }
+                }
+            }
+        }
+    }
+}

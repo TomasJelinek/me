@@ -1,0 +1,1 @@
+{"cksum":"6a8bc05c2b75783ec5f304393e60fc730b45ccf4399ca41012365be75e873dc3","deps":[{"default_features":true,"features":[],"kind":"normal","name":"midnight-plugin-api","optional":false,"package":null,"registry":null,"req":"=0.2.0","target":null}],"features":{},"links":null,"name":"midnight-plugin-sdk","rust_version":"1.99","vers":"0.2.1","yanked":false}

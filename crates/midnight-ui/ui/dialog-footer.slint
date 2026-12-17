@@ -1,0 +1,162 @@
+import { HScrollView } from "scroll-view.slint";
+import { Theme } from "theme.slint";
+import { HintedActionButton } from "hinted-inputs.slint";
+import { ActionCaptionMeasure, FallbackIcons } from "action-icons.slint";
+import { FooterAction, FooterActions } from "footer-actions.slint";
+
+export { FooterAction }
+
+// Actions use spare width and scroll when necessary. Dismiss remains reachable; a
+// tall dialog whose actions do not fit beside it puts it on a second row instead of
+// squeezing controls.
+//
+// A dialog may instead pass its actions as data (`footer-actions`): the footer then shows
+// every one as a button beside the dismiss button, 8 px apart, and as it narrows the
+// actions show their glyphs alone instead of their captions, in their `drop` order, then
+// the rank 0 actions and last the dismiss button (`FooterActions` lists the steps). The
+// glyph-only buttons keep their captions as accessible names and in their tooltips. Such a
+// footer has no More… menu, never scrolls and never cuts a button.
+//
+// Slint 1.18.1 generator pitfall (E0382 "borrow of moved value `tmp_…`" in the generated
+// main.rs): when one binding reads the same non-Copy value (an image such as a
+// `FallbackIcons` glyph, or a string property) twice and one of the reads is a branch of
+// `?:`, the generator hoists the read into a temporary, moves it in the branch and
+// borrows it again at the other read. Minimal pattern, in one `footer-actions` literal:
+//     [{ fallback-icon: root.running ? FallbackIcons.close : FallbackIcons.find, … },
+//      { fallback-icon: FallbackIcons.find, … }]
+// Workaround: read each such value once per literal. Give the second action another
+// glyph, or bind each glyph to its own property on the footer element
+// (`property <image> run-glyph: root.running ? FallbackIcons.close : FallbackIcons.find;`)
+// and read every property once (`fallback-icon: self.run-glyph`).
+export component DialogFooter inherits Rectangle {
+    // The fitted actions, in their order, and the one chosen (its index there). In the
+    // literal a dialog binds here, read no image or string value twice where one read is
+    // inside `?:` (the Slint 1.18.1 pitfall above): one property per glyph, each read once.
+    in property <[FooterAction]> footer-actions;
+    callback footer-action(int);
+    // How many fitted actions show as buttons, and how many of those show their glyphs
+    // alone.
+    out property <int> shown-actions: fitted.shown;
+    out property <int> glyph-actions: fitted.glyphs;
+    // The narrowest footer that keeps every fitted action, each as its glyph alone beside
+    // the dismiss glyph (level 3). A dialog that shares the row with a control of its own
+    // moves that control aside below this width. It does not depend on the footer's width.
+    out property <length> glyph-row-width: (fitted.glyph-row-width > 0 ? fitted.glyph-row-width + 8px : 0px)
+        + (root.dismiss-glyph ? max(32px, 8px + Theme.icon-size) : root.dismiss-captioned);
+    // Aliases, not copies: the footer is inlined into every dialog, so each
+    // forwarded property would be one more generated binding per dialog.
+    in property <bool> dismiss-text-only <=> dismiss-button.text-only;
+    in property <string> dismiss-text <=> dismiss-button.text;
+    in property <string> dismiss-hint <=> dismiss-button.hint;
+    in property <image> dismiss-native-icon <=> dismiss-button.native-icon;
+    in property <image> dismiss-fallback-icon <=> dismiss-button.fallback-icon;
+    in property <bool> dismiss-primary <=> dismiss-button.primary;
+    in property <bool> dismiss-enabled <=> dismiss-button.enabled;
+    in property <bool> compact-height;
+    in property <bool> compact-controls;
+    in property <bool> fill-actions;
+    // The width beside the dismiss button on one row, and the width of `measure-text`
+    // in the action font. A dialog leaves out an optional action that would not fit
+    // there, so that no button sits half outside the scroller and the footer never
+    // takes a second row for an optional action. Neither depends on that row.
+    out property <length> inline-room: max(0px, root.width - max(80px, dismiss-button.preferred-width) - 8px);
+    in property <string> measure-text;
+    in property <bool> measure-primary <=> measure.primary;
+    out property <length> measured-width: measure.preferred-width;
+    callback dismiss <=> dismiss-button.clicked;
+    public function focus-dismiss() { dismiss-button.focus(); }
+    // A fitted action that had the keyboard left the row (`FooterActions`
+    // `keyboard-left`): a footer narrower than its glyphs took it out, or the dialog hid
+    // it. Slint 1.18.1 would leave the window without focus, where no key arrives,
+    // not even Escape, so the dismiss button takes the keyboard. A dialog with a better
+    // home for it (its results, say) sets this handler instead.
+    callback keyboard-left();
+    keyboard-left => { dismiss-button.focus(); }
+    measure := ActionCaptionMeasure { text: root.measure-text; }
+    // Only when the actions at their natural width do not fit beside the dismiss
+    // button; a short dialog keeps one row and scrolls its actions instead.
+    private property <bool> needs-second-row: actions.preferred-width > root.inline-room;
+    private property <bool> stacked: !root.compact-height && root.needs-second-row;
+    private property <length> control-height: max(Theme.control-height,
+        dismiss-button.preferred-height, actions.preferred-height);
+    // One row of the buttons, neither stacked nor scrolled: a dialog that sizes itself
+    // from its content reads this instead of `height`, which follows `compact-height`.
+    out property <length> row-height: root.control-height;
+    // Measure both rows at the available width before the dialog decides whether
+    // it has enough height for its regular layout.
+    out property <length> regular-height: root.needs-second-row ? 2 * root.row-height + 8px : root.row-height;
+    // Stacked, an action row and the dismiss button of nearly one width (up to 12 px
+    // apart) both take the wider width, so that their left edges line up as their
+    // right edges do instead of missing by a few pixels.
+    private property <length> dismiss-natural: max(80px, dismiss-button.preferred-width);
+    private property <bool> paired: root.stacked && root.footer-actions.length == 0
+        && abs(actions.preferred-width - root.dismiss-natural) <= 12px;
+    private property <length> paired-width: min(root.width, max(actions.preferred-width, root.dismiss-natural));
+    // Where the action row ends and the room it may take. The row always stretches its
+    // buttons (its alignment is part of its own size, so it cannot follow `paired`); a row
+    // that does not fill its room is as wide as its buttons and ends at the room's end.
+    private property <length> row-end: root.stacked ? root.width : max(0px, root.width - dismiss-button.width - 8px);
+    private property <length> row-room: root.paired ? root.paired-width : root.row-end;
+    min-width: 0px; preferred-width: 0px; horizontal-stretch: 1;
+    height: root.compact-height ? root.row-height : root.regular-height;
+    action-scroll := HScrollView {
+        x: root.row-end - self.width; y: 0px;
+        width: root.fill-actions || root.paired ? root.row-room : min(root.row-room, actions.preferred-width);
+        height: root.control-height;
+        content-width: max(self.visible-width, actions.min-width);
+        // Actions that still do not fit pan with the wheel; a bar would cover them.
+        horizontal-scrollbar-policy: always-off;
+        actions := HorizontalLayout {
+            y: 0px;
+            height: root.control-height;
+            spacing: 8px; alignment: stretch;
+            @children
+        }
+    }
+    // For fitted actions only: the dismiss button's caption measured as the button draws it,
+    // so that whether the button shows its glyph alone (their level 3) is decided from its
+    // width with the caption, not from the button itself, whose width that choice changes.
+    dismiss-measure := ActionCaptionMeasure {
+        primary: root.dismiss-primary;
+        text: root.footer-actions.length > 0 ? dismiss-button.text : "";
+    }
+    // Whether the dismiss button draws a glyph (as `ActionButtonContent` chooses it), and
+    // its width with its caption (at least 80 px, as placed below) and with its glyph alone.
+    private property <bool> dismiss-glyph: !dismiss-button.text-only && (dismiss-button.text == "Close"
+        || dismiss-button.fallback-icon.width > 0 || FallbackIcons.for-label(dismiss-button.text).width > 0
+        || dismiss-button.native-icon.width > 0);
+    private property <length> dismiss-captioned: max(80px, 24px + ceil(dismiss-measure.preferred-width / 1px) * 1px
+        + (root.dismiss-glyph ? Theme.icon-size + (dismiss-button.text != "" ? 4px : 0px) : 0px));
+    private property <length> fitted-room: max(0px, root.width - root.dismiss-captioned - 8px);
+    private property <length> fitted-compact-room: !root.dismiss-glyph ? root.fitted-room
+        : max(0px, root.width - max(32px, 8px + Theme.icon-size) - 8px);
+    // Outside the scrolled row: it fits by construction, its last button 8 px before the
+    // dismiss button. Without fitted actions it is empty and takes no room.
+    fitted := FooterActions {
+        actions: root.footer-actions;
+        room: root.fitted-room;
+        compact-room: root.fitted-compact-room;
+        compact-controls: root.compact-controls;
+        // The gap before its first button may lie left of the footer (it fits up to
+        // 8 px wider than the room), so its last button ends exactly 8 px before dismiss.
+        x: dismiss-button.x - 8px - self.width;
+        y: 0px;
+        width: self.preferred-width;
+        height: root.control-height;
+        activated(index) => { root.footer-action(index); }
+        keyboard-left => { root.keyboard-left(); }
+    }
+    dismiss-button := HintedActionButton {
+        minimum-control-height: root.compact-controls ? 0px : 32px;
+        vertical-padding: root.compact-controls && !Theme.touch ? 4px : 5px;
+        x: root.width - self.width; y: root.stacked ? root.control-height + 8px : 0px;
+        // Only where fitted actions need it (their level 3); without them, never.
+        glyph-only: fitted.compact-dismiss && root.dismiss-glyph;
+        compact: self.glyph-only;
+        width: self.glyph-only ? max(32px, self.preferred-width) : root.paired ? root.paired-width
+            : min(root.width, root.footer-actions.length > 0 ? root.dismiss-captioned : root.dismiss-natural);
+        height: root.control-height;
+        text: "Cancel"; hint: "Close this dialog (Escape).";
+        fallback-icon: FallbackIcons.close;
+    }
+}

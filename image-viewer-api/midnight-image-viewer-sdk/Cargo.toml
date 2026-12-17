@@ -1,0 +1,15 @@
+[package]
+name = "midnight-image-viewer-sdk"
+description = "Isolated image-viewer runtime and opaque broker stream"
+version = "0.6.3"
+license = "GPL-3.0-or-later"
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+midnight-image-viewer-api = { path = "../midnight-image-viewer-api", version = "=0.5.2", registry = "midnight" }
+midnight-worker-sdk = { path = "../../worker-api/midnight-worker-sdk", version = "=0.2.2", registry = "midnight" }
+
+[lints.rust]
+unsafe_code = "forbid"

@@ -1,0 +1,33 @@
+import { ActionButton } from "../../midnight-ui/ui/action-icons.slint";
+import { Tip } from "../../midnight-ui/ui/controls.slint";
+
+// The viewed file's mark in its panel or Find window: a button in every viewer, styled
+// like the video's playback buttons. Both captions reserve the width of "Selected".
+export component SourceMarkButton inherits Rectangle {
+    in property <bool> selected;
+    in property <length> control-height;
+    in property <string> tip;
+    in property <length> font-size;
+    callback toggled();
+    private property <length> inset: round(6px / 1phx) * 1phx;
+    metrics := Text { visible: false; text: "Selected"; font-size: root.font-size; accessible-role: none; }
+    horizontal-stretch: 0;
+    min-width: ceil(metrics.preferred-width / 1phx) * 1phx + 2 * root.inset;
+    max-width: self.min-width;
+    min-height: round(root.control-height / 1phx) * 1phx;
+    ActionButton {
+        width: root.width; height: root.min-height;
+        y: round((root.height - self.height) / 2 / 1phx) * 1phx;
+        selected: root.selected;
+        text: root.selected ? "Selected" : "Select";
+        text-only: true; compact: true;
+        minimum-control-height: 0px; control-height: 0px; vertical-padding: 0px;
+        font-size: root.font-size;
+        accessible-checkable: true;
+        accessible-checked: root.selected;
+        accessible-label: "Selected in the panel";
+        accessible-description: root.tip;
+        clicked => { root.toggled(); }
+    }
+    Tip { text: root.tip; }
+}

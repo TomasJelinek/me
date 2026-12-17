@@ -1,0 +1,38 @@
+// Display-only projections. Native tab and bookmark paths remain in the backend.
+export enum LocationRole { drive, home, desktop, documents, downloads, hot-path, network, folder, recycle-bin }
+
+export struct PathPartRow { identity: string, label: string, prefix: string }
+export struct DetailRow { identity: string, label: string, value: string, explanation: string }
+
+export struct NavigationChoiceRow {
+    identity: string,
+    label: string,
+    compact-label: string,
+    tooltip: string,
+    icon: image,
+    kind: LocationRole,
+}
+
+export struct TabRow {
+    identity: string,
+    label: string,
+    path: string,
+    active: bool,
+}
+
+export struct BookmarkRow {
+    identity: string,
+    label: string,
+    path: string,
+    // The end of `path` that a shortened label keeps: its last component.
+    path-tail: string,
+    slot: int,
+    // Nonempty for an inactive hot path of another operating system.
+    note: string,
+}
+
+export struct LocationRow {
+    identity: string, kind: LocationRole,
+    label: string, compact-label: string, is-drive: bool,
+    path: string, tooltip: string, icon: image, selected: bool
+}

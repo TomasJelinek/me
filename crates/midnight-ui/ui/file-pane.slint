@@ -1,0 +1,1122 @@
+import { ProgressIndicator } from "std-widgets.slint";
+import { ScrollView } from "scroll-view.slint";
+import { Theme } from "theme.slint";
+import { ShortcutHints } from "shortcut-hints.slint";
+import { ErrorNotice } from "error-notice.slint";
+import { CompactPicker, RightClickArea, Tip } from "controls.slint";
+import { CompactLocationButton } from "location-controls.slint";
+import { OverflowToolbar } from "overflow-toolbar.slint";
+import { PanelList } from "panel-list.slint";
+import { SelectionRectangle } from "selection-rectangle.slint";
+import { FileEntry, ThumbnailTile } from "file-entry.slint";
+import { FileColumnHeading } from "file-column-heading.slint";
+import { ColumnDivider, ColumnGrip } from "column-grip.slint";
+import { DirectoryLinkTooltip, FileColumnLayout, FileRow, TreePress } from "file-models.slint";
+import { TabRow, BookmarkRow, PathPartRow, DetailRow, NavigationChoiceRow, LocationRow, LocationRole } from "navigation-models.slint";
+import { ActionIcons, FallbackIcons, NativeActionImage } from "action-icons.slint";
+import { TabStrip, NavigationButton } from "navigation-controls.slint";
+import { PathNavigation } from "path-navigation.slint";
+import { PanelDetails } from "panel-details.slint";
+import { DragFeedback } from "drag-feedback.slint";
+import { PanelViewControls } from "panel-view-controls.slint";
+import { PanelSearch, SearchTextEdit } from "panel-search.slint";
+import { CompareBadges } from "compare-badge.slint";
+import { PanelChoices } from "select-mask-dialog.slint";
+import { PanelColumnMenu } from "panel-column-menu.slint";
+import { InlineRename } from "inline-rename.slint";
+
+export component FilePane inherits Rectangle {
+    in property <int> pane-id;
+    in property <bool> minimal;
+    in property <bool> native-filesystem: true;
+    in property <bool> network-discovery-available;
+    in property <bool> touch-contact;
+    // Native input still moving or holding the panels, and the system's request
+    // for less motion: the list settles on a row only after such input ends.
+    in property <bool> scroll-interaction-active;
+    in property <bool> reduce-motion;
+    in property <float> glide-scale: 1;
+    in property <bool> drop-highlight;
+    in property <int> drop-row: -1;
+    in property <string> drag-label;
+    callback row-drag(int, string, float, float) -> bool;
+    callback drag-moved(float, float);
+    callback drag-modifiers(bool, bool, bool);
+    callback drag-released(float, float);
+    callback drag-cancelled();
+    in property <ActionIcons> action-icons;
+    in property <[NavigationChoiceRow]> choices;
+    in property <int> choice-index: -1;
+    in property <int> choice-revision;
+    in property <bool> active;
+    in property <[TabRow]> tabs;
+    in property <[PathPartRow]> path-parts;
+    // The path part kept whole when the path shortens: an archive's name (-1: none).
+    in property <int> path-anchor: -1;
+    in property <[DetailRow]> details;
+    in property <string> free-space;
+    in property <string> path;
+    in property <string> filter-label;
+    in property <[string]> volumes;
+    in property <[image]> volume-icons;
+    in property <[string]> volume-short-labels;
+    in property <[string]> volume-tooltips;
+    in property <int> volumes-revision;
+    in property <int> volume-index;
+    in property <[FileRow]> rows;
+    in property <int> view-mode;
+    in property <int> thumbnail-size: 96;
+    out property <string> hovered-row;
+    in property <DirectoryLinkTooltip> directory-link-tooltip;
+    callback read-directory-link-target(string);
+    callback retire-directory-link-hover();
+    in property <string> view-mode-label;
+    in property <string> sort-label;
+    out property <int> view-columns: root.minimal || root.view-mode == 0 ? 1
+        : max(1, floor(root.list-grid-width / (root.view-mode == 1 ? 180px : root.thumbnail-size * 1px + 60px)));
+    out property <int> view-rows: max(1, floor(list.visible-height / root.row-height));
+    private property <int> page-size: root.view-columns * root.view-rows;
+    private property <int> page-count: ceil(root.rows.length / root.page-size);
+    private property <int> band-count: root.view-mode == 1
+        ? max(0, root.page-count - 1) * root.view-rows
+            + min(root.view-rows, root.rows.length - max(0, root.page-count - 1) * root.page-size)
+        : ceil(root.rows.length / root.view-columns);
+    // Numeric repeater bindings allocate a new model whenever dirtied. Layout
+    // invalidation from a row repaint must not replace pressed/clicked cells.
+    // Initial bindings provide the first layout; changed handlers then retain
+    // these counts until their integer values actually change.
+    private property <int> repeated-columns: root.view-columns;
+    private property <int> repeated-bands: root.band-count;
+    private property <bool> navigation-viewport-valid;
+    private property <bool> navigation-viewport-active;
+    private property <string> navigation-viewport-path;
+    private property <string> navigation-viewport-context;
+    private property <string> navigation-viewport-query;
+    private property <length> navigation-viewport-x;
+    private property <length> navigation-viewport-y;
+    private property <int> navigation-viewport-cursor: -1;
+    private property <bool> cursor-reveal-active;
+    private property <string> reveal-path;
+    private property <string> reveal-context;
+    private property <int> reveal-cursor-index: -1;
+    private property <length> reveal-content-height: list.content-height;
+    private property <length> reveal-visible-height: list.visible-height;
+    private property <length> reveal-content-y: list.content-y;
+    private property <length> navigation-content-x: list.content-x;
+    private property <length> navigation-content-width: list.content-width;
+    private property <length> navigation-visible-width: list.visible-width;
+    changed navigation-content-x => {
+        if root.navigation-viewport-active { root.settle-navigation-viewport(); }
+    }
+    changed navigation-content-width => {
+        if root.navigation-viewport-active { root.settle-navigation-viewport(); }
+    }
+    changed navigation-visible-width => {
+        if root.navigation-viewport-active { root.settle-navigation-viewport(); }
+    }
+    changed reveal-content-height => {
+        if root.navigation-viewport-active { root.settle-navigation-viewport(); }
+        else if root.cursor-reveal-active { root.finish-cursor-reveal(); }
+    }
+    changed reveal-visible-height => {
+        if root.navigation-viewport-active { root.settle-navigation-viewport(); }
+        else if root.cursor-reveal-active { root.finish-cursor-reveal(); }
+    }
+    changed reveal-content-y => {
+        if InlineRename.cancel-pane(root.pane-id) && root.active { root.focus-list(); }
+        if root.navigation-viewport-active { root.settle-navigation-viewport(); }
+        else if root.cursor-reveal-active { root.finish-cursor-reveal(); }
+    }
+    changed path => {
+        InlineRename.cancel-pane(root.pane-id);
+        root.reset-loading-feedback();
+        if root.reveal-path != root.path { root.cursor-reveal-active = false; }
+        if root.navigation-viewport-path != root.path { root.navigation-viewport-active = false; }
+    }
+    changed search-context => {
+        InlineRename.cancel-pane(root.pane-id);
+        if root.reveal-context != root.search-context { root.cursor-reveal-active = false; }
+        if root.navigation-viewport-context != root.search-context {
+            root.navigation-viewport-active = false;
+        }
+    }
+    changed search-query => {
+        if root.navigation-viewport-query != root.search-query {
+            root.navigation-viewport-active = false;
+        }
+    }
+    changed cursor-index => {
+        InlineRename.cancel-pane(root.pane-id);
+        if root.reveal-cursor-index != root.cursor-index { root.cursor-reveal-active = false; }
+        if root.navigation-viewport-active && root.navigation-viewport-cursor != root.cursor-index {
+            root.navigation-viewport-active = false;
+        }
+    }
+    in property <[LocationRow]> locations;
+    in property <string> status;
+    // How the backend watches the current view, when not natively; never an error.
+    in property <string> watch-status;
+    in property <string> watch-details;
+    in property <string> error;
+    in property <string> error-revision;
+    in property <bool> can-elevate;
+    callback retry-directory-elevated();
+    in property <bool> loading;
+    // Shown below the rows (`..`) while the panel lists no entry; empty otherwise.
+    in property <string> empty-message;
+    private property <bool> loading-feedback;
+    function reset-loading-feedback() {
+        loading-delay.stop();
+        root.loading-feedback = false;
+        if root.loading { loading-delay.start(); loading-delay.restart(); }
+    }
+    changed loading => { root.reset-loading-feedback(); }
+    loading-delay := Timer {
+        interval: 500ms;
+        running: false;
+        triggered => { self.stop(); root.loading-feedback = root.loading; }
+    }
+    in property <int> cursor-index: -1;
+    private property <string> rename-focus-identity: root.cursor-index >= 0 && root.cursor-index < root.rows.length
+        ? root.rows[root.cursor-index].identity : "";
+    changed rename-focus-identity => {
+        if InlineRename.cancel-pane(root.pane-id) && root.active { root.focus-list(); }
+    }
+    in property <int> sort-column;
+    in property <bool> descending;
+    in property <string> size-column-sample: "1 024 KB";
+    in property <string> date-column-sample: "2000-12-28";
+    in property <string> time-column-sample: "23:58:58";
+    // Bounded backend samples use the same font as the rendered metadata. These
+    // measurements never depend on the viewport or instantiate extra file rows.
+    size-metric := Text { visible: false; text: root.size-column-sample; font-size: Theme.small-font; }
+    date-metric := Text { visible: false; text: root.date-column-sample; font-size: Theme.small-font; }
+    time-metric := Text { visible: false; text: root.time-column-sample; font-size: Theme.small-font; }
+    size-title-metric := Text { visible: false; text: "Size"; font-size: Theme.small-font; }
+    date-title-metric := Text { visible: false; text: "Modified"; font-size: Theme.small-font; }
+    time-title-metric := Text { visible: false; text: "Time"; font-size: Theme.small-font; }
+    attributes-title-metric := Text { visible: false; text: "Attributes"; font-size: Theme.small-font; }
+    attributes-metric := Text { visible: false; text: "-rwxr-xr-x · AHR"; font-size: Theme.small-font; }
+    creation-title-metric := Text { visible: false; text: "Creation time"; font-size: Theme.small-font; }
+    type-title-metric := Text { visible: false; text: "File type"; font-size: Theme.small-font; }
+    type-metric := Text { visible: false; text: "Directory link"; font-size: Theme.small-font; }
+    target-title-metric := Text { visible: false; text: "Link target"; font-size: Theme.small-font; }
+    // A name of a dozen characters, in the font that file names are drawn in.
+    name-metric := Text { visible: false; text: "document.txt"; font-size: Theme.font-size; }
+    private property <length> desired-size-width: max(size-metric.preferred-width + 4px,
+        size-title-metric.preferred-width + Theme.icon-size + 5px);
+    private property <length> desired-date-width: max(date-metric.preferred-width + 4px,
+        date-title-metric.preferred-width + Theme.icon-size + 5px);
+    private property <length> desired-time-width: max(time-metric.preferred-width + 4px,
+        time-title-metric.preferred-width + 4px);
+    // The narrowest a column shows all of its values at; its heading may then be cut.
+    private property <length> least-size-width: max(Theme.icon-size + 3px, size-metric.preferred-width + 4px);
+    private property <length> least-date-width: date-metric.preferred-width + 4px;
+    private property <length> least-time-width: time-metric.preferred-width + 4px;
+    // The name comes first. A row spends its padding, tree slot, icon and their
+    // spacing (FileEntry) and keeps room for a name of a dozen characters.
+    // Reserve enough room for the selected optional headings. Grow them above
+    // their minimum only when Size and the modification date and time can fit.
+    // The name gets any room the metadata leaves unused.
+    private property <length> name-claim: 24px + (Theme.touch ? 26px : 20px)
+        + Theme.file-icon-size + 4px + name-metric.preferred-width;
+    private property <length> metadata-room: max(0px, root.list-grid-width - root.name-claim);
+    private property <bool> show-detailed-headings: root.view-mode == 0 && !root.minimal;
+    private property <length> attributes-minimum: root.show-detailed-headings && PanelChoices.show-attributes-column
+        ? attributes-title-metric.preferred-width + (root.sort-column == 4 ? Theme.icon-size + 5px : 4px) : 0px;
+    private property <length> creation-minimum: root.show-detailed-headings && PanelChoices.show-creation-time-column
+        ? creation-title-metric.preferred-width + (root.sort-column == 5 ? Theme.icon-size + 5px : 4px) : 0px;
+    private property <length> type-minimum: root.show-detailed-headings && PanelChoices.show-file-type-column
+        ? type-title-metric.preferred-width + (root.sort-column == 6 ? Theme.icon-size + 5px : 4px) : 0px;
+    private property <length> target-minimum: root.show-detailed-headings && PanelChoices.show-link-target-column
+        ? target-title-metric.preferred-width + (root.sort-column == 7 ? Theme.icon-size + 5px : 4px) : 0px;
+    private property <length> target-minimum-slot: FileColumnLayout.slot(root.target-minimum);
+    private property <length> type-and-target-minimum: FileColumnLayout.slot(root.type-minimum) + root.target-minimum-slot;
+    private property <length> after-attributes-minimum: FileColumnLayout.slot(root.creation-minimum) + root.type-and-target-minimum;
+    private property <length> optional-room: min(root.metadata-room, max(
+        FileColumnLayout.slot(root.attributes-minimum) + root.after-attributes-minimum,
+        root.metadata-room - root.least-size-width - root.least-date-width - root.least-time-width - 24px));
+    private property <length> attributes-column-width: FileColumnLayout.optional-width(root.attributes-minimum,
+        max(root.attributes-minimum, attributes-metric.preferred-width + 4px), root.optional-room, root.after-attributes-minimum);
+    private property <length> attributes-slot: FileColumnLayout.slot(root.attributes-column-width);
+    private property <length> creation-column-width: FileColumnLayout.optional-width(root.creation-minimum,
+        max(root.creation-minimum, root.least-date-width + root.least-time-width + 8px),
+        root.optional-room - root.attributes-slot, root.type-and-target-minimum);
+    private property <length> creation-slot: FileColumnLayout.slot(root.creation-column-width);
+    private property <length> type-column-width: FileColumnLayout.optional-width(root.type-minimum,
+        max(root.type-minimum, type-metric.preferred-width + 4px),
+        root.optional-room - root.attributes-slot - root.creation-slot, root.target-minimum-slot);
+    private property <length> type-slot: FileColumnLayout.slot(root.type-column-width);
+    private property <length> target-column-width: FileColumnLayout.optional-width(root.target-minimum,
+        max(root.target-minimum, Theme.small-font * 14), root.optional-room - root.attributes-slot - root.creation-slot - root.type-slot, 0px);
+    private property <length> optional-width: root.attributes-slot + root.creation-slot + root.type-slot
+        + FileColumnLayout.slot(root.target-column-width);
+    private property <length> remaining-metadata-room: root.metadata-room - root.optional-width;
+    private property <bool> size-shown: root.remaining-metadata-room >= root.least-size-width + 8px;
+    private property <bool> date-shown: root.size-shown
+        && root.remaining-metadata-room >= root.least-size-width + root.least-date-width + 16px;
+    private property <bool> time-shown: root.date-shown && root.remaining-metadata-room
+        >= root.least-size-width + root.least-date-width + root.least-time-width + 24px;
+    private property <length> metadata-spare: max(0px, root.remaining-metadata-room
+        - (root.size-shown ? root.least-size-width + 8px : 0px)
+        - (root.date-shown ? root.least-date-width + 8px : 0px)
+        - (root.time-shown ? root.least-time-width + 8px : 0px));
+    // The widths a user dragged Size, Modified and Time to on the headings' grips; 0 px
+    // is the panel's own width, which a double click on a grip restores. A dragged width
+    // holds while the panel has room for it beside the name's dozen characters and the
+    // other shown columns at their values' width; a narrower panel shrinks it to that room,
+    // and drops columns as before.
+    in-out property <length> size-user-width: 0px;
+    in-out property <length> date-user-width: 0px;
+    in-out property <length> time-user-width: 0px;
+    private property <length> size-growth: min(root.metadata-spare, root.desired-size-width - root.least-size-width);
+    private property <length> size-column-width: !root.size-shown ? 0px
+        : root.size-user-width <= 0px ? root.least-size-width + root.size-growth
+        : min(root.size-user-width, max(root.least-size-width, root.remaining-metadata-room - 8px
+            - (root.date-shown ? root.least-date-width + 8px : 0px)
+            - (root.time-shown ? root.least-time-width + 8px : 0px)));
+    // The room left for the date beyond its values' width once Size took its own.
+    private property <length> date-spare: max(0px, root.remaining-metadata-room
+        - (root.size-shown ? root.size-column-width + 8px : 0px) - root.least-date-width - 8px
+        - (root.time-shown ? root.least-time-width + 8px : 0px));
+    private property <length> date-column-width: !root.date-shown ? 0px
+        : root.date-user-width <= 0px
+            ? root.least-date-width + min(root.date-spare, root.desired-date-width - root.least-date-width)
+        : min(root.date-user-width, root.least-date-width + root.date-spare);
+    private property <length> time-spare: max(0px, root.remaining-metadata-room
+        - (root.size-shown ? root.size-column-width + 8px : 0px)
+        - (root.date-shown ? root.date-column-width + 8px : 0px) - root.least-time-width - 8px);
+    private property <length> time-column-width: !root.time-shown ? 0px
+        : root.time-user-width <= 0px
+            ? root.least-time-width + min(root.time-spare, root.desired-time-width - root.least-time-width)
+        : min(root.time-user-width, root.least-time-width + root.time-spare);
+    // Where each resizable heading starts, before the right padding and optional columns.
+    private property <length> metadata-right: root.list-grid-width - 12px - root.optional-width;
+    private property <length> time-column-x: root.metadata-right - root.time-column-width;
+    private property <length> date-column-x: (root.time-shown ? root.time-column-x - 8px : root.metadata-right)
+        - root.date-column-width;
+    private property <length> size-column-x: (root.date-shown ? root.date-column-x - 8px : root.metadata-right)
+        - root.size-column-width;
+    // Where each optional heading starts: after the resizable ones, in their order.
+    private property <length> attributes-column-x: root.metadata-right + 8px;
+    private property <length> creation-column-x: root.attributes-column-x + root.attributes-slot;
+    private property <length> type-column-x: root.creation-column-x + root.creation-slot;
+    private property <length> target-column-x: root.type-column-x + root.type-slot;
+    // The shown columns, each with the spacing before it.
+    private property <length> metadata-width: (root.size-shown ? root.size-column-width + 8px : 0px)
+        + (root.date-shown ? root.date-column-width + 8px : 0px)
+        + (root.time-shown ? root.time-column-width + 8px : 0px) + root.optional-width;
+    in-out property <string> search-query;
+    in property <string> search-context;
+    in property <bool> search-pending;
+    in property <int> search-count;
+    out property <bool> search-active: search.active;
+    out property <string> search-preedit: search.preedit;
+    in property <length> row-height: !root.minimal && root.view-mode == 2
+        ? root.thumbnail-size * 1px + 30px + max(Theme.font-size * 3, Theme.text-line * 2)
+        : Theme.row-height;
+    private property <string> previous-click-identity;
+    private property <TreePress> tree-press;
+    private property <string> controls-context: root.pane-id + ":" + root.search-context + ":" + root.filter-label;
+    private property <string> controls-pressed-context;
+    private property <bool> controls-pointer-snapshot;
+    private property <bool> controls-press-cancelled;
+    private property <string> controls-press-context: root.controls-pointer-snapshot
+        ? root.controls-pressed-context : root.controls-context;
+    public function capture-tree-press(x: length, y: length, control: bool) {
+        root.controls-pressed-context = root.controls-context;
+        root.controls-pointer-snapshot = true;
+        root.controls-press-cancelled = false;
+        root.tree-press = { active: false, cancelled: false };
+        let local-x = x - list.absolute-position.x - list.content-x;
+        let local-y = y - list.absolute-position.y - list.content-y;
+        if x >= list.absolute-position.x && x < list.absolute-position.x + list.visible-width
+            && y >= list.absolute-position.y && y < list.absolute-position.y + list.visible-height
+            && local-x >= 0px && local-x < root.list-grid-width && root.row-height > 0px {
+            let column = floor(local-x / (root.list-grid-width / root.view-columns));
+            let band = floor(local-y / root.row-height);
+            let index = root.source-row(band, column);
+            if list.band-visible(band) && index >= 0 && index < root.rows.length {
+                let item = root.rows[index];
+                root.tree-press = { active: true, cancelled: false, control: control, identity: item.identity,
+                    disclosure: item.tree-disclosure, expanded: item.tree-expanded,
+                    context: root.search-context, view-mode: root.minimal ? 1 : root.view-mode };
+            }
+        }
+    }
+    public function release-tree-press() {
+        root.tree-press.active = false;
+        root.controls-pointer-snapshot = false;
+    }
+    public function cancel-tree-press() {
+        root.tree-press.cancelled = true;
+        root.controls-press-cancelled = true;
+    }
+    out property <bool> list-focused: search.has-focus;
+    out property <bool> volume-popup-open: volume-picker.popup-open;
+    out property <length> list-visible-height: list.visible-height;
+    out property <length> list-left: list.absolute-position.x;
+    out property <length> list-top: list.absolute-position.y;
+    out property <length> list-width: list.width;
+    out property <length> list-content-y: list.content-y;
+    out property <length> list-content-x: list.content-x;
+    out property <length> list-row-offset-y: list.content-y;
+    pure public function row-band-visible-at(y: length) -> bool {
+        return list.band-visible(floor((y - list.content-y) / root.row-height));
+    }
+    // The pinned Fluent scrollbar is 14 logical px. Keep a separate 10px
+    // background gutter available even when Details rows fill the viewport.
+    out property <length> list-grid-width: max(0px, list.visible-width - 14px - 10px);
+    out property <length> path-left: path-input.absolute-position.x;
+    out property <length> path-top: path-input.absolute-position.y;
+    out property <length> path-width: path-input.width;
+    out property <length> path-control-height: path-input.height;
+    out property <string> path-draft: path-input.text;
+    out property <string> highlighted-path: path-input.highlighted-prefix;
+    out property <length> details-top: details-bar.absolute-position.y;
+    out property <length> details-left: details-bar.absolute-position.x;
+    // Include one adjacent row for the virtualized repeater's boundary cache.
+    private property <int> first-band: max(0, floor(-list.content-y / root.row-height) - 1);
+    private property <int> end-band: min(root.band-count,
+        ceil((-list.content-y + list.visible-height) / root.row-height) + 1);
+    out property <int> visible-row-start: min(root.rows.length, root.source-row(root.first-band, 0));
+    out property <int> visible-row-end: min(root.rows.length,
+        root.source-row(max(0, root.end-band - 1), root.view-columns - 1) + 1);
+    // Thumbnails of every row at least partly visible. The grid also asks for
+    // one row beyond each edge, so scrolling reveals no blank tiles, while the
+    // whole range fits the pane's half of the request budget
+    // (MAX_THUMBNAIL_VIEW_TARGETS, 256); a larger grid keeps its visible rows first.
+    private property <bool> thumbnail-grid: !root.minimal && root.view-mode == 2;
+    // The longest side a preview in this grid's tiles is drawn at; 0 without tiles.
+    out property <length> preview-edge: root.thumbnail-grid
+        ? ThumbnailTile.request-edge(root.list-grid-width / root.view-columns, root.thumbnail-size) : 0px;
+    private property <int> thumbnail-first-band: floor(-list.content-y / root.row-height);
+    private property <int> thumbnail-end-band: ceil((-list.content-y + list.visible-height) / root.row-height);
+    private property <int> thumbnail-margin: root.thumbnail-grid
+        && (root.thumbnail-end-band - root.thumbnail-first-band + 2) * root.view-columns <= 128 ? 1 : 0;
+    out property <int> thumbnail-row-start: min(root.rows.length,
+        root.source-row(max(0, root.thumbnail-first-band - root.thumbnail-margin), 0));
+    out property <int> thumbnail-row-end: min(root.rows.length,
+        root.source-row(max(0, root.thumbnail-end-band + root.thumbnail-margin - 1), root.view-columns - 1) + 1);
+    callback view-mode-selected(int);
+    callback action(int);
+    callback navigate(string);
+    callback path-part(string);
+    callback path-copy(string);
+    callback detail-copy(string);
+    callback copy-error(string);
+    callback volume(int);
+    callback sort(int);
+    callback row-click(int, bool, bool);
+    callback disclosure(string);
+    callback disclosure-recursive(string);
+    callback warning-details(string, bool);
+    callback error-details(string);
+    callback row-context-menu(int, float, float, bool, bool);
+    callback drive-context-menu(string, float, float, bool, bool);
+    callback open(int);
+    callback key(int);
+    callback activate();
+    callback location(int);
+    callback navigation-choice(string);
+    callback filter();
+    callback clear-filter();
+    callback search-edited(string);
+    callback files-key(KeyEvent, bool, bool) -> int;
+    callback volume-key(KeyEvent) -> int;
+    callback search-backspace(string, int, int) -> SearchTextEdit;
+    callback tab-new();
+    callback tab-select(string);
+    callback tab-close(string);
+    callback bookmark-manage();
+    // Clipped here, not where the pane is used: `clip` on a use site makes Slint
+    // inline the whole pane into the window once per pane. The clip is square. A
+    // rounded one renders the pane into a texture and samples it at the pane's
+    // unrounded position, which blurs every row of a pane that does not start on a
+    // device pixel. The rounded frame is drawn as a fill below the content and an
+    // outline above it instead.
+    clip: true;
+    Rectangle { background: Theme.pane-background; border-radius: 5px; }
+
+    public function focus-list() { path-input.finish-edit(); search.focus-input(); }
+    public function remember-navigation-viewport() {
+        root.navigation-viewport-path = root.path;
+        root.navigation-viewport-x = list.content-x;
+        root.navigation-viewport-y = list.content-y;
+        root.navigation-viewport-cursor = root.cursor-index;
+        root.navigation-viewport-valid = true;
+        root.navigation-viewport-active = false;
+    }
+    public function finish-navigation-viewport(failed: bool) {
+        root.navigation-viewport-active = failed && root.navigation-viewport-valid
+            && root.path == root.navigation-viewport-path;
+        root.navigation-viewport-valid = false;
+        if root.navigation-viewport-active {
+            root.navigation-viewport-context = root.search-context;
+            root.navigation-viewport-query = root.search-query;
+            root.cursor-reveal-active = false;
+            list.stop-scroll-motion();
+            root.settle-navigation-viewport();
+        }
+    }
+    function settle-navigation-viewport() {
+        list.content-x = clamp(root.navigation-viewport-x,
+            min(0px, list.visible-width - list.content-width), 0px);
+        list.content-y = clamp(root.navigation-viewport-y,
+            min(0px, list.visible-height - list.content-height), 0px);
+    }
+    public function scroll-selection(delta: float) {
+        root.navigation-viewport-valid = false;
+        root.navigation-viewport-active = false;
+        root.cursor-reveal-active = false;
+        list.stop-scroll-motion();
+        list.content-y = clamp(list.content-y + delta * 1px,
+            min(0px, list.visible-height - list.content-height), 0px);
+    }
+    public function reset-search-context() { search.reset-context(); }
+    public function open-volumes() { root.activate(); root.focus-list(); volume-picker.open(); }
+    public function commit-volume-shortcut() {
+        if volume-picker.popup-open { volume-picker.activate-shortcut(); }
+    }
+    public function take-location-choice(index: int) -> string {
+        return volume-picker.take-choice(index);
+    }
+    public function open-bookmarks() { root.bookmark-manage(); }
+    changed row-height => { root.reveal-cursor(); }
+    changed view-columns => {
+        root.repeated-columns = root.view-columns;
+        root.reveal-cursor();
+    }
+    changed band-count => { root.repeated-bands = root.band-count; }
+    changed view-rows => { if root.view-mode == 1 { root.reveal-cursor(); } }
+    changed view-mode => {
+        InlineRename.cancel-pane(root.pane-id);
+        root.navigation-viewport-valid = false;
+        root.navigation-viewport-active = false;
+        // A narrow Brief/Thumbnails view can keep the previous column count.
+        root.repeated-columns = root.view-columns;
+        root.repeated-bands = root.band-count;
+        root.previous-click-identity = "";
+        root.reveal-cursor();
+    }
+    pure function source-row(band: int, column: int) -> int {
+        return root.view-mode == 1
+            ? floor(band / root.view-rows) * root.page-size
+                + column * root.view-rows + mod(band, root.view-rows)
+            : band * root.view-columns + column;
+    }
+    public function reveal-cursor() {
+        if root.navigation-viewport-active {
+            root.settle-navigation-viewport();
+            return;
+        }
+        list.stop-scroll-motion();
+        // Model reset precedes retained-repeater layout, and a newly appearing
+        // scrollbar can shrink the viewport later. The SDK can also normalize
+        // a large virtualized jump to a row boundary. Keep the latest explicit
+        // reveal valid through geometry changes until navigation/cursor/input
+        // supersedes it. Ordinary refreshes request no reveal.
+        root.reveal-path = root.path;
+        root.reveal-context = root.search-context;
+        root.reveal-cursor-index = root.cursor-index;
+        root.cursor-reveal-active = true;
+        root.finish-cursor-reveal();
+    }
+    function finish-cursor-reveal() {
+        if root.cursor-index < 0 || root.cursor-index >= root.rows.length
+            || root.reveal-path != root.path || root.reveal-context != root.search-context
+            || root.reveal-cursor-index != root.cursor-index {
+            root.cursor-reveal-active = false;
+            return;
+        }
+        if (root.cursor-index >= 0) {
+            let band = root.view-mode == 1
+                ? floor(root.cursor-index / root.page-size) * root.view-rows + mod(root.cursor-index, root.view-rows)
+                : floor(root.cursor-index / root.view-columns);
+            if list.visible-height <= 0px || list.content-height < (band + 1) * root.row-height {
+                return;
+            }
+            if (band * root.row-height < -list.content-y) { list.content-y = -band * root.row-height; }
+            else if ((band + 1) * root.row-height > -list.content-y + list.visible-height) {
+                list.content-y = min(0px, list.visible-height - (band + 1) * root.row-height);
+            }
+        }
+    }
+    function handle-files-key(event: KeyEvent) -> EventResult {
+        let action = root.files-key(event, search.active, search.preedit != "");
+        if action == 0 { return reject; }
+        root.apply-input-action(action);
+        return accept;
+    }
+    public function apply-input-action(action: int) {
+        if action == 2 { path-input.focus-editor(); }
+        else if action == 3 { search.clear-query(); }
+        else if action == 4 { search.erase-previous(); }
+        else if action == 5 { search.clear-query(); root.key(9); }
+    }
+    VerticalLayout {
+        padding: 1px; spacing: 0px;
+        Rectangle {
+            height: 3px;
+            background: root.active ? Theme.active-frame : Theme.frame;
+        }
+        Rectangle {
+            visible: !root.minimal;
+            height: root.minimal ? 0px : Theme.toolbar-height; background: root.active ? Theme.active-header : Theme.surface;
+            HorizontalLayout {
+                padding-top: 4px; padding-bottom: 4px;
+                padding-left: Theme.touch ? 6px : 4px; padding-right: Theme.touch ? 6px : 4px;
+                spacing: Theme.touch ? 6px : 4px;
+                cross-axis-alignment: center;
+                volume-picker := CompactPicker {
+                    path-labels: true;
+                    group-separators: true;
+                    width: Theme.touch ? 52px : 48px;
+                    icon-only: true;
+                    icon: FallbackIcons.menu;
+                    native-icon: root.action-icons.menu;
+                    popup-width: 540px;
+                    fit-popup-to-content: true;
+                    fill-available-height: true;
+                    model: root.volumes; choices: root.choices;
+                    current-index: root.choices.length > 0 ? root.choice-index : root.volume-index;
+                    icons: root.volume-icons;
+                    model-revision: root.choices.length > 0 ? root.choice-revision : root.volumes-revision;
+                    label: root.choice-index >= 0 && root.choice-index < root.choices.length
+                        ? root.choices[root.choice-index].compact-label
+                        : root.volume-index >= 0 ? root.volume-short-labels[root.volume-index]
+                        : "—";
+                    hint: "Drives, locations and Hot Paths\n" + (root.choice-index >= 0 && root.choice-index < root.choices.length
+                        ? "Current: " + root.choices[root.choice-index].tooltip
+                        : root.volume-index >= 0
+                        ? root.volume-tooltips[root.volume-index] + "\nChoose a drive or volume."
+                        : "Choose a drive or volume.");
+                    accessible-name: "Drive or volume";
+                    network-discovery-available: root.network-discovery-available;
+                    shortcut-event(event) => { return root.volume-key(event); }
+                    shortcut-index: root.choices.length - 1;
+                    selected(index) => { root.activate(); root.volume(index); root.focus-list(); }
+                    selected-key(identity) => { root.activate(); root.navigation-choice(identity); root.focus-list(); }
+                    context-menu(identity, x, y, control, shift) => {
+                        root.drive-context-menu(identity, x, y, control, shift);
+                    }
+                    dismissed => { root.focus-list(); }
+                }
+                location-strip := OverflowToolbar {
+                    left-hint: root.pane-id == 0 ? "Scroll left panel drives left" : "Scroll right panel drives left";
+                    right-hint: root.pane-id == 0 ? "Scroll left panel drives right" : "Scroll right panel drives right";
+                    activated => { root.activate(); root.focus-list(); }
+                    for location-index[index] in root.locations.length : CompactLocationButton {
+                        private property <LocationRow> item: root.locations[index];
+                        label: self.item.label;
+                        compact-label: self.item.compact-label;
+                        is-drive: self.item.is-drive;
+                        icon: self.item.icon;
+                        kind: self.item.kind; identity: self.item.identity;
+                        model-revision: root.choice-revision;
+                        selected: self.item.selected;
+                        hint: self.item.tooltip;
+                        enabled: self.item.kind != LocationRole.network || root.network-discovery-available;
+                        accessible-name: self.item.kind == LocationRole.network
+                            ? root.pane-id == 0 ? "Left panel Network Neighborhood" : "Right panel Network Neighborhood"
+                            : self.item.tooltip;
+                        clicked => { root.activate(); if self.item.identity != "" { root.navigation-choice(self.item.identity); } else { root.location(index); } root.focus-list(); }
+                        context-menu(x, y, control, shift) => {
+                            root.drive-context-menu(self.item.identity, x, y, control, shift);
+                        }
+                    }
+                }
+                if !root.minimal: PanelViewControls {
+                    pane-id: root.pane-id; filter-label: root.filter-label;
+                    filter => { root.filter(); }
+                    // Compact only when the drive and folder buttons need the room the
+                    // whole pickers would take: from the buttons' measured width and the
+                    // pickers' width measured from their captions (never from their own
+                    // current size, so the row cannot flip between the two).
+                    compact: location-strip.content-width > root.width - 2px - volume-picker.width
+                        - 4 * (Theme.touch ? 6px : 4px) - self.full-width;
+                    context: root.controls-context;
+                    press-context: root.controls-press-context;
+                    press-cancelled: root.controls-press-cancelled;
+                    action-icons: root.action-icons; view-mode: root.view-mode;
+                    sort-column: root.sort-column; descending: root.descending;
+                    view-label: root.view-mode-label; sort-label: root.sort-label;
+                    activate => { root.activate(); }
+                    view-selected(mode) => { root.view-mode-selected(mode); root.focus-list(); }
+                    sort-selected(column) => { root.sort(column); root.focus-list(); }
+                    hidden-files-toggled => { root.action(5); root.focus-list(); }
+                    dismissed => { root.focus-list(); }
+                }
+            }
+        }
+        if !root.minimal && root.filter-label != "" : Rectangle {
+            // A line of the hint font, measured (Theme.text-line scaled to the hint font)
+            // where the font's line is taller than the font size and 4 px.
+            height: max(Theme.hint-font + 8px, ceil(Theme.text-line * (Theme.hint-font / Theme.font-size) / 1px) * 1px + 4px);
+            background: Theme.secondary-surface;
+            accessible-role: button; accessible-label: root.filter-label;
+            accessible-action-default => { root.activate(); root.filter(); }
+            NativeActionImage {
+                fallback-icon: FallbackIcons.filter; glyph: true;
+                x: 6px; y: (parent.height - self.height) / 2;
+                // Whole device pixels at every scale (14 px is 24.5 at 175 %).
+                width: round(14px / 1phx) * 1phx; height: self.width;
+            }
+            Text {
+                x: 26px; width: max(0px, parent.width - 32px - clear-filter.width); height: parent.height;
+                text: root.filter-label; color: Theme.secondary-text; font-size: Theme.hint-font;
+                vertical-alignment: center; overflow: elide;
+            }
+            TouchArea { clicked => { root.activate(); root.filter(); } }
+            Tip { text: ShortcutHints.hint(root.filter-label, "panel.filter"); }
+            clear-filter := NavigationButton {
+                x: parent.width - self.width; y: 0px;
+                width: max(24px, Theme.hint-font + 8px); height: parent.height;
+                icon: FallbackIcons.close; accessible-label: "Clear panel filter";
+                context: root.controls-context;
+                press-context: root.controls-press-context;
+                press-cancelled: root.controls-press-cancelled;
+                hint: "Turn off this panel’s filter and keep the last applied pattern for reuse.";
+                clicked => { root.activate(); root.clear-filter(); root.focus-list(); }
+            }
+        }
+        if !root.minimal && root.tabs.length > 0 : TabStrip {
+            model: root.tabs;
+            action-icons: root.action-icons;
+            new-tab => { root.activate(); root.tab-new(); root.focus-list(); }
+            selected(identity) => { root.activate(); root.tab-select(identity); root.focus-list(); }
+            close-tab(identity) => { root.activate(); root.tab-close(identity); root.focus-list(); }
+        }
+        Rectangle {
+            height: root.minimal ? min(32px, Theme.path-height) : Theme.path-height; background: Theme.secondary-surface;
+            HorizontalLayout {
+                padding-top: root.minimal ? 2px : Theme.touch ? 4px : Theme.control-padding;
+                padding-bottom: root.minimal ? 2px : Theme.touch ? 4px : Theme.control-padding;
+                padding-left: Theme.control-padding; padding-right: Theme.control-padding;
+                spacing: Theme.touch ? 6px : 4px;
+                Rectangle {
+                    horizontal-stretch: 1;
+                    min-height: root.minimal ? 0px : Theme.control-height;
+                    path-input := PathNavigation {
+                        pane-id: root.pane-id;
+                        text-size: root.minimal ? min(24px, Theme.font-size) : Theme.font-size;
+                        x: 0px; y: 0px; width: parent.width; height: parent.height;
+                        path: root.path; parts: root.path-parts; anchor: root.path-anchor;
+                        hint: "Folder path: " + root.path + "\n" + root.status + (root.loading-feedback ? "\nReading folder…" : "") + "\nEdit and press Enter to open a folder, or a file's folder with the cursor on the file. " + ShortcutHints.hint("Focus path editor", "panel.path");
+                        navigate(path) => { root.activate(); root.navigate(path); root.focus-list(); }
+                        selected-part(identity) => { root.activate(); root.path-part(identity); root.focus-list(); }
+                        copy-part(identity) => { root.activate(); root.path-copy(identity); }
+                        editing-started => { root.activate(); }
+                        cancelled => { root.focus-list(); }
+                    }
+                    search := PanelSearch {
+                        x: 0px; y: 0px; width: parent.width; height: parent.height;
+                        z: self.active && !path-input.has-focus ? 1 : -1;
+                        text <=> root.search-query;
+                        pending: root.search-pending; match-count: root.search-count;
+                        close-icon: root.action-icons.close;
+                        edited(text) => { root.search-edited(text); }
+                        handle-key(event) => { return root.handle-files-key(event); }
+                        backspace(text, anchor, cursor) => { return root.search-backspace(text, anchor, cursor); }
+                    }
+                }
+                if root.minimal: PanelViewControls {
+                    pane-id: root.pane-id; filter-label: root.filter-label;
+                    filter => { root.filter(); }
+                    compact: true; minimal: true;
+                    // As tall as the path beside it (its frame and its search field): the row
+                    // less its 2 px paddings.
+                    height: min(32px, Theme.path-height) - 4px;
+                    context: root.controls-context;
+                    press-context: root.controls-press-context;
+                    press-cancelled: root.controls-press-cancelled;
+                    action-icons: root.action-icons; view-mode: root.view-mode;
+                    sort-column: root.sort-column; descending: root.descending;
+                    view-label: root.view-mode-label; sort-label: root.sort-label;
+                    activate => { root.activate(); }
+                    view-selected(mode) => { root.view-mode-selected(mode); root.focus-list(); }
+                    sort-selected(column) => { root.sort(column); root.focus-list(); }
+                    hidden-files-toggled => { root.action(5); root.focus-list(); }
+                    dismissed => { root.focus-list(); }
+                }
+            }
+        }
+        if root.show-detailed-headings : Rectangle {
+            height: Theme.column-height; background: Theme.header;
+            // Headings and grips forward their own right clicks. This area
+            // takes clicks on plain columns, background and gaps.
+            RightClickArea { right-clicked(x, y) => { column-menu.open(x, y); } }
+            column-menu := PanelColumnMenu {
+                opening => { root.activate(); root.focus-list(); }
+                dismissed => { root.focus-list(); }
+            }
+            column-headings := HorizontalLayout {
+                // Rows reserve a scrollbar/background gutter. Headers must use
+                // that exact extent and left edge; a narrower unpositioned
+                // layout would otherwise center itself inside the header.
+                x: 0px; width: root.list-grid-width;
+                padding-left: 12px; padding-right: 12px; spacing: 8px;
+                Rectangle {
+                    horizontal-stretch: 1; min-width: 0px;
+                    HorizontalLayout {
+                        spacing: 8px; alignment: start;
+                        FileColumnHeading {
+                            title: "Name"; sort-label: "Name";
+                            width: min(self.natural-width, max(0px, (root.list-grid-width - 24px - root.metadata-width) * 0.55));
+                            icons: root.action-icons; sorted: root.sort-column == 0;
+                            descending: root.descending;
+                            activate => { root.activate(); root.sort(0); }
+                            configure(x, y) => { column-menu.open(x, y); }
+                        }
+                        FileColumnHeading {
+                            title: "Ext"; sort-label: "Extension";
+                            width: min(self.natural-width, max(0px, (root.list-grid-width - 24px - root.metadata-width) * 0.45 - 8px));
+                            icons: root.action-icons; sorted: root.sort-column == 3;
+                            descending: root.descending;
+                            activate => { root.activate(); root.sort(3); }
+                            configure(x, y) => { column-menu.open(x, y); }
+                        }
+                    }
+                }
+                // A hidden column takes its heading and the spacing before it along.
+                if root.size-shown : FileColumnHeading {
+                    title: "Size"; sort-label: "Size";
+                    width: root.size-column-width; horizontal-stretch: 0; align-right: true;
+                    icons: root.action-icons; sorted: root.sort-column == 1;
+                    descending: root.descending;
+                    activate => { root.activate(); root.sort(1); }
+                    configure(x, y) => { column-menu.open(x, y); }
+                }
+                if root.date-shown : FileColumnHeading {
+                    title: "Modified"; sort-label: "Modified";
+                    width: root.date-column-width; horizontal-stretch: 0;
+                    icons: root.action-icons; sorted: root.sort-column == 2;
+                    descending: root.descending;
+                    activate => { root.activate(); root.sort(2); }
+                    configure(x, y) => { column-menu.open(x, y); }
+                }
+                if root.time-shown : FileColumnHeading {
+                    title: "Time"; sort-label: "Modified time";
+                    width: root.time-column-width; horizontal-stretch: 0; show-direction: false;
+                    icons: root.action-icons; sorted: root.sort-column == 2;
+                    descending: root.descending;
+                    activate => { root.activate(); root.sort(2); }
+                    configure(x, y) => { column-menu.open(x, y); }
+                }
+                if root.attributes-column-width > 0px : FileColumnHeading {
+                    title: attributes-title-metric.text; sort-label: "Attributes";
+                    width: root.attributes-column-width; horizontal-stretch: 0;
+                    icons: root.action-icons; sorted: root.sort-column == 4;
+                    descending: root.descending;
+                    activate => { root.activate(); root.sort(4); }
+                    configure(x, y) => { column-menu.open(x, y); }
+                }
+                if root.creation-column-width > 0px : FileColumnHeading {
+                    title: creation-title-metric.text; sort-label: "Creation time";
+                    width: root.creation-column-width; horizontal-stretch: 0;
+                    icons: root.action-icons; sorted: root.sort-column == 5;
+                    descending: root.descending;
+                    activate => { root.activate(); root.sort(5); }
+                    configure(x, y) => { column-menu.open(x, y); }
+                }
+                if root.type-column-width > 0px : FileColumnHeading {
+                    title: type-title-metric.text; sort-label: "File type";
+                    width: root.type-column-width; horizontal-stretch: 0;
+                    icons: root.action-icons; sorted: root.sort-column == 6;
+                    descending: root.descending;
+                    activate => { root.activate(); root.sort(6); }
+                    configure(x, y) => { column-menu.open(x, y); }
+                }
+                if root.target-column-width > 0px : FileColumnHeading {
+                    title: target-title-metric.text; sort-label: "Link target";
+                    width: root.target-column-width; horizontal-stretch: 0;
+                    icons: root.action-icons; sorted: root.sort-column == 7;
+                    descending: root.descending;
+                    activate => { root.activate(); root.sort(7); }
+                    configure(x, y) => { column-menu.open(x, y); }
+                }
+            }
+            // A grip in the gap before each shown column: dragging it left widens the
+            // column and narrows the name, a double click gives the column its own width.
+            if root.size-shown : ColumnGrip {
+                x: root.size-column-x - 9px; height: parent.height;
+                active: true; leading: true; title: "Size"; start-width: root.size-column-width;
+                resize(width) => { root.size-user-width = width; }
+                reset => { root.size-user-width = 0px; }
+                configure(x, y) => { column-menu.open(x, y); }
+            }
+            if root.date-shown : ColumnGrip {
+                x: root.date-column-x - 9px; height: parent.height;
+                active: true; leading: true; title: "Modified"; start-width: root.date-column-width;
+                resize(width) => { root.date-user-width = width; }
+                reset => { root.date-user-width = 0px; }
+                configure(x, y) => { column-menu.open(x, y); }
+            }
+            if root.time-shown : ColumnGrip {
+                x: root.time-column-x - 9px; height: parent.height;
+                active: true; leading: true; title: "Time"; start-width: root.time-column-width;
+                resize(width) => { root.time-user-width = width; }
+                reset => { root.time-user-width = 0px; }
+                configure(x, y) => { column-menu.open(x, y); }
+            }
+            // The optional columns are not dragged: each has the grips' line before it.
+            if root.attributes-column-width > 0px : ColumnDivider {
+                x: root.attributes-column-x - 9px; height: parent.height;
+            }
+            if root.creation-column-width > 0px : ColumnDivider {
+                x: root.creation-column-x - 9px; height: parent.height;
+            }
+            if root.type-column-width > 0px : ColumnDivider {
+                x: root.type-column-x - 9px; height: parent.height;
+            }
+            if root.target-column-width > 0px : ColumnDivider {
+                x: root.target-column-x - 9px; height: parent.height;
+            }
+        }
+        Rectangle {
+          background-input := TouchArea {
+            width: parent.width; height: parent.height;
+            private property <bool> selecting;
+            pointer-event(event) => {
+                if event.kind == PointerEventKind.down && event.button == PointerEventButton.left && !root.touch-contact {
+                    // The window's post-dispatch pointer observer submits the edit
+                    // before focus or a selection can move to the other panel.
+                    if InlineRename.row != "" { return; }
+                    root.activate(); root.focus-list();
+                    self.selecting = SelectionRectangle.input(0, root.pane-id,
+                        (self.absolute-position.x + self.mouse-x) / 1px,
+                        (self.absolute-position.y + self.mouse-y) / 1px,
+                        event.modifiers.control, event.modifiers.shift);
+                } else if self.selecting && event.kind == PointerEventKind.up && event.button == PointerEventButton.left {
+                    self.selecting = false;
+                    SelectionRectangle.input(2, root.pane-id,
+                        (self.absolute-position.x + self.mouse-x) / 1px,
+                        (self.absolute-position.y + self.mouse-y) / 1px, false, false);
+                } else if self.selecting && event.kind == PointerEventKind.cancel {
+                    self.selecting = false;
+                    SelectionRectangle.input(3, root.pane-id, 0, 0, false, false);
+                }
+            }
+            moved => {
+                if self.selecting {
+                    SelectionRectangle.input(1, root.pane-id,
+                        (self.absolute-position.x + self.mouse-x) / 1px,
+                        (self.absolute-position.y + self.mouse-y) / 1px, false, false);
+                }
+            }
+            list := PanelList {
+                row-height: root.row-height;
+                interaction-active: root.scroll-interaction-active;
+                settle-rows: !root.thumbnail-grid;
+                reduce-motion: root.reduce-motion;
+                glide-scale: root.glide-scale;
+                user-scrolled => {
+                    if root.directory-link-tooltip.row != "" && root.directory-link-tooltip.pane == root.pane-id {
+                        root.retire-directory-link-hover();
+                    }
+                    root.cursor-reveal-active = false;
+                    root.navigation-viewport-valid = false;
+                    root.navigation-viewport-active = false;
+                }
+                for band in root.repeated-bands : Rectangle {
+                    width: root.list-grid-width;
+                    height: root.row-height;
+                    for column in root.repeated-columns : FileEntry {
+                        private property <int> row-index: root.source-row(band, column);
+                        x: column * self.width; y: 0px;
+                        width: parent.width / root.view-columns; height: parent.height;
+                        visible: list.band-visible(band) && self.row-index < root.rows.length;
+                        item: root.rows[self.row-index]; source-index: self.row-index;
+                        drop-highlight: root.drop-highlight && root.drop-row == self.row-index;
+                        active: root.active; view-mode: root.minimal ? 1 : root.view-mode;
+                        pane-id: root.pane-id;
+                        rename-click-enabled: root.native-filesystem && root.active && root.list-focused
+                            && !root.loading && !root.search-pending;
+                        thumbnail-size: root.thumbnail-size;
+                        date-column-width: root.date-column-width;
+                        time-column-width: root.time-column-width;
+                        attributes-column-width: root.attributes-column-width;
+                        creation-column-width: root.creation-column-width;
+                        type-column-width: root.type-column-width;
+                        target-column-width: root.target-column-width;
+                        touch-contact: root.touch-contact;
+                        tree-press: root.tree-press; tree-context: root.search-context;
+                        size-column-width: root.size-column-width;
+                        previous-click-identity: root.previous-click-identity;
+                        remember-click(identity) => { root.previous-click-identity = identity; }
+                        link-tooltips-enabled: root.native-filesystem && !root.loading && !root.search-pending;
+                        link-target-text: root.directory-link-tooltip.pane == root.pane-id
+                            && root.directory-link-tooltip.row == self.item.identity
+                            && root.hovered-row == self.item.identity ? root.directory-link-tooltip.text : "";
+                        read-directory-link-target(identity) => { root.read-directory-link-target(identity); }
+                        hover-changed(identity, hovered) => {
+                            if hovered { root.hovered-row = identity; }
+                            else if root.hovered-row == identity { root.hovered-row = ""; }
+                        }
+                        row-click(control, shift) => {
+                            if InlineRename.row != "" { return; }
+                            root.activate(); root.focus-list();
+                            root.row-click(self.row-index, control, shift);
+                        }
+                        disclosure(identity) => {
+                            if InlineRename.row != "" { return; }
+                            root.activate(); root.focus-list(); root.disclosure(identity);
+                        }
+                        disclosure-recursive(identity) => {
+                            if InlineRename.row != "" { return; }
+                            root.activate(); root.focus-list(); root.disclosure-recursive(identity);
+                        }
+                        warning-details(identity, tree) => {
+                            if InlineRename.row == "" { root.activate(); root.warning-details(identity, tree); }
+                        }
+                        open => {
+                            if InlineRename.row == "" { root.activate(); root.focus-list(); root.open(self.row-index); }
+                        }
+                        context-menu(x, y, control, shift) => {
+                            root.focus-list();
+                            root.row-context-menu(self.row-index, x, y, control, shift);
+                        }
+                        begin-drag(identity, x, y) => {
+                            if InlineRename.row != "" { return false; }
+                            root.activate(); root.focus-list();
+                            return root.row-drag(self.row-index, identity, x, y);
+                        }
+                        drag-moved(x, y) => { root.drag-moved(x, y); }
+                        drag-modifiers(c, s, link) => { root.drag-modifiers(c, s, link); }
+                        drag-released(x, y) => { root.drag-released(x, y); }
+                        drag-cancelled => { root.drag-cancelled(); }
+                    }
+                }
+            }
+          }
+            Rectangle {
+                width: list.visible-width; height: list.visible-height;
+                clip: true;
+                // Hidden rather than conditional: one decoration needs no generated component.
+                Rectangle {
+                    visible: SelectionRectangle.active && SelectionRectangle.pane == root.pane-id;
+                    x: SelectionRectangle.left - list.absolute-position.x;
+                    y: SelectionRectangle.top - list.absolute-position.y;
+                    width: SelectionRectangle.width; height: SelectionRectangle.height;
+                    background: Theme.selection-background.transparentize(0.65);
+                    border-color: Theme.active-frame; border-width: 1px;
+                }
+            }
+            // An empty folder, entries all hidden or filtered out, or a quick search
+            // without matches, said below `..` so that the row stays clear and still
+            // goes up. A text takes neither the focus nor keys or clicks.
+            if root.empty-message != "" && !root.loading : Text {
+                x: 12px; y: list.content-y + root.band-count * root.row-height + 12px;
+                width: max(0px, list.visible-width - 24px); height: self.preferred-height;
+                text: root.empty-message; wrap: word-wrap;
+                color: Theme.muted-text; font-size: Theme.font-size + 1px; horizontal-alignment: center;
+            }
+            // Overlay the pending notice: refresh must not move rows or reset scrolling.
+            if root.loading && root.loading-feedback : Rectangle {
+                x: 8px; y: max(0px, parent.height - self.height - 8px);
+                width: max(0px, parent.width - 16px);
+                // Its line of text, the progress bar and their padding and gap: a font
+                // whose line is taller than 1.2 em (Adwaita Sans) needs the measured line.
+                height: max(30px, Theme.font-size + 18px, Theme.text-line + 16px);
+                background: Theme.secondary-surface;
+                border-color: Theme.frame; border-width: 1px; border-radius: 3px;
+                VerticalLayout {
+                    padding: 5px; spacing: 3px;
+                    Text {
+                        text: "Loading " + root.path + "…";
+                        color: Theme.text; font-size: Theme.font-size;
+                        vertical-alignment: center; overflow: elide;
+                    }
+                    ProgressIndicator {
+                        indeterminate: true; height: 3px;
+                        accessible-label: "Loading " + root.path;
+                    }
+                }
+            }
+            if root.drop-highlight : DragFeedback {
+                label: root.drag-label; highlight-panel: root.drop-row < 0;
+            }
+        }
+        // Non-modal and not an error: the watch status of the pane's current
+        // flat or tree view, or what the held pane waits for (the main window's
+        // `hold-status`, shown instead while it lasts).
+        if root.watch-status != "" : status-line := Rectangle {
+            // A directory comparison's line ends with Select differences, where this
+            // panel has any, and a square × that closes the line in both panels and
+            // clears the comparison's marks.
+            property <bool> comparison: root.watch-status == CompareBadges.note(root.pane-id);
+            property <length> close-edge: min(self.height - 1px, max(12px, self.height - 5px));
+            property <length> clear-width: self.comparison ? self.close-edge + 4px : 0px;
+            // The button's caption: whole where the line keeps at least 120 px of text,
+            // "Select" where it keeps 60 px, otherwise no button (a very narrow panel).
+            property <length> line-room: self.width - 16px - self.clear-width;
+            property <bool> differences: self.comparison && CompareBadges.differences(root.pane-id) > 0;
+            property <string> select-label: !self.differences ? ""
+                : self.line-room - select-full.preferred-width - 16px >= 120px ? select-full.text
+                : self.line-room - select-short.preferred-width - 16px >= 60px ? select-short.text : "";
+            property <length> select-width: self.select-label == "" ? 0px
+                : (self.select-label == select-full.text ? select-full.preferred-width : select-short.preferred-width) + 12px;
+            select-full := Text { visible: false; text: "Select differences"; font-size: Theme.small-font; }
+            select-short := Text { visible: false; text: "Select"; font-size: Theme.small-font; }
+            height: root.minimal ? Theme.small-font + 4px : Theme.status-height;
+            background: Theme.secondary-surface;
+            accessible-role: text;
+            accessible-label: root.watch-status;
+            accessible-description: root.watch-details;
+            Rectangle { x: 0px; y: 0px; width: parent.width; height: 1px; background: Theme.frame; }
+            Text {
+                x: 8px; width: max(0px, parent.line-room - (parent.select-width > 0 ? parent.select-width + 4px : 0px));
+                height: parent.height;
+                text: root.watch-status; font-size: Theme.small-font; color: Theme.secondary-text;
+                vertical-alignment: center; overflow: elide;
+                accessible-role: none;
+            }
+            Tip {
+                text: root.watch-status + (root.watch-details == "" ? "" : "\n\n" + root.watch-details);
+            }
+            // Beside the ×, as tall, centred below the 1px rule.
+            if status-line.select-width > 0 : NavigationButton {
+                width: parent.select-width; height: parent.close-edge;
+                x: parent.width - 8px - parent.clear-width - self.width; y: 1px + (parent.height - 1px - self.height) / 2;
+                label: parent.select-label; label-size: Theme.small-font;
+                accessible-label: "Select differences";
+                rest-border: Theme.frame;
+                context: root.controls-context;
+                press-context: root.controls-press-context;
+                press-cancelled: root.controls-press-cancelled;
+                hint: "Select the rows this comparison found different in this panel: of a pair of files, the larger or newer one, or both when their contents or attributes differ; entries in this panel only. The comparison itself selects nothing.";
+                clicked => { root.activate(); CompareBadges.select-differences(root.pane-id); root.focus-list(); }
+            }
+            // Square, centred below the 1px rule, flush with the text's right edge.
+            if root.watch-status == CompareBadges.note(root.pane-id) : NavigationButton {
+                width: parent.close-edge; height: self.width;
+                x: parent.width - 8px - self.width; y: 1px + (parent.height - 1px - self.height) / 2;
+                icon: FallbackIcons.close; icon-size: max(8px, min(16px, self.width - 6px));
+                accessible-label: "Close comparison result and clear marks";
+                rest-border: Theme.frame;
+                context: root.controls-context;
+                press-context: root.controls-press-context;
+                press-cancelled: root.controls-press-cancelled;
+                hint: CompareBadges.clear-hint;
+                clicked => { root.activate(); CompareBadges.clear(); root.focus-list(); }
+            }
+        }
+        details-bar := PanelDetails { visible: !root.minimal; height: root.minimal ? 0px : Theme.status-height; model: root.details; free-space: root.free-space; copy-field(identity) => { root.activate(); root.detail-copy(identity); } }
+        if root.error != "" : ErrorNotice {
+            text: root.error; context-key: root.path + "\n" + root.error-revision; details-enabled: true;
+            details => { root.activate(); root.error-details(root.error); }
+            retry-enabled: root.can-elevate;
+            retry-authorized => { root.activate(); root.retry-directory-elevated(); }
+            compact: root.minimal; copy-enabled: true;
+            minimum-notice-height: root.minimal ? Theme.small-font + 2px : max(60px, Theme.font-size * 2.5);
+            preferred-notice-height: root.minimal ? Theme.small-font + 2px : max(100px, Theme.font-size * 4);
+            maximum-notice-height: root.minimal ? Theme.small-font + 2px : max(160px, Theme.font-size * 6);
+            copy-details(text) => { root.activate(); root.copy-error(text); }
+            dismissed => { root.activate(); root.focus-list(); }
+        }
+    }
+    Rectangle {
+        border-color: root.active ? Theme.active-frame : Theme.frame;
+        border-width: 1px; border-radius: 5px;
+    }
+}
