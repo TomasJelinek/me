@@ -1,0 +1,272 @@
+import { ScrollStrip } from "scroll-strip.slint";
+import { Theme } from "theme.slint";
+import { AppBranding } from "app-branding.slint";
+import { CompactPicker } from "controls.slint";
+import { ActionIcons, FallbackIcons } from "action-icons.slint";
+import { ShortcutHints } from "shortcut-hints.slint";
+import { NavigationChoiceRow } from "navigation-models.slint";
+import { NavigationButton, HistoryNavigation } from "navigation-controls.slint";
+import { UpdateButton } from "update-controls.slint";
+
+// One application bar, with immutable input context for pressed/open controls.
+export component SharedToolbar inherits Rectangle {
+    in property <int> pane-id;
+    in property <string> input-context;
+    in property <bool> compact;
+    in property <bool> native-filesystem;
+    in property <bool> can-measure-folders: root.native-filesystem;
+    in property <bool> can-target-selection;
+    in property <bool> can-compare-directories;
+    in property <bool> show-custom-commands;
+    in property <ActionIcons> action-icons;
+    in property <[NavigationChoiceRow]> back-history;
+    in property <[NavigationChoiceRow]> forward-history;
+    in property <int> history-revision;
+    in property <[NavigationChoiceRow]> hot-path-choices;
+    in property <bool> current-path-saved;
+    in property <int> choice-revision;
+    private property <string> context-key: root.pane-id + ":" + root.input-context + ":" + root.history-revision + ":" + root.choice-revision;
+    private property <bool> pointer-snapshot;
+    private property <bool> press-cancelled;
+    private property <string> pressed-context;
+    private property <string> press-context: root.pointer-snapshot ? root.pressed-context : root.context-key;
+    public function capture-press(x: length, y: length) {
+        root.press-cancelled = false;
+        root.pointer-snapshot = x >= tools.absolute-position.x && x < tools.absolute-position.x + tools.width
+            && y >= tools.absolute-position.y && y < tools.absolute-position.y + tools.height;
+        if root.pointer-snapshot { root.pressed-context = root.context-key; }
+    }
+    public function release-press() { root.pointer-snapshot = false; }
+    public function cancel-press() { root.press-cancelled = true; }
+    private property <length> control-height: root.compact ? min(28px, Theme.control-height) : Theme.control-height;
+    private property <length> tool-width: Theme.tool-width;
+    private property <length> arrow-width: Theme.touch ? 26px : 22px;
+    private property <length> gap: Theme.touch ? 6px : 4px;
+    private property <length> full-width: 15 * root.tool-width + 3 * root.arrow-width + 14 * root.gap
+        + (root.show-custom-commands ? root.tool-width + root.gap : 0px);
+    // Back and Forward take a tool and an arrow each; every later button starts one tool on.
+    private property <length> history-slot: root.tool-width + root.arrow-width + root.gap;
+    private property <length> tool-slot: root.tool-width + root.gap;
+    // Updates, Options and About stay at the right end. A toolbar too narrow to keep a
+    // useful strip of actions beside all three (touch spacing at 320 px) leaves the
+    // update button out; About's Check for updates remains.
+    private property <bool> show-update: root.width - 5 * root.tool-width - 2 * root.gap - 16px >= 120px;
+    private property <length> right-tools: root.show-update ? 3 * root.tool-width + 2 * root.gap : 2 * root.tool-width + root.gap;
+    private property <length> actions-width: max(0px, root.width - root.right-tools - 8px);
+    private property <bool> overflowing: root.full-width > root.actions-width - 8px;
+    out property <bool> hot-path-popup-open: hot-path-picker.popup-open;
+    // A keyboard shortcut can add a path while the Hot Paths button is scrolled out of view.
+    out property <length> hot-path-right: min(hot-paths-control.absolute-position.x + hot-paths-control.width,
+        tools.absolute-position.x + tools.visible-width);
+    out property <length> hot-path-bottom: hot-paths-control.absolute-position.y + hot-paths-control.height;
+    callback action(int);
+    callback history-choice(bool, string);
+    callback mutation(int);
+    callback attributes();
+    callback find-files();
+    callback compare-files();
+    callback compare-directories();
+    callback checksums();
+    callback make-file-list();
+    callback folder-sizes();
+    callback properties();
+    callback view-clipboard-image();
+    callback custom-commands();
+    callback options();
+    callback about();
+    callback bookmark-add();
+    callback bookmark-open(string);
+    callback bookmark-manage();
+    callback volume-key(KeyEvent) -> int;
+    callback focus-files();
+    public function take-location-choice(index: int) -> string { return hot-path-picker.take-choice(index); }
+    // The strip's button under `offset` pixels into it, and where a button starts. A page
+    // of the scroll buttons starts where a button does, so the first button it shows is
+    // whole; a fixed step could leave one button cut at either edge, page after page.
+    pure function strip-index(offset: length) -> int {
+        return offset < 2 * root.history-slot
+            ? max(0, floor(offset / root.history-slot))
+            : 2 + floor((offset - 2 * root.history-slot) / root.tool-slot);
+    }
+    pure function strip-start(index: int) -> length {
+        return index <= 2 ? index * root.history-slot : 2 * root.history-slot + (index - 2) * root.tool-slot;
+    }
+    // The first button start at `offset` or after it; the Hot Paths control, the last,
+    // is wider than a tool, so no start lies inside it.
+    pure function page-start(offset: length) -> length {
+        let index = root.strip-index(offset);
+        return root.strip-start(min(root.last-index, root.strip-start(index) < offset - 0.5px ? index + 1 : index));
+    }
+    private property <int> last-index: root.show-custom-commands ? 14 : 13;
+    // The last page starts where a button does too: the strip ends with up to a
+    // button's width of space after Hot Paths rather than a button cut at the left.
+    private property <length> last-page: root.page-start(root.full-width - tools.visible-width);
+    height: root.control-height + 6px;
+    min-width: 0px;
+    background: Theme.header;
+    border-radius: 4px;
+    border-width: 1px; border-color: Theme.frame;
+    NavigationButton {
+        visible: root.overflowing;
+        x: 2px; y: 3px; width: root.tool-width; height: root.control-height;
+        label: "‹"; hint: "Scroll toolbar left";
+        enabled: tools.content-x < 0px;
+        // Most of the strip back, on to the next button start: at least one button.
+        clicked => {
+            let from = -tools.content-x;
+            tools.content-x = -max(0px, min(root.page-start(from - tools.visible-width * 0.8),
+                root.strip-start(root.strip-index(from - 0.5px))));
+        }
+    }
+    tools := ScrollStrip {
+        x: root.overflowing ? root.tool-width + 4px : 4px; y: 3px;
+        width: max(0px, root.actions-width - 2 * self.x); height: root.control-height;
+        content-width: max(root.full-width, root.last-page + self.visible-width);
+        content-height: self.visible-height;
+        HorizontalLayout {
+            width: tools.content-width; height: root.control-height;
+            spacing: root.gap; alignment: start;
+            HistoryNavigation {
+                primary-width: root.tool-width; arrow-width: root.arrow-width; control-height: root.control-height;
+                native-icon: root.action-icons.back; icon: FallbackIcons.back;
+                hint: ShortcutHints.hint("Back", "panel.back"); model: root.back-history;
+                revision: root.history-revision; context: root.context-key; press-context: root.press-context; press-cancelled: root.press-cancelled;
+                step => { root.action(0); root.focus-files(); }
+                selected(identity) => { root.history-choice(false, identity); root.focus-files(); }
+                dismissed => { root.focus-files(); }
+            }
+            HistoryNavigation {
+                primary-width: root.tool-width; arrow-width: root.arrow-width; control-height: root.control-height;
+                native-icon: root.action-icons.forward; icon: FallbackIcons.forward;
+                hint: ShortcutHints.hint("Forward", "panel.forward"); model: root.forward-history;
+                revision: root.history-revision; context: root.context-key; press-context: root.press-context; press-cancelled: root.press-cancelled;
+                step => { root.action(1); root.focus-files(); }
+                selected(identity) => { root.history-choice(true, identity); root.focus-files(); }
+                dismissed => { root.focus-files(); }
+            }
+            NavigationButton { width: root.tool-width; height: root.control-height; context: root.context-key; press-context: root.press-context; press-cancelled: root.press-cancelled; native-icon: root.action-icons.parent; icon: FallbackIcons.parent; hint: ShortcutHints.hint("Parent folder", "panel.parent"); clicked => { root.action(2); root.focus-files(); } }
+            NavigationButton { width: root.tool-width; height: root.control-height; context: root.context-key; press-context: root.press-context; press-cancelled: root.press-cancelled; native-icon: root.action-icons.refresh; icon: FallbackIcons.refresh; accessible-label: "Refresh everything"; hint: ShortcutHints.hint("Refresh everything", "panel.refresh") + "\nRead both panels again, with their free space, and the drive list."; clicked => { root.action(3); root.focus-files(); } }
+            NavigationButton { width: root.tool-width; height: root.control-height; context: root.context-key; press-context: root.press-context; press-cancelled: root.press-cancelled; native-icon: root.action-icons.new-file; icon: FallbackIcons.new-file; hint: ShortcutHints.hint("New empty file", "files.create-file"); enabled: root.native-filesystem; clicked => { root.mutation(4); root.focus-files(); } }
+            NavigationButton { width: root.tool-width; height: root.control-height; context: root.context-key; press-context: root.press-context; press-cancelled: root.press-cancelled; icon: FallbackIcons.attributes; hint: ShortcutHints.hint("Attributes, times and case", "files.attributes"); enabled: root.native-filesystem && root.can-target-selection; clicked => { root.attributes(); } }
+            NavigationButton { width: root.tool-width; height: root.control-height; context: root.context-key; press-context: root.press-context; press-cancelled: root.press-cancelled; native-icon: root.action-icons.find; icon: FallbackIcons.find; hint: ShortcutHints.hint("Find files and text", "files.find"); enabled: root.native-filesystem; clicked => { root.find-files(); } }
+            NavigationButton {
+                width: root.tool-width; height: root.control-height; context: root.context-key; press-context: root.press-context; press-cancelled: root.press-cancelled;
+                icon: FallbackIcons.compare-files;
+                accessible-label: "Compare files";
+                hint: ShortcutHints.hint("Compare files", "files.compare") + "\nCompare selected files or a same-name counterpart. If the pair is unclear, choose File A and File B.";
+                clicked => { root.compare-files(); }
+            }
+            NavigationButton {
+                width: root.tool-width; height: root.control-height; context: root.context-key; press-context: root.press-context; press-cancelled: root.press-cancelled;
+                icon: FallbackIcons.compare-directories; enabled: root.can-compare-directories;
+                accessible-label: "Compare directories";
+                hint: ShortcutHints.hint("Compare directories", "panel.compare") + "\nCompare names, sizes and modification times in both native panels; select differences.";
+                clicked => { root.compare-directories(); }
+            }
+            NavigationButton {
+                width: root.tool-width; height: root.control-height; context: root.context-key; press-context: root.press-context; press-cancelled: root.press-cancelled;
+                icon: FallbackIcons.checksums; enabled: root.native-filesystem;
+                accessible-label: "Checksums";
+                hint: ShortcutHints.hint("Checksums", "files.checksums") + "\nCalculate, save or verify SFV, MD5, SHA-1, SHA-256 and SHA-512 files.";
+                clicked => { root.checksums(); }
+            }
+            NavigationButton {
+                width: root.tool-width; height: root.control-height; context: root.context-key; press-context: root.press-context; press-cancelled: root.press-cancelled;
+                icon: FallbackIcons.make-file-list; enabled: root.can-target-selection;
+                accessible-label: "Make File List";
+                hint: ShortcutHints.hint("Make File List", "files.make-list") + "\nExport selected names and metadata to clipboard, viewer or a text file.";
+                clicked => { root.make-file-list(); }
+            }
+            NavigationButton {
+                width: root.tool-width; height: root.control-height; context: root.context-key; press-context: root.press-context; press-cancelled: root.press-cancelled;
+                native-icon: root.action-icons.folder-sizes; icon: FallbackIcons.folder-sizes;
+                enabled: root.can-measure-folders; accessible-label: "Folder sizes";
+                hint: ShortcutHints.hint("Calculate or cancel folder sizes", "panel.folder-sizes") + "\nMeasure selected folders, or all folders when none are selected.";
+                clicked => { root.folder-sizes(); root.focus-files(); }
+            }
+            NavigationButton {
+                width: root.tool-width; height: root.control-height; context: root.context-key; press-context: root.press-context; press-cancelled: root.press-cancelled;
+                native-icon: root.action-icons.properties; icon: FallbackIcons.properties;
+                enabled: root.native-filesystem && root.can-target-selection; accessible-label: "Properties";
+                hint: ShortcutHints.hint("Properties", "files.properties"); clicked => { root.properties(); }
+            }
+            NavigationButton {
+                width: root.tool-width; height: root.control-height; context: root.context-key; press-context: root.press-context; press-cancelled: root.press-cancelled;
+                icon: FallbackIcons.clipboard-image; accessible-label: "View image from clipboard";
+                hint: ShortcutHints.hint("View image from clipboard", "app.view-clipboard-image") + "\nOpen the image on the clipboard in the image viewer.";
+                clicked => { root.view-clipboard-image(); }
+            }
+            if root.show-custom-commands : NavigationButton {
+                width: root.tool-width; height: root.control-height; context: root.context-key; press-context: root.press-context; press-cancelled: root.press-cancelled;
+                native-icon: root.action-icons.run; icon: FallbackIcons.run;
+                hint: "Custom Commands"; clicked => { root.custom-commands(); }
+            }
+            hot-paths-control := Rectangle {
+                width: root.tool-width + root.arrow-width; height: root.control-height;
+                border-width: 1px; border-color: Theme.frame; border-radius: 4px;
+                NavigationButton {
+                    x: 1px; y: 1px;
+                    width: root.tool-width - 1px; height: root.control-height - 2px; context: root.context-key; press-context: root.press-context; press-cancelled: root.press-cancelled;
+                    native-icon: root.action-icons.bookmarks;
+                    icon: root.current-path-saved ? @image-url("icons/star-filled.svg") : FallbackIcons.bookmarks;
+                    accessible-label: "Add current path to Hot Paths";
+                    accessible-description: root.current-path-saved ? "This folder is already saved in Hot Paths." : "";
+                    hint: root.current-path-saved ? self.accessible-description : self.accessible-label;
+                    clicked => { root.bookmark-add(); root.focus-files(); }
+                }
+                hot-path-picker := CompactPicker {
+                    path-labels: true;
+                    x: root.tool-width; y: 1px; width: root.arrow-width - 1px; height: root.control-height - 2px;
+                    minimum-control-width: 0px; framed: false; arrow-trigger-only: true;
+                    choices: root.hot-path-choices; model-revision: root.choice-revision; context: root.context-key; press-context: root.press-context; press-cancelled: root.press-cancelled;
+                    separator-before-key: "add-hot-path";
+                    accessible-name: "Hot Paths"; hint: "Choose a saved folder, add the current path or manage numbered Hot Paths. Configure their keys in Options → Keyboard.";
+                    // Long paths and long lists: 800 px wide (at most the window's width less
+                    // 16 px), and as tall as the room down to the window's bottom edge.
+                    popup-width: 800px; popup-align-right: true; fill-available-height: true;
+                    shortcut-event(event) => { return root.volume-key(event); }
+                    selected-key(identity) => {
+                        if identity == "manage-hot-paths" { root.bookmark-manage(); }
+                        else if identity == "add-hot-path" { root.bookmark-add(); root.focus-files(); }
+                        else { root.bookmark-open(identity); root.focus-files(); }
+                    }
+                    dismissed => { root.focus-files(); }
+                }
+            }
+        }
+    }
+    NavigationButton {
+        visible: root.overflowing;
+        x: root.actions-width - self.width - 2px; y: 3px; width: root.tool-width; height: root.control-height;
+        label: "›"; hint: "Scroll toolbar right";
+        enabled: tools.content-x > min(0px, tools.visible-width - tools.content-width);
+        // Most of the strip on, back to the button start it reaches, at most the last
+        // page: at least one button.
+        clicked => {
+            let from = -tools.content-x;
+            let index = max(root.strip-index(from + tools.visible-width * 0.8), root.strip-index(from + 0.5px) + 1);
+            tools.content-x = max(tools.visible-width - tools.content-width, -root.strip-start(index));
+        }
+    }
+    if root.show-update : UpdateButton {
+        x: root.width - 3 * root.tool-width - 2 * root.gap - 4px; y: 3px;
+        width: root.tool-width; height: root.control-height;
+        press-cancelled: root.press-cancelled;
+    }
+    NavigationButton {
+        x: root.width - 2 * root.tool-width - root.gap - 4px; y: 3px;
+        width: root.tool-width; height: root.control-height;
+        native-icon: root.action-icons.options; icon: FallbackIcons.options;
+        accessible-label: "Options"; hint: "Options\nApplication preferences";
+        press-cancelled: root.press-cancelled;
+        clicked => { root.options(); }
+    }
+    NavigationButton {
+        x: root.width - root.tool-width - 4px; y: 3px;
+        width: root.tool-width; height: root.control-height;
+        native-icon: AppBranding.sharp-image(Math.round(self.icon-size / 1phx));
+        accessible-label: "About Midnight Explorer"; hint: "About Midnight Explorer";
+        press-cancelled: root.press-cancelled;
+        clicked => { root.about(); }
+    }
+}

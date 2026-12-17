@@ -1,0 +1,117 @@
+import { HintedActionButton } from "hinted-inputs.slint";
+import { Tip } from "controls.slint";
+import { ThemedSlider } from "content-controls.slint";
+import { ActionCaptionMeasure, FallbackIcons } from "action-icons.slint";
+import { Theme } from "theme.slint";
+import { WrappingCheckBox } from "wrapping-check-box.slint";
+import { OptionRows } from "options-rows.slint";
+
+// Controls bind two-way or re-sync explicitly: native input detaches one-way
+// bindings, and Options Reset changes these values while the page stays open.
+export component ThumbnailOptions inherits VerticalLayout {
+    in property <length> available-width;
+    in-out property <bool> thumbnails-enabled;
+    in-out property <bool> thumbnails-network;
+    in-out property <bool> thumbnails-archives: true;
+    in property <int> thumbnail-size: 96;
+    in property <string> thumbnail-cache-location;
+    callback size-changed(int);
+    callback changed(bool, bool, bool, int);
+    callback clear-cache();
+    // Leave the slider its minimum width and the gap beside it.
+    private property <length> value-room: max(0px, root.available-width - 88px);
+    // The size the slider shows, applied after a short rest (`commit-size`).
+    private property <int> staged-size: root.thumbnail-size;
+    // The host's value changes on Reset to defaults, Cancel and an import; the slider
+    // assigns its own value on input, which detaches a one-way binding.
+    changed thumbnail-size => { size-slider.value = root.thumbnail-size; root.staged-size = root.thumbnail-size; }
+    pure function size-text(size: int) -> string {
+        return size == 96 ? "96 px (default)" : size + " px";
+    }
+    function stage-size(value: float) {
+        root.staged-size = clamp(round((value - 48) / 8) * 8 + 48, 48, 512);
+        // A value between steps (an assistive tool's) shows on the grid it is applied at.
+        size-slider.value = root.staged-size;
+        apply-timer.running = false;
+        apply-timer.running = root.staged-size != root.thumbnail-size;
+    }
+    function commit-size() {
+        apply-timer.running = false;
+        if root.staged-size != root.thumbnail-size { root.size-changed(root.staged-size); }
+    }
+    apply-timer := Timer {
+        interval: 250ms; running: false;
+        triggered => { root.commit-size(); }
+    }
+    spacing: OptionRows.row-gap; alignment: start;
+    WrappingCheckBox {
+        text: "Show image and video previews";
+        checked <=> root.thumbnails-enabled; min-height: Theme.control-height;
+        hint: "Use installed thumbnail plugins in Thumbnails view. Thumbnails are made in the background and kept for reuse.";
+        toggled => { root.changed(self.checked, root.thumbnails-network, root.thumbnails-archives, 0); }
+    }
+    WrappingCheckBox {
+        text: "Allow previews on network locations";
+        checked <=> root.thumbnails-network; enabled: root.thumbnails-enabled;
+        min-height: Theme.control-height;
+        hint: "Allow background reads on network or unclassified storage. These reads remain serial.";
+        toggled => { root.changed(root.thumbnails-enabled, self.checked, root.thumbnails-archives, 1); }
+    }
+    WrappingCheckBox {
+        text: "Allow previews inside archives";
+        checked <=> root.thumbnails-archives; enabled: root.thumbnails-enabled;
+        min-height: Theme.control-height;
+        hint: "Show image and video previews of files inside archives. Archives on network locations also require network previews to be allowed.";
+        toggled => { root.changed(root.thumbnails-enabled, root.thumbnails-network, self.checked, 2); }
+    }
+    VerticalLayout {
+        spacing: 4px;
+        // Captions wrap, as the check boxes do: at 320 px a large font is wider than the page.
+        Text { text: "Thumbnail size (longest side)"; color: Theme.text; font-size: Theme.font-size; wrap: word-wrap; }
+        HorizontalLayout {
+            spacing: 8px; height: Theme.control-height;
+            // 48 to 512 logical pixels in steps of 8 (`MIN_THUMBNAIL_SIZE` …
+            // `MAX_THUMBNAIL_SIZE` in midnight-core). A drag shows each size here and
+            // applies it once the pointer rests or lets go, so the panels re-lay out and
+            // fetch sharper previews once rather than at every step. A key or an
+            // assistive step is applied when it ends (`released`), so OK right after
+            // it saves the size shown.
+            Rectangle {
+                min-width: 80px; horizontal-stretch: 1;
+                default-label := ActionCaptionMeasure { text: root.size-text(96); }
+                size-slider := ThemedSlider {
+                    width: parent.width; height: parent.height;
+                    minimum: 48; maximum: 512; step: 8;
+                    value: root.thumbnail-size;
+                    accessible-label: "Thumbnail size";
+                    accessible-value: root.size-text(root.staged-size);
+                    changed(value) => { root.stage-size(value); }
+                    released(value) => { root.stage-size(value); root.commit-size(); }
+                }
+                Tip { text: "Longest side in logical pixels, from 48 to 512. Images keep their aspect ratio without cropping. Smaller sizes reuse cached images; larger sizes keep the current preview visible while a sharper image is prepared."; }
+            }
+            Text {
+                text: root.staged-size == 96 && default-label.preferred-width > root.value-room
+                    ? "96 px" : root.size-text(root.staged-size);
+                min-width: min(max(96px, Theme.font-size * 8), root.value-room);
+                color: Theme.text; font-size: Theme.font-size;
+                vertical-alignment: center; overflow: elide;
+            }
+        }
+    }
+    Text { text: "Thumbnail cache"; color: Theme.text; font-size: Theme.font-size; wrap: word-wrap; }
+    Text {
+        text: root.thumbnail-cache-location == "" ? "Resolving cache location…" : root.thumbnail-cache-location;
+        color: Theme.secondary-text; font-size: Theme.small-font; wrap: char-wrap;
+    }
+    HintedActionButton {
+        horizontal-stretch: 0;
+        cache-label := ActionCaptionMeasure { text: "Clear thumbnail cache"; }
+        accessible-label: cache-label.text;
+        text: cache-label.preferred-width + 28px + round(Theme.icon-size / 1phx) * 1phx > root.available-width
+            ? "Clear cache" : cache-label.text;
+        fallback-icon: FallbackIcons.close; removal-icon: true;
+        hint: "Remove cached image and video previews immediately in the background. Cancel in Options does not undo cache cleanup. Visible previews can be generated again.";
+        clicked => { root.clear-cache(); }
+    }
+}

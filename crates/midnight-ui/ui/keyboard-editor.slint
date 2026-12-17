@@ -1,0 +1,348 @@
+import { ActionCaptionMeasure, FallbackIcons } from "action-icons.slint";
+import { VScrollView } from "scroll-view.slint";
+import { ListView } from "vlist-view.slint";
+import { CompactPicker, Tip } from "controls.slint";
+import { HintedActionButton, HintedLineEdit } from "hinted-inputs.slint";
+import { ErrorNotice } from "error-notice.slint";
+import { Theme } from "theme.slint";
+import { ColumnGrip } from "column-grip.slint";
+import { SortHeading } from "sort-heading.slint";
+export { ShortcutReplacementDialog } from "shortcut-replacement.slint";
+
+export struct ShortcutCommandRow { id: string, label: string, aliases: string, selected: bool }
+
+export global KeyboardEditorView {
+    in-out property <[ShortcutCommandRow]> commands;
+    in-out property <int> selected-row: -1;
+    in-out property <string> selected-id;
+    in-out property <string> selected-label;
+    in-out property <[string]> aliases;
+    in-out property <string> filter;
+    // The column the commands are sorted by (0 Command, 1 Shortcuts; -1 catalog order)
+    // and its direction; shortcut_editor.rs sorts them.
+    in property <int> sort-column: -1;
+    in property <bool> descending;
+    // The width the Shortcuts column was dragged to; 0 px is its own width, which a double
+    // click on its grip restores.
+    in-out property <length> shortcuts-width;
+    in-out property <string> candidate;
+    in-out property <string> scope;
+    in-out property <string> used-by;
+    in-out property <string> issue;
+    in-out property <bool> can-assign;
+    // Restore command would change the command's shortcuts or discard a captured one.
+    in-out property <bool> can-restore;
+    in-out property <string> revision;
+    in-out property <string> command-revision;
+    in-out property <bool> capturing;
+    in property <string> replacement-token;
+    in property <string> replacement-body;
+    callback search(string);
+    callback select(string);
+    callback move-selection(int);
+    // A click on a column heading.
+    callback sort(int);
+    callback capture-key(KeyEvent) -> bool;
+    callback capture-chord(string);
+    callback clear();
+    callback assign(string, string);
+    callback decide-replacement(string, bool);
+    callback remove(string, string);
+    callback restore(string);
+    callback reset-all();
+}
+
+component CommandRow inherits Rectangle {
+    in property <ShortcutCommandRow> command;
+    in property <length> shortcuts-width;
+    callback select();
+    height: Theme.control-height;
+    background: root.command.selected ? Theme.selected-background : area.has-hover ? Theme.hover : Theme.pane-background;
+    accessible-role: list-item; accessible-label: root.command.label; accessible-value: root.command.id;
+    // The command the editor below acts on is the list's selected item, not a check box.
+    accessible-item-selectable: true; accessible-item-selected: root.command.selected;
+    accessible-action-default => { root.select(); }
+    // The shortcuts end at the row's end, as in a menu, and take no more of their column
+    // than they need: a short one (".") leaves the rest of the column to the command.
+    // A command that the shortcuts would cut short takes their room first, down to four
+    // characters of shortcuts, then the gap before them, down to 2 px; only then is the
+    // command shortened.
+    private property <length> aliases-natural: min(root.shortcuts-width, ceil(aliases-measure.preferred-width / 1phx) * 1phx);
+    private property <length> aliases-floor: min(root.aliases-natural, ceil(Theme.small-font * 4 / 1phx) * 1phx);
+    private property <length> aliases-width: max(root.aliases-floor,
+        min(root.aliases-natural, root.width - 24px - ceil(command-measure.preferred-width / 1phx) * 1phx));
+    private property <length> gap: max(2px, min(8px,
+        root.width - 16px - root.aliases-width - ceil(command-measure.preferred-width / 1phx) * 1phx));
+    HorizontalLayout {
+        padding-left: 8px; padding-right: 8px; spacing: root.gap;
+        Text { text: root.command.label; color: root.command.selected ? Theme.selected-text : Theme.text; font-size: Theme.font-size; vertical-alignment: center; overflow: elide; horizontal-stretch: 1; min-width: 0px; }
+        Text {
+            text: root.command.aliases; color: root.command.selected ? Theme.selected-text : Theme.secondary-text;
+            font-size: Theme.small-font; vertical-alignment: center; horizontal-alignment: right; overflow: elide;
+            width: root.aliases-width; horizontal-stretch: 0;
+        }
+    }
+    aliases-measure := Text {
+        visible: false; accessible-role: none;
+        text: root.command.aliases; font-size: Theme.small-font;
+    }
+    command-measure := Text {
+        visible: false; accessible-role: none;
+        text: root.command.label; font-size: Theme.font-size;
+    }
+    area := TouchArea { clicked => { root.select(); } Tip { text: root.command.id; } }
+}
+
+export component KeyboardEditor inherits VerticalLayout {
+    callback error-dismissed();
+    in property <length> available-height;
+    in property <length> viewport-height;
+    in property <length> viewport-width;
+    in property <bool> narrow;
+    // At large type sizes even a single restore caption can force the
+    // editor past the right edge. Keep the two scopes distinct.
+    private property <length> action-inset: 28px + round(Theme.icon-size / 1phx) * 1phx;
+    private property <bool> short-actions: root.viewport-width < (root.narrow
+        ? max(one-caption.preferred-width, all-caption.preferred-width) + root.action-inset
+        : one-caption.preferred-width + all-caption.preferred-width + root.action-inset * 2 + 8px);
+    private property <int> selected-alias: 0;
+    private property <bool> confirming-reset;
+    callback reveal-reset();
+    changed confirming-reset => { root.reveal-reset(); }
+    private property <string> revision: KeyboardEditorView.revision;
+    private property <string> selected-id: KeyboardEditorView.selected-id;
+    private property <int> selected-row: KeyboardEditorView.selected-row;
+    private property <length> row-height: Theme.control-height;
+    // The Shortcuts column: its dragged width while the command keeps a few characters,
+    // otherwise two fifths of a row.
+    private property <length> shortcuts-shown: KeyboardEditorView.shortcuts-width > 0px
+        ? max(0px, min(KeyboardEditorView.shortcuts-width, commands.visible-width - 24px - Theme.small-font * 6))
+        : commands.visible-width * 0.4;
+    // Match ActionButton's minimum and measured caption, including large fonts.
+    private property <length> field-height: max(32px, Theme.control-height, field-metrics.preferred-height + 10px);
+    spacing: 8px; alignment: start;
+    changed revision => { root.selected-alias = min(root.selected-alias, max(0, KeyboardEditorView.aliases.length - 1)); }
+    changed selected-id => { root.selected-alias = 0; }
+    changed selected-row => { root.reveal-selection(); }
+    changed row-height => { root.reveal-selection(); }
+    function reveal-selection() {
+        if root.selected-row >= 0 {
+            let row-top = root.selected-row * Theme.control-height;
+            if row-top < -commands.content-y { commands.content-y = -row-top; }
+            else if row-top + Theme.control-height > -commands.content-y + commands.visible-height {
+                commands.content-y = min(0px, commands.visible-height - row-top - Theme.control-height);
+            }
+        }
+    }
+    // Captions wrap: at 320 px with a large font a line can be wider than the page.
+    Text { text: "Show commands containing"; color: Theme.text; font-size: Theme.font-size; wrap: word-wrap; }
+    HintedLineEdit {
+        text: KeyboardEditorView.filter; accessible-label: "Search commands";
+        hint: "Find commands by name or command ID. Matching ignores letter case.";
+        edited => { KeyboardEditorView.search(self.text); }
+    }
+    command-frame := Rectangle {
+        one-caption := ActionCaptionMeasure { text: "Restore command"; }
+        all-caption := ActionCaptionMeasure { text: root.narrow ? "Restore defaults" : "Restore all defaults"; }
+        height: Theme.column-height + 2px + (empty-state.visible
+            ? max(Theme.control-height, empty-state.preferred-height)
+            : Theme.control-height * min(KeyboardEditorView.commands.length,
+                clamp(floor((root.available-height - 240px) / Theme.control-height), 2, 6)));
+        // The list is one Tab stop: its frame takes the active colour while it has the
+        // keyboard, as the Colors page's rule list does (arrows move the selection).
+        background: Theme.pane-background; border-width: 1px; clip: true;
+        border-color: command-focus.has-focus ? Theme.active-frame : Theme.frame;
+        command-focus := FocusScope {
+            key-pressed(event) => {
+                if event.text == Key.DownArrow { KeyboardEditorView.move-selection(1); return accept; }
+                if event.text == Key.UpArrow { KeyboardEditorView.move-selection(-1); return accept; }
+                if event.text == Key.Home { KeyboardEditorView.move-selection(-1000000); return accept; }
+                if event.text == Key.End { KeyboardEditorView.move-selection(1000000); return accept; }
+                reject
+            }
+            commands := ListView {
+                x: 1px; y: 1px + Theme.column-height; width: parent.width - 2px;
+                height: max(0px, parent.height - 2px - Theme.column-height);
+                accessible-label: "Commands"; accessible-item-count: KeyboardEditorView.commands.length;
+                changed visible-height => { root.reveal-selection(); }
+                for command[index] in KeyboardEditorView.commands : CommandRow {
+                    width: commands.visible-width; command: command; accessible-item-index: index;
+                    shortcuts-width: root.shortcuts-shown;
+                    select => { command-focus.focus(); KeyboardEditorView.select(command.id); }
+                }
+            }
+        }
+        // The headings: a click sorts by a column and another click turns the direction; a
+        // drag on the grip before Shortcuts resizes it, and the command takes the rest.
+        Rectangle {
+            x: 1px; y: 1px; width: commands.visible-width; height: Theme.column-height;
+            background: Theme.header;
+            HorizontalLayout {
+                padding-left: 8px; padding-right: 8px; spacing: 8px;
+                SortHeading {
+                    title: "Command"; horizontal-stretch: 1; min-width: 0px;
+                    sorted: KeyboardEditorView.sort-column == 0; descending: KeyboardEditorView.descending;
+                    sort => { KeyboardEditorView.sort(0); }
+                }
+                SortHeading {
+                    title: "Shortcuts"; width: root.shortcuts-shown; horizontal-stretch: 0; align-right: true;
+                    sorted: KeyboardEditorView.sort-column == 1; descending: KeyboardEditorView.descending;
+                    sort => { KeyboardEditorView.sort(1); }
+                }
+            }
+            ColumnGrip {
+                x: parent.width - 8px - root.shortcuts-shown - 9px; height: parent.height;
+                active: true; leading: true; title: "Shortcuts"; start-width: root.shortcuts-shown;
+                resize(width) => { KeyboardEditorView.shortcuts-width = width; }
+                reset => { KeyboardEditorView.shortcuts-width = 0px; }
+            }
+        }
+        empty-state := Text {
+            visible: KeyboardEditorView.commands.length == 0;
+            x: 1px; width: parent.width - 2px;
+            y: Theme.column-height + 1px; height: parent.height - Theme.column-height - 2px;
+            text: "No matching commands"; color: Theme.secondary-text; font-size: Theme.font-size;
+            horizontal-alignment: center; vertical-alignment: center; wrap: word-wrap;
+            accessible-role: text; accessible-label: self.text;
+        }
+    }
+    Text {
+        text: KeyboardEditorView.selected-label;
+        color: Theme.strong-text; font-weight: 600; font-size: Theme.font-size; wrap: word-wrap;
+    }
+    GridLayout {
+        spacing: 8px;
+        CompactPicker {
+            row: 0; col: 0; colspan: 2; minimum-control-width: 0px; control-height: root.field-height;
+            model: KeyboardEditorView.aliases; current-index: root.selected-alias;
+            label: root.selected-alias < KeyboardEditorView.aliases.length ? KeyboardEditorView.aliases[root.selected-alias] : "Unassigned";
+            accessible-name: "Shortcuts for selected command"; horizontal-stretch: 1; show-row-icons: false;
+            hint: "Select one assigned shortcut to remove. Other shortcuts remain unchanged.";
+            enabled: KeyboardEditorView.aliases.length > 0;
+            selected(index) => { root.selected-alias = index; }
+        }
+        HintedActionButton {
+            row: root.narrow ? 1 : 0; col: root.narrow ? 0 : 2; colspan: root.narrow ? 2 : 1;
+            text: "Remove"; min-height: root.field-height; horizontal-stretch: 1; enabled: root.selected-alias >= 0 && root.selected-alias < KeyboardEditorView.aliases.length;
+            hint: "Remove only the selected shortcut from this command.";
+            clicked => { KeyboardEditorView.remove(KeyboardEditorView.selected-id, KeyboardEditorView.aliases[root.selected-alias]); }
+        }
+        Text {
+            row: root.narrow ? 2 : 1; col: 0; colspan: root.narrow ? 2 : 3;
+            text: "Press shortcut keys"; color: Theme.text; font-size: Theme.font-size; wrap: word-wrap;
+        }
+        capture-box := Rectangle {
+            row: root.narrow ? 3 : 2; col: 0; colspan: root.narrow ? 2 : 1; min-width: 0px;
+            horizontal-stretch: 1; height: root.field-height;
+            background: Theme.pane-background; border-width: capture.has-focus ? 2px : 1px;
+            border-color: capture.has-focus ? Theme.active-frame : Theme.frame; border-radius: 3px;
+            accessible-role: text-input; accessible-label: "Press shortcut keys";
+            accessible-value: KeyboardEditorView.candidate;
+            accessible-action-default => { capture.focus(); }
+            forward-focus: capture;
+            Text {
+                x: 8px; width: parent.width - 16px;
+                // Short enough to stay whole beside Clear and Assign at Touch density.
+                text: KeyboardEditorView.candidate == "" ? "Click, then press keys" : KeyboardEditorView.candidate;
+                color: KeyboardEditorView.candidate == "" ? Theme.secondary-text : Theme.text;
+                font-size: Theme.font-size; vertical-alignment: center; overflow: elide;
+            }
+            field-metrics := Text {
+                visible: false; text: "Assign";
+                font-family: Theme.effective-font-family; font-size: Theme.font-size;
+            }
+            capture := FocusScope {
+                // Reached with Tab, the field lets Tab and Shift+Tab pass on without
+                // recording them, so that walking through the page changes nothing. Once
+                // clicked, or after it recorded another key, Tab records like any key.
+                private property <bool> armed;
+                focus-gained(reason) => { self.armed = reason != FocusReason.tab-navigation; }
+                changed has-focus => { KeyboardEditorView.capturing = self.has-focus; }
+                key-pressed(event) => {
+                    if !self.armed && (event.text == Key.Tab || event.text == Key.Backtab) { return reject; }
+                    // A modifier alone records nothing and arms nothing: Shift on its way
+                    // to Shift+Tab must not make the field record that Tab.
+                    if event.text != Key.Shift && event.text != Key.ShiftR
+                        && event.text != Key.Control && event.text != Key.ControlR
+                        && event.text != Key.Alt && event.text != Key.AltGr
+                        && event.text != Key.Meta && event.text != Key.MetaR {
+                        self.armed = true;
+                    }
+                    KeyboardEditorView.capture-key(event);
+                    if event.text == Key.Tab || event.text == Key.Backtab { return reject; }
+                    if event.text == Key.Escape { command-focus.focus(); }
+                    accept
+                }
+                TouchArea {
+                    mouse-cursor: text; clicked => { capture.focus(); }
+                    Tip { text: "Click, then press the desired combination. Tab or Escape records that key and leaves this field; reached with Tab, the field lets Tab pass. Captured keys never run application commands."; }
+                }
+            }
+        }
+        HintedActionButton { row: root.narrow ? 4 : 2; col: root.narrow ? 0 : 1;
+            text: "Clear"; min-height: root.field-height; enabled: KeyboardEditorView.candidate != "";
+            compact: root.short-actions; text-only: root.short-actions;
+            hint: "Clear the captured shortcut without changing saved assignments."; clicked => { KeyboardEditorView.clear(); } }
+        HintedActionButton {
+            row: root.narrow ? 4 : 2; col: root.narrow ? 1 : 2;
+            text: "Assign"; min-height: root.field-height; horizontal-stretch: 1; enabled: KeyboardEditorView.can-assign;
+            compact: root.short-actions; text-only: root.short-actions;
+            hint: "Add this shortcut, keeping the command's other shortcuts. An occupied shortcut asks for replacement confirmation.";
+            clicked => { KeyboardEditorView.assign(KeyboardEditorView.selected-id, KeyboardEditorView.candidate); }
+        }
+    }
+    Text { text: "Use in: " + KeyboardEditorView.scope; color: Theme.secondary-text; font-size: Theme.small-font; wrap: word-wrap; }
+    Text { text: "Shortcut currently used by"; color: Theme.text; font-size: Theme.font-size; wrap: word-wrap; }
+    Text { text: KeyboardEditorView.used-by == "" ? "—" : KeyboardEditorView.used-by; color: Theme.secondary-text; font-size: Theme.small-font; wrap: word-wrap; }
+    if KeyboardEditorView.issue != "" : ErrorNotice {
+        text: KeyboardEditorView.issue; maximum-notice-height: max(72px, Theme.font-size * 3);
+        dismissed => { root.error-dismissed(); }
+    }
+    GridLayout {
+        spacing: 8px;
+        HintedActionButton { row: 0; col: 0; enabled: KeyboardEditorView.can-restore;
+            text: root.short-actions ? "Restore one" : one-caption.text; accessible-label: "Restore command";
+            fallback-icon: FallbackIcons.refresh; compact: root.short-actions;
+            hint: "Restore only this command's default shortcuts."; clicked => { KeyboardEditorView.restore(KeyboardEditorView.selected-id); } }
+        restore := HintedActionButton { row: root.narrow ? 1 : 0; col: root.narrow ? 0 : 1;
+            text: root.short-actions ? "Restore all" : all-caption.text;
+            accessible-label: "Restore all defaults"; fallback-icon: FallbackIcons.refresh; compact: root.short-actions;
+            hint: "Review before removing all custom shortcut assignments."; clicked => { root.confirming-reset = true; } }
+    }
+    // Keep both answers together even in a one-row viewport. A long
+    // question can scroll without taking the focused answer out of view.
+    if root.confirming-reset : question := HorizontalLayout {
+        changed height => { if keep.has-focus || reset.has-focus { root.reveal-reset(); } }
+        changed width => { if keep.has-focus || reset.has-focus { root.reveal-reset(); } }
+        private property <length> page-height: root.viewport-height;
+        changed page-height => { if keep.has-focus || reset.has-focus { root.reveal-reset(); } }
+        property <bool> short: root.viewport-width < Theme.font-size * 42;
+        property <bool> icons: root.viewport-width < Theme.font-size * 16;
+        spacing: 6px; cross-axis-alignment: center;
+        height: max(keep.min-height, reset.min-height, min(root.viewport-height, prompt.preferred-height));
+        message := VScrollView {
+            height: question.height; min-width: 0px;
+            content-height: max(self.visible-height, prompt.preferred-height);
+            prompt := Text {
+                x: 0px; y: 0px; width: message.visible-width; height: message.content-height;
+                text: "Replace all custom shortcuts with the defaults?";
+                color: Theme.error-text; font-size: Theme.font-size; wrap: word-wrap; vertical-alignment: center;
+                accessible-role: text; accessible-label: self.text;
+            }
+        }
+        keep := HintedActionButton {
+            text: question.short ? "Keep" : "Keep custom shortcuts";
+            compact: true; glyph-only: question.icons; fallback-icon: FallbackIcons.done;
+            accessible-label: "Keep custom shortcuts"; hint: "Cancel the reset.";
+            init => { self.focus(); }
+            clicked => { restore.focus(); root.confirming-reset = false; }
+        }
+        reset := HintedActionButton {
+            text: question.short ? "Reset" : "Reset all shortcuts";
+            compact: true; glyph-only: question.icons; destructive: true; fallback-icon: FallbackIcons.refresh;
+            accessible-label: "Reset all shortcuts";
+            hint: "Remove every custom assignment and restore the default map.";
+            clicked => { restore.focus(); root.confirming-reset = false; KeyboardEditorView.reset-all(); }
+        }
+    }
+}

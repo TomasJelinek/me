@@ -1,0 +1,60 @@
+name: Linux release build
+description: >-
+  The release build of the application and every module on a hosted Ubuntu 24.04 runner
+  with build.sh's native backend (docs/release-build.md): the Ubuntu packages that
+  scripts/setup-linux.sh installs and any others named, and the pinned CEF download;
+  build.sh builds FFmpeg 9.0.2 from its verified source. The release-packages and
+  acceptance workflows use it after rust-setup.
+inputs:
+  build:
+    description: >-
+      Make the release build; "false" installs the build and runtime packages only, for a
+      job that tests packages built elsewhere.
+    default: "true"
+  fresh-caches:
+    description: Download CEF again instead of restoring it.
+    default: "false"
+  extra-packages:
+    description: More Ubuntu packages to install, separated by spaces.
+    default: ""
+runs:
+  using: composite
+  steps:
+    - name: Build and runtime prerequisites
+      shell: bash
+      env:
+        EXTRA_PACKAGES: ${{ inputs.extra-packages }}
+      run: |
+        set -euo pipefail
+        # setup-linux.sh asks apt before it installs; the runner has no one to answer.
+        echo 'APT::Get::Assume-Yes "true";' | sudo tee /etc/apt/apt.conf.d/90-assume-yes > /dev/null
+        sh scripts/setup-linux.sh --install
+        if [[ -n "$EXTRA_PACKAGES" ]]; then
+          read -r -a packages <<< "$EXTRA_PACKAGES"
+          sudo apt-get install -y --no-install-recommends "${packages[@]}"
+        fi
+        echo "MIDNIGHT_NATIVE_JOBS=$(nproc)" >> "$GITHUB_ENV"
+    - name: Restore the CEF download
+      id: cef-cache
+      if: inputs.build == 'true' && inputs.fresh-caches != 'true'
+      uses: actions/cache/restore@v6
+      with:
+        path: .tools/cef
+        key: cef-${{ runner.os }}-${{ hashFiles('scripts/prepare-html-cef.py', 'plugins/midnight-viewer-html/scripts/cef-linux-pinned.json') }}
+    # build.sh builds FFmpeg 9.0.2 from its verified source with the image's compiler.
+    - name: Release build of the application and every module
+      if: inputs.build == 'true'
+      shell: bash
+      env:
+        FM_BUILD_BACKEND: native
+      run: |
+        set -euo pipefail
+        ./build.sh release
+        python3 -B scripts/package-release.py validate-runtime --source _build/release --target x86_64-unknown-linux-gnu
+        python3 -B scripts/package-release.py check-authorization-helper --binary _build/release/midnight-explorer --target x86_64-unknown-linux-gnu
+    - name: Save the CEF download
+      if: inputs.build == 'true' && steps.cef-cache.outputs.cache-hit != 'true' && github.ref == 'refs/heads/main'
+      uses: actions/cache/save@v6
+      with:
+        path: .tools/cef
+        key: cef-${{ runner.os }}-${{ hashFiles('scripts/prepare-html-cef.py', 'plugins/midnight-viewer-html/scripts/cef-linux-pinned.json') }}

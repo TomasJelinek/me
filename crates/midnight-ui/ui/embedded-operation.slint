@@ -1,0 +1,165 @@
+import { DialogFrame, PopupFocus } from "dialog-frame.slint";
+import { OperationDialog } from "operation-controls.slint";
+import { Theme } from "theme.slint";
+import { FallbackIcons } from "action-icons.slint";
+import { DetailRow, PathPartRow } from "navigation-models.slint";
+
+// Presentation values contain no captured provider or filesystem authority.
+export global OperationPresentation {
+    in-out property <bool> active;
+    in-out property <string> token;
+    in-out property <string> title-text;
+    in-out property <int> kind: -1;
+    in-out property <string> body;
+    in-out property <string> folder-location;
+    // A Delete confirmation: its question, the headline above `warning`, and its details
+    // under them (a row marked "path" is a folder's path, its explanation the end that a
+    // shortened path keeps), with every label, one per line. Other forms leave them empty.
+    in-out property <string> question;
+    in-out property <[DetailRow]> details;
+    in-out property <string> detail-labels;
+    // The components of the path in `details`, as the path bar has them.
+    in-out property <[PathPartRow]> path-parts;
+    // Copy/Move: where the items come from, the first line's tooltip.
+    in-out property <string> body-hint;
+    in-out property <bool> full-verification: true;
+    out property <string> policy: self.kind >= 0 ? ""
+        : self.confirm-text == "Move"
+            ? "Same-volume items are renamed without reading file contents.\nIf copying is needed: "
+                + (self.full-verification ? "full SHA-256 verification before each source is removed."
+                    : "size + first/middle/last 64 KiB verification before each source is removed; bytes between samples are not checked.")
+            : self.full-verification ? "Verification: full SHA-256."
+                : "Quick verification: size + first/middle/last 64 KiB; bytes between samples are not checked.";
+    in-out property <bool> wait-visible;
+    in-out property <bool> wait-checked;
+    in-out property <bool> links-visible;
+    in-out property <int> link-choice;
+    in-out property <[string]> link-choices;
+    in-out property <string> link-hint;
+    in-out property <string> link-reason;
+    in-out property <string> link-warning;
+    in-out property <string> initial-name;
+    in-out property <string> field-value;
+    in-out property <bool> picking-destination;
+    callback browse-destination(string, string);
+    callback destination-edited(string, string);
+    in-out property <string> destination-warning;
+    in-out property <string> input-label;
+    in-out property <int> selection-end;
+    in-out property <bool> has-name;
+    in-out property <bool> dangerous;
+    in-out property <string> confirm-text;
+    in-out property <bool> confirm-enabled: true;
+    in-out property <image> native-icon;
+    in-out property <string> warning;
+    // Copy/Move: the warning is about the link choice, and the form shows it there.
+    in-out property <bool> warning-about-links;
+    in-out property <bool> option-visible;
+    in-out property <bool> option-enabled: true;
+    in-out property <bool> option-checked;
+    in-out property <string> option-label;
+    in-out property <string> option-hint;
+    in-out property <bool> extended-visible;
+    in-out property <bool> extended-checked;
+    in-out property <bool> streams-visible;
+    in-out property <bool> streams-ignored;
+    in-out property <int> begin-revision;
+    callback confirm(string, string);
+    callback request-dismiss(string);
+    // The user chose the link handling (0 copies the files, 1 keeps links), for `token`.
+    callback link-chosen(string, int);
+    public function begin() {
+        self.active = true;
+        self.begin-revision += 1;
+    }
+}
+
+// One persistent form keeps its edited text and caret through host refreshes.
+export component EmbeddedOperation inherits Rectangle {
+    out property <bool> active: OperationPresentation.active;
+    private property <int> begin-revision: OperationPresentation.begin-revision;
+    changed active => {
+        if !root.active { PopupFocus.update(); popup.close(); PopupFocus.update(); }
+    }
+    changed begin-revision => {
+        if root.active {
+            PopupFocus.update(); popup.show(); PopupFocus.update();
+        }
+    }
+    popup := PopupWindow {
+        x: 0px; y: 0px; width: root.width; height: root.height;
+        close-policy: no-auto-close;
+        frame := DialogFrame {
+            desired-width: max(540px, Theme.font-size * 28);
+            desired-height: form.preferred-dialog-height;
+            dim: true; dismiss-on-outside: false;
+            form := OperationDialog {
+                private property <string> occurrence;
+                private property <bool> current: self.occurrence == OperationPresentation.token
+                    && OperationPresentation.active;
+                private property <int> begin-revision: OperationPresentation.begin-revision;
+                init => { self.occurrence = OperationPresentation.token; frame.reset(); self.begin(); }
+                changed begin-revision => {
+                    if self.current { frame.reset(); self.begin(); }
+                }
+                preferred-width: 0px; preferred-height: 0px;
+                title: OperationPresentation.title-text;
+                // Copy and Move have no mutation kind of their own.
+                transfer: OperationPresentation.kind < 0;
+                body: OperationPresentation.body;
+                folder-location: OperationPresentation.folder-location;
+                creating-folder: OperationPresentation.kind == 3;
+                question: OperationPresentation.question;
+                details: OperationPresentation.details;
+                detail-labels: OperationPresentation.detail-labels;
+                path-parts: OperationPresentation.path-parts;
+                body-hint: OperationPresentation.body-hint;
+                policy: OperationPresentation.policy;
+                full-verification <=> OperationPresentation.full-verification;
+                wait-visible: OperationPresentation.wait-visible;
+                wait-checked <=> OperationPresentation.wait-checked;
+                links-visible: OperationPresentation.links-visible && self.current;
+                link-choice <=> OperationPresentation.link-choice;
+                link-choices: OperationPresentation.link-choices;
+                link-hint: OperationPresentation.link-hint;
+                link-reason: OperationPresentation.link-reason;
+                link-warning: OperationPresentation.link-warning;
+                link-chosen(choice) => { OperationPresentation.link-chosen(self.occurrence, choice); }
+                initial-name: OperationPresentation.initial-name;
+                value <=> OperationPresentation.field-value;
+                picking-destination: OperationPresentation.picking-destination;
+                browse-destination(value) => { OperationPresentation.browse-destination(self.occurrence, value); }
+                destination-edited(value) => { OperationPresentation.destination-edited(self.occurrence, value); }
+                input-label: OperationPresentation.input-label;
+                selection-end: OperationPresentation.selection-end;
+                has-name: OperationPresentation.has-name && self.current;
+                dangerous: OperationPresentation.dangerous;
+                confirm-text: OperationPresentation.confirm-text;
+                confirm-enabled: OperationPresentation.confirm-enabled && self.current
+                    && OperationPresentation.destination-warning == "";
+                native-icon: OperationPresentation.native-icon;
+                fallback-icon: OperationPresentation.kind < 0
+                        ? (OperationPresentation.confirm-text == "Move" ? FallbackIcons.move-item : FallbackIcons.copy)
+                    : OperationPresentation.kind == 0 ? FallbackIcons.rename
+                    : OperationPresentation.kind == 3 ? FallbackIcons.new-folder
+                    : OperationPresentation.kind == 4 ? FallbackIcons.new-file : FallbackIcons.delete;
+                warning: OperationPresentation.destination-warning != ""
+                    ? OperationPresentation.destination-warning : OperationPresentation.warning;
+                warning-about-links: OperationPresentation.destination-warning == ""
+                    && OperationPresentation.warning-about-links;
+                option-visible: OperationPresentation.option-visible;
+                option-enabled: OperationPresentation.option-enabled && self.current;
+                option-checked <=> OperationPresentation.option-checked;
+                option-label: OperationPresentation.option-label;
+                option-hint: OperationPresentation.option-hint;
+                extended-visible: OperationPresentation.extended-visible;
+                extended-checked <=> OperationPresentation.extended-checked;
+                streams-visible: OperationPresentation.streams-visible;
+                streams-ignored <=> OperationPresentation.streams-ignored;
+                confirm(value) => { OperationPresentation.confirm(self.occurrence, value); }
+                cancel => { OperationPresentation.request-dismiss(self.occurrence); }
+                move-dialog(dx, dy) => { frame.move-by(dx, dy); }
+            }
+        }
+    }
+}

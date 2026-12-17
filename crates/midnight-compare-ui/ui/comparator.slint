@@ -1,0 +1,499 @@
+import { Button as NativeButton, Palette } from "std-widgets.slint";
+import { ActionButton, ActionCaptionMeasure } from "../../midnight-ui/ui/action-icons.slint";
+import { CompactPicker, TipBody, TooltipPlacement } from "../../midnight-ui/ui/controls.slint";
+import { ThemedSlider, ThemedSpinBox } from "../../midnight-ui/ui/content-controls.slint";
+import { Theme } from "../../midnight-ui/ui/theme.slint";
+import { FileChoiceForm } from "file-choice.slint";
+import { PathText } from "../../midnight-ui/ui/path-text.slint";
+import { ImageComparison } from "image-comparison.slint";
+import { FindBar, FindButton } from "../../midnight-ui/ui/find-bar.slint";
+import { PositionBar } from "../../midnight-viewer-ui/ui/viewer-position-bar.slint";
+export { TooltipPlacement }
+
+component FontChoice inherits CompactPicker {
+    accessible-name: "Text comparison font";
+    label: root.current-index >= 0 && root.current-index < root.model.length
+        ? root.model[root.current-index] : "";
+    min-width: 96px;
+    max-width: 220px;
+    horizontal-stretch: 1;
+}
+
+// The text and Hex views' font size, as the text viewer's Size field: as wide as its
+// widest value needs at the interface size (ThemedSpinBox), and no wider.
+component FontSizeChoice inherits ThemedSpinBox {
+    minimum: 8; maximum: 48;
+    horizontal-stretch: 0;
+    accessible-label: "Text comparison font size";
+}
+
+// Shows every line's ending as a symbol; off, only endings that differ in a changed pair.
+component LineEndingsToggle inherits ActionButton {
+    in property <bool> checked;
+    horizontal-stretch: 0; text: "¶";
+    selected: root.checked;
+    accessible-label: "Show line endings";
+    accessible-checkable: true; accessible-checked: root.checked;
+    // Plain words: the UI font has no control pictures (caption_glyphs test).
+    Tooltip { TipBody { text: "Show every line's ending (CRLF or LF) as a symbol. Off, only endings that differ are shown."; } }
+}
+
+// Colours the compared text's syntax as the Source viewer does, for the file types it
+// highlights.
+component SyntaxToggle inherits ActionButton {
+    in property <bool> checked;
+    horizontal-stretch: 0; text: "{ }";
+    selected: root.checked;
+    accessible-label: "Highlight syntax";
+    accessible-checkable: true; accessible-checked: root.checked;
+    Tooltip { TipBody { text: "Highlight syntax as the Source viewer does, for the file types it colours."; } }
+}
+
+export component ComparatorWindow inherits Window {
+    title: root.caption;
+    in property <image> app-icon;
+    icon: root.app-icon;
+    preferred-width: 1100px; preferred-height: 740px;
+    min-width: 320px; min-height: 200px;
+    // Use the host's logical size, independent of the toolbar's intrinsic width.
+    in property <length> available-width: 1100px;
+    in property <length> available-height: 740px;
+    private property <bool> compact: root.available-width < 500px;
+    in-out property <length> ui-font-size: 12px;
+    in-out property <string> ui-font-family;
+    // Match the viewer's minimum-size controls without changing document fonts.
+    default-font-size: root.effective-ui-size;
+    default-font-family: root.ui-font-family != "" ? root.ui-font-family : "Segoe UI";
+    // The paths, two tool rows and result row each grow with the interface
+    // font. Leave room for the text canvas, its scroll bar and the row gaps.
+    private property <length> effective-ui-size: min(root.ui-font-size, root.compact ? 12px
+        : max(12px, floor((root.available-height - 154px) / 4px) * 1px));
+    private property <length> control-height: max(max(Theme.touch ? 40px : 30px, root.effective-ui-size + 14px), max(control-metrics.min-height, control-metrics.preferred-height));
+    control-metrics := NativeButton { visible: false; text: "Aa"; }
+    // Move the font and syntax tools to their own row before shortening the
+    // navigation captions. Measure the latter at the user's chosen font size.
+    navigation := ActionCaptionMeasure {
+        font-size: root.effective-ui-size;
+        text: "Previous difference Next difference Hex" + (root.bytes-mode ? "" : " Find");
+    }
+    // Two 6 px insets, 24 px padding and a 5 px gap per button. The font
+    // controls also need their picker, spin box and two syntax toggles.
+    private property <length> navigation-width: navigation.preferred-width + 12px
+        + (root.bytes-mode ? 3 : 4) * 29px;
+    private property <bool> stacked-tools: root.compact
+        || root.available-width < root.navigation-width + 240px + 4 * root.effective-ui-size;
+    private property <bool> compact-actions: root.compact || root.available-width < root.navigation-width;
+    private property <length> action-size: root.compact-actions
+        ? min(root.effective-ui-size, root.available-width / 25) : root.effective-ui-size;
+    in property <bool> choosing-files;
+    in property <bool> choice-busy;
+    in property <bool> picker-available;
+    in property <string> choice-message;
+    in property <bool> choice-error;
+    in-out property <string> file-a;
+    in-out property <string> file-b;
+    callback browse-file(int);
+    callback compare-chosen-files();
+    public function focus-files() { chooser.focus-missing(); }
+    in property <string> caption: "Compare files — Midnight Explorer";
+    in property <string> left-name;
+    in property <string> left-tail;
+    in property <string> right-tail;
+    in property <string> right-name;
+    in property <string> status: "Preparing comparison…";
+    in property <bool> has-previous-difference;
+    in property <bool> has-next-difference;
+    // UI-only mapping from the typed engine verdict; -1 has no accepted verdict.
+    in property <int> identity-state: -1;
+    private property <bool> result-light;
+    private property <bool> positive-identity: root.identity-state == 1 || root.identity-state == 2;
+    private property <string> identity-summary: root.identity-state == 1
+        ? (root.compact ? "Identical files; all bytes verified" : "Identical files; whole-file bytes verified")
+        : root.identity-state == 2
+        ? (root.compact ? "Same text; bytes differ (encoding/BOM)" : "Identical text; file bytes differ (encoding/BOM)")
+        : root.identity-state == 0 ? "File identity not verified"
+        : root.identity-state == 3 ? "Files differ" : "";
+    private property <string> identity-description: root.identity-state == 1
+        ? "Identical files; complete file bytes verified."
+        : root.identity-state == 2
+        ? "Identical decoded text; file bytes differ because encoding or BOM bytes differ."
+        : root.identity-summary;
+    private property <string> result-value: root.identity-description != ""
+        ? root.identity-description + (root.status != "" ? " · " + root.status : "")
+        : root.status;
+    in property <string> accessible-text;
+    in property <image> surface;
+    in property <image> left-surface;
+    in property <image> right-surface;
+    in property <float> split-position: 0.5;
+    in-out property <color> foreground: Theme.text;
+    in-out property <color> background-color: Theme.pane-background;
+    in-out property <color> accent: Theme.accent;
+    // The applied theme's dimmer selection pair, painted while this window is inactive.
+    out property <color> inactive-selection-background: Theme.inactive-selection-background;
+    out property <color> inactive-selection-text: Theme.inactive-selection-text;
+    in property <bool> image-mode;
+    // The content shows the byte comparison (hex view); `bytes-only` pairs have no text
+    // view to return to (they are not text, or not two images).
+    in property <bool> bytes-mode;
+    in property <bool> bytes-only;
+    callback show-bytes(bool);
+    in-out property <bool> search-visible;
+    in-out property <string> query;
+    in-out property <bool> case-sensitive;
+    in-out property <bool> whole-words;
+    in property <string> search-summary;
+    callback search(bool);
+    callback search-edited();
+    callback search-options-changed();
+    // The Find bar's ×, or Escape while the bar shows: the bar closes and its matches go.
+    callback close-search();
+    private property <int> search-focus-request;
+    public function focus-search() {
+        root.search-visible = true;
+        root.search-focus-request += 1;
+    }
+    in property <[string]> font-families: ["Loading fonts…"];
+    in property <bool> fonts-ready;
+    // The picker emits choices without writing to this binding.
+    in property <int> font-index;
+    callback change-font(int);
+    // Logical pixels of the compared text and bytes.
+    in-out property <int> text-font-size: 14;
+    callback change-font-size(int);
+    in-out property <bool> line-endings;
+    callback show-line-endings(bool);
+    in-out property <bool> highlighting: true;
+    callback highlight-syntax(bool);
+    in property <float> position;
+    // A text or byte frame's surface holds content painted around the view: each pane shows
+    // its clip of it (surface pixels), moved at once by scrolling (`text_view.rs`).
+    in property <bool> text-view;
+    in property <int> view-left-x;
+    in property <int> view-right-x;
+    in property <int> view-left-width;
+    in property <int> view-right-width;
+    in property <int> view-y;
+    in property <int> view-height;
+    // The frame's surface pixels per logical pixel. It is the window's scale unless the
+    // worker painted a large window at a reduced size (`bounded` in the engine's worker):
+    // the panes then stretch over the canvas instead of leaving it partly empty.
+    in property <float> view-scale: 1;
+    private property <bool> view-exact: abs(root.view-scale - root.window-scale) < 0.0001;
+    out property <length> view-left-length: root.view-exact ? root.view-left-width * 1phx : root.view-left-width * 1px / root.view-scale;
+    out property <length> view-right-length: root.view-exact ? root.view-right-width * 1phx : root.view-right-width * 1px / root.view-scale;
+    out property <length> view-height-length: root.view-exact ? root.view-height * 1phx : root.view-height * 1px / root.view-scale;
+    // The scroll bars, as the text viewer's: the share of the farthest position the view
+    // stands at sideways, and each axis's visible share of the content (1: all of it).
+    in property <float> horizontal-position;
+    in property <float> horizontal-extent: 1;
+    in property <float> vertical-extent: 1;
+    in property <int> geometry-revision;
+    in property <int> frame-revision: -1;
+    in property <int> rendered-mode: -1;
+    in-out property <int> mode;
+    in-out property <float> amount: 0.5;
+    out property <length> content-left: canvas.absolute-position.x;
+    out property <length> content-top: canvas.absolute-position.y;
+    out property <length> content-width: canvas.width;
+    out property <length> content-height: canvas.height;
+    // The canvas's sub-pixel phase. The panes start on whole physical pixels and show the
+    // painted surface texel for pixel, as in the viewer: resampled between two pixels, the
+    // text looked blurred and bold.
+    private property <length> canvas-phase-x: (root.content-left / 1phx - round(root.content-left / 1phx)) * 1phx;
+    private property <length> canvas-phase-y: (root.content-top / 1phx - round(root.content-top / 1phx)) * 1phx;
+    // Physical pixels per logical pixel: a DPI change re-renders even at the same logical size.
+    out property <float> window-scale: 1px / 1phx;
+    // Pushes geometry to Rust when it changes; nothing samples the window periodically.
+    callback geometry-changed();
+    changed content-width => { root.geometry-changed(); }
+    changed content-height => { root.geometry-changed(); }
+    changed window-scale => { root.geometry-changed(); }
+    // Invoked from the event loop when the comparison worker has published an output.
+    callback output-ready();
+    out property <bool> content-focused: !root.choosing-files && content.has-focus;
+    callback input-key(KeyEvent) -> bool;
+    callback scroll(float, float);
+    callback seek(float);
+    callback seek-horizontal(float);
+    callback difference(bool);
+    callback change-mode(int);
+    callback change-amount(float);
+    callback zoom(float);
+    callback fit();
+    callback close-comparator();
+    public function focus-content() { content.focus(); }
+    public function apply-tool-theme(scheme: int, density: int, family: string, desktop: int, touch: int) {
+        Theme.scheme = scheme; Theme.density = density; Theme.font-family = family;
+        Theme.desktop-font-size = desktop; Theme.touch-font-size = touch;
+        Palette.color-scheme = Theme.light ? ColorScheme.light : ColorScheme.dark;
+        root.ui-font-family = Theme.effective-font-family; root.ui-font-size = Theme.font-size;
+        root.foreground = Theme.text; root.background-color = Theme.pane-background;
+        root.accent = Theme.accent; root.result-light = Theme.light;
+    }
+    public function apply-palette(light: bool) {
+        Theme.font-family = root.ui-font-family;
+        Palette.color-scheme = light ? ColorScheme.light : ColorScheme.dark;
+        root.result-light = light;
+    }
+    background: Theme.window-background;
+    forward-focus: content;
+    FocusScope {
+        capture-key-pressed(event) => { if root.input-key(event) { return accept; } reject }
+        chooser := FileChoiceForm {
+            visible: root.choosing-files;
+            width: min(parent.width, 760px); height: min(parent.height, 360px);
+            x: (parent.width - self.width) / 2;
+            y: max(0px, (parent.height - self.height) / 3);
+            foreground: root.foreground; message: root.choice-message;
+            font-size: root.effective-ui-size; control-height: root.control-height;
+            is-error: root.choice-error;
+            busy: root.choice-busy; picker-available: root.picker-available;
+            file-a <=> root.file-a; file-b <=> root.file-b;
+            browse(side) => { root.browse-file(side); }
+            compare => { root.compare-chosen-files(); }
+            cancel => { root.close-comparator(); }
+        }
+        VerticalLayout {
+            visible: !root.choosing-files;
+            padding: 6px; spacing: 5px;
+            HorizontalLayout {
+                height: max(28px, root.effective-ui-size + 8px); spacing: 12px;
+                PathText {
+                    text: root.left-name; tail: root.left-tail; foreground: root.foreground; horizontal-stretch: 1;
+                    Tooltip { TipBody { text: root.left-name; width-limit: 1000px; } }
+                }
+                PathText {
+                    text: root.right-name; tail: root.right-tail; foreground: root.foreground; horizontal-stretch: 1;
+                    Tooltip { TipBody { text: root.right-name; width-limit: 1000px; } }
+                }
+            }
+            HorizontalLayout {
+                height: root.control-height; spacing: 5px;
+                if root.image-mode: HorizontalLayout {
+                    horizontal-stretch: 0; spacing: 5px;
+                    for label[index] in ["Side by side", "Swipe", "Onion skin"]: ActionButton { font-size: root.effective-ui-size; control-height: root.control-height; compact: root.compact;
+                        horizontal-stretch: 0; text: label;
+                        selected: root.mode == index;
+                        accessible-checkable: true; accessible-checked: root.mode == index;
+                        clicked => { root.mode = index; root.change-mode(index); content.focus(); }
+                    }
+                }
+                if !root.image-mode: ActionButton {
+                    font-size: root.action-size; control-height: root.control-height; compact: root.compact-actions;
+                    horizontal-stretch: 0; text: root.compact-actions ? "‹ Difference" : "Previous difference";
+                    enabled: root.identity-state >= 0 && root.has-previous-difference;
+                    clicked => { root.difference(true); content.focus(); }
+                }
+                if !root.image-mode: ActionButton {
+                    font-size: root.action-size; control-height: root.control-height; compact: root.compact-actions;
+                    horizontal-stretch: 0; text: root.compact-actions ? "Difference ›" : "Next difference";
+                    enabled: root.identity-state >= 0 && root.has-next-difference;
+                    clicked => { root.difference(false); content.focus(); }
+                }
+                if !root.image-mode && !root.stacked-tools: FontChoice {
+                    font-size: root.effective-ui-size; control-height: root.control-height;
+                    model: root.font-families; current-index: root.font-index;
+                    enabled: root.fonts-ready;
+                    selected(index) => { root.change-font(index); content.focus(); }
+                }
+                if !root.image-mode && !root.stacked-tools: FontSizeChoice {
+                    font-size: root.effective-ui-size; control-height: root.control-height;
+                    value <=> root.text-font-size;
+                    edited(value) => { root.change-font-size(value); }
+                }
+                Rectangle { horizontal-stretch: 1; }
+                if !root.image-mode && !root.stacked-tools: SyntaxToggle {
+                    font-size: root.effective-ui-size; control-height: root.control-height;
+                    compact: root.compact; checked: root.highlighting; enabled: !root.bytes-mode;
+                    clicked => { root.highlight-syntax(!root.highlighting); content.focus(); }
+                }
+                if !root.image-mode && !root.stacked-tools: LineEndingsToggle {
+                    font-size: root.effective-ui-size; control-height: root.control-height;
+                    compact: root.compact; checked: root.line-endings; enabled: !root.bytes-mode;
+                    clicked => { root.show-line-endings(!root.line-endings); content.focus(); }
+                }
+                // Switches a text pair between its lines and its bytes; checked and disabled
+                // for a pair that is only compared as bytes.
+                if !root.image-mode: ActionButton {
+                    font-size: root.action-size; control-height: root.control-height;
+                    compact: root.compact-actions; horizontal-stretch: 0; text: "Hex";
+                    selected: root.bytes-mode; enabled: !root.bytes-only;
+                    accessible-label: "Compare bytes (hex)";
+                    accessible-checkable: true; accessible-checked: root.bytes-mode;
+                    clicked => { root.show-bytes(!root.bytes-mode); content.focus(); }
+                }
+                if !root.image-mode && !root.bytes-mode: FindButton {
+                    font-size: root.action-size; control-height: root.control-height;
+                    compact: root.compact-actions;
+                    clicked => { root.focus-search(); }
+                }
+                // Sized by its glyph and caption: a fixed compact width would cut "Close".
+                if root.image-mode: ActionButton { font-size: root.effective-ui-size; control-height: root.control-height; compact: root.compact; horizontal-stretch: 0; text: "Close"; clicked => { root.close-comparator(); } }
+            }
+            if root.image-mode: HorizontalLayout {
+                height: root.control-height; spacing: 6px;
+                ActionButton { font-size: root.effective-ui-size; control-height: root.control-height; compact: root.compact; horizontal-stretch: 0; min-width: root.compact ? 34px : 0px; max-width: root.compact ? 34px : 1000000px; text: "Fit"; clicked => { root.fit(); content.focus(); } }
+                ActionButton { font-size: root.effective-ui-size; control-height: root.control-height; compact: root.compact; horizontal-stretch: 0; min-width: root.compact ? 26px : 0px; max-width: root.compact ? 26px : 1000000px; text: "−"; accessible-label: "Zoom out"; clicked => { root.zoom(0.8); content.focus(); } }
+                ActionButton { font-size: root.effective-ui-size; control-height: root.control-height; compact: root.compact; horizontal-stretch: 0; min-width: root.compact ? 26px : 0px; max-width: root.compact ? 26px : 1000000px; text: "+"; accessible-label: "Zoom in"; clicked => { root.zoom(1.25); content.focus(); } }
+                Text {
+                    text: root.mode == 0 ? "Drag to pan" : root.mode == 1 ? "Divider" : "Right opacity";
+                    color: root.foreground; vertical-alignment: center;
+                    horizontal-stretch: root.mode == 0 ? 1 : 0;
+                }
+                // Shares `amount` with canvas drags and Rust, so the thumb never goes stale.
+                if root.mode != 0: ThemedSlider {
+                    control-height: root.control-height;
+                    horizontal-stretch: 1; minimum: 0; maximum: 1; step: 0.01;
+                    value <=> root.amount;
+                    accessible-label: root.mode == 1 ? "Swipe divider" : "Right image opacity";
+                    changed(value) => { root.change-amount(value); }
+                }
+                if root.mode != 0: Text {
+                    min-width: 34px; text: round(root.amount * 100) + "%";
+                    color: root.foreground; vertical-alignment: center; horizontal-alignment: right;
+                }
+            }
+            if !root.image-mode && root.stacked-tools && !root.search-visible: HorizontalLayout {
+                height: root.control-height;
+                spacing: 5px;
+                FontChoice {
+                    font-size: root.effective-ui-size; control-height: root.control-height;
+                    model: root.font-families; current-index: root.font-index;
+                    enabled: root.fonts-ready;
+                    selected(index) => { root.change-font(index); content.focus(); }
+                }
+                FontSizeChoice {
+                    font-size: root.effective-ui-size; control-height: root.control-height;
+                    value <=> root.text-font-size;
+                    edited(value) => { root.change-font-size(value); }
+                }
+                SyntaxToggle {
+                    font-size: root.effective-ui-size; control-height: root.control-height;
+                    compact: root.compact; checked: root.highlighting; enabled: !root.bytes-mode;
+                    clicked => { root.highlight-syntax(!root.highlighting); content.focus(); }
+                }
+                LineEndingsToggle {
+                    font-size: root.effective-ui-size; control-height: root.control-height;
+                    compact: root.compact; checked: root.line-endings; enabled: !root.bytes-mode;
+                    clicked => { root.show-line-endings(!root.line-endings); content.focus(); }
+                }
+                Rectangle { horizontal-stretch: 1; }
+            }
+            if root.search-visible && !root.image-mode && !root.bytes-mode: FindBar {
+                height: self.preferred-height;
+                focus-request: root.search-focus-request;
+                font-size: root.effective-ui-size; control-height: root.control-height;
+                compact: root.compact;
+                placeholder: "Find in both files"; field-label: "Find in compared files";
+                query <=> root.query; case-sensitive <=> root.case-sensitive;
+                whole-words <=> root.whole-words; summary: root.search-summary;
+                init => { self.focus-query(); }
+                search(backwards) => { root.search(backwards); }
+                edited => { root.search-edited(); }
+                case-changed => { root.search-options-changed(); }
+                whole-words-changed => { root.search-options-changed(); }
+                close => { root.close-search(); }
+            }
+            // The compared content with its scroll bars. Text and bytes keep the horizontal
+            // bar's row below them, as the viewer does, also while every line fits: a bar
+            // that comes or goes would change the content's height, which repaints the
+            // text at a new size and ends a drag of the vertical bar.
+            VerticalLayout {
+                spacing: 0px;
+                HorizontalLayout {
+                    spacing: 4px;
+                    canvas := Rectangle {
+                        horizontal-stretch: 1; vertical-stretch: 1; clip: true;
+                        background: root.background-color;
+                        accessible-role: text; accessible-label: "Compared file contents"; accessible-value: root.accessible-text;
+                        // The surfaces never size the canvas: a text surface is larger than its view.
+                        Image { source: root.surface; width: parent.width; height: parent.height; image-fit: fill; visible: !root.image-mode && !root.text-view; preferred-width: 0; preferred-height: 0; }
+                        Image {
+                            source: root.surface; x: -root.canvas-phase-x; y: -root.canvas-phase-y;
+                            width: root.view-left-length; height: root.view-height-length; image-fit: fill;
+                            preferred-width: 0; preferred-height: 0;
+                            source-clip-x: root.view-left-x; source-clip-y: root.view-y;
+                            source-clip-width: root.view-left-width; source-clip-height: root.view-height;
+                            visible: !root.image-mode && root.text-view;
+                        }
+                        Image {
+                            source: root.surface; x: root.view-left-length - root.canvas-phase-x; y: -root.canvas-phase-y;
+                            width: root.view-right-length; height: root.view-height-length; image-fit: fill;
+                            preferred-width: 0; preferred-height: 0;
+                            source-clip-x: root.view-right-x; source-clip-y: root.view-y;
+                            source-clip-width: root.view-right-width; source-clip-height: root.view-height;
+                            visible: !root.image-mode && root.text-view;
+                        }
+                        if root.image-mode: ImageComparison {
+                            left-source: root.left-surface; right-source: root.right-surface;
+                            split-position: root.split-position;
+                            mode: root.rendered-mode; amount: root.amount;
+                        }
+                        if root.image-mode && root.rendered-mode == 1: Rectangle { x: parent.width * root.amount; width: 2px; height: parent.height; background: root.accent; }
+                        content := FocusScope {}
+                        TouchArea {
+                            property <length> previous-x;
+                            property <length> previous-y;
+                            pointer-event(event) => {
+                                if event.kind == PointerEventKind.down && event.button == PointerEventButton.left {
+                                    content.focus(); self.previous-x = self.mouse-x; self.previous-y = self.mouse-y;
+                                    if root.image-mode && root.mode == 1 { root.amount = clamp(self.mouse-x / max(1px, self.width), 0, 1); root.change-amount(root.amount); }
+                                }
+                            }
+                            moved => { if self.pressed && root.image-mode {
+                                if root.mode == 1 { root.amount = clamp(self.mouse-x / max(1px, self.width), 0, 1); root.change-amount(root.amount); }
+                                else { root.scroll((self.mouse-x - self.previous-x) / 1px, (self.mouse-y - self.previous-y) / 1px); }
+                                self.previous-x = self.mouse-x; self.previous-y = self.mouse-y;
+                            } }
+                            scroll-event(event) => {
+                                if root.image-mode && event.modifiers.control { root.zoom(event.delta-y > 0px ? 1.25 : 0.8); }
+                                else { root.scroll(event.delta-x / 1px, event.delta-y / 1px); }
+                                accept
+                            }
+                        }
+                    }
+                    if !root.image-mode: Rectangle {
+                        width: 14px;
+                        PositionBar {
+                            width: parent.width; height: parent.height;
+                            label: "Vertical position";
+                            position: root.position; extent: root.vertical-extent; accent: root.accent;
+                            visible: root.vertical-extent < 1;
+                            seek(value) => { root.seek(value); }
+                        }
+                    }
+                }
+                // Lines wider than the panes scroll sideways; the bar shows where and how far.
+                if !root.image-mode: HorizontalLayout {
+                    spacing: 4px; padding-top: 4px;
+                    PositionBar {
+                        horizontal: true; horizontal-stretch: 1;
+                        label: "Horizontal position";
+                        position: root.horizontal-position; extent: root.horizontal-extent; accent: root.accent;
+                        visible: root.text-view && root.horizontal-extent < 1;
+                        seek(value) => { root.seek-horizontal(value); }
+                    }
+                    Rectangle { width: 14px; }
+                }
+            }
+            Rectangle {
+                height: max(24px, root.effective-ui-size + 8px);
+                background: root.positive-identity ? (root.result-light ? #d5f5df : #166534) : transparent;
+                border-radius: 3px; clip: true;
+                accessible-role: text; accessible-label: "Comparison result"; accessible-value: root.result-value;
+                Text {
+                    x: 8px; width: max(0px, parent.width - 16px); height: parent.height;
+                    text: root.identity-summary != ""
+                        ? root.identity-summary + (root.status != "" && (!root.compact
+                            || (root.identity-state == 3 && !root.bytes-mode && !root.image-mode)) ? " · " + root.status : "")
+                        : root.status;
+                    color: root.positive-identity ? (root.result-light ? #14532d : #f0fdf4) : root.foreground;
+                    font-weight: root.positive-identity ? 600 : 400;
+                    overflow: elide; vertical-alignment: center;
+                    accessible-role: none;
+                }
+            }
+        }
+    }
+}

@@ -1,0 +1,22 @@
+[package]
+name = "midnight-compare-engine"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[dependencies]
+midnight-core.workspace = true
+midnight-plugin-host = { path = "../midnight-plugin-host" }
+midnight-image-viewer-host = { path = "../midnight-image-viewer-host" }
+midnight-viewer-render = { path = "../midnight-viewer-render" }
+midnight-work-budget = { path = "../midnight-work-budget", features = ["resident-workers"] }
+sha2 = "=0.10.9"
+similar = { version = "=2.7.0", default-features = false, features = ["text"] }
+unicase = "=2.10.0"
+unicode-segmentation = "=1.13.3"
+tokio.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

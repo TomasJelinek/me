@@ -1,0 +1,150 @@
+import { FallbackIcons } from "action-icons.slint";
+import { ListView } from "vlist-view.slint";
+import { PopupList } from "popup-list.slint";
+import { TooltipPlacement } from "controls.slint";
+import { Theme } from "theme.slint";
+
+// A picker drawn by the application instead of Slint's stock ComboBox, whose 12 px arrow
+// falls between device pixels at 110 %. It keeps the stock contract that the
+// application uses: `current-index` picks an entry of `model`, `current-value` shows it
+// (read only here: nothing writes it) and `selected(value)` reports a choice. Up and Down choose the previous or next entry, as the wheel does while the
+// picker has the keyboard; a click or Return opens the list, in which Up and Down choose
+// and Return or Escape close it. Colours are the theme's, as for the edit fields.
+export component ThemedComboBox inherits Rectangle {
+    in property <[string]> model;
+    in property <bool> enabled: true;
+    out property <bool> has-focus: (keys.has-focus || root.list-has-focus) && root.enabled;
+    in-out property <int> current-index: 0;
+    out property <string> current-value: root.current-index >= 0 && root.current-index < root.model.length
+        ? root.model[root.current-index] : "";
+    callback selected(/* current-value */ string);
+    private property <bool> list-has-focus;
+    private property <length> row-height: Theme.control-height;
+    // Whole device pixels, so that the arrow is drawn at its own size at every scale.
+    private property <length> arrow-size: round(12px / 1phx) * 1phx;
+
+    function choose(index: int) {
+        if !root.enabled || root.model.length == 0 { return; }
+        root.current-index = clamp(index, 0, root.model.length - 1);
+        root.selected(root.current-value);
+    }
+    function open-list() {
+        if root.enabled && root.model.length > 0 { list.show(); }
+    }
+    changed model => {
+        root.current-index = root.model.length == 0 ? 0 : clamp(root.current-index, 0, root.model.length - 1);
+    }
+
+    min-width: max(160px, 30px + root.arrow-size);
+    min-height: max(32px, value.min-height);
+    horizontal-stretch: 1; vertical-stretch: 0;
+    background: !root.enabled ? Theme.secondary-surface
+        : area.pressed ? Theme.secondary-surface
+        : area.has-hover ? Theme.hover : Theme.surface;
+    border-width: root.has-focus ? 2px : 1px;
+    border-color: root.has-focus ? Theme.active-frame : Theme.frame;
+    border-radius: 4px;
+    forward-focus: keys;
+    accessible-role: combobox;
+    accessible-enabled: root.enabled;
+    accessible-expandable: true;
+    accessible-expanded: root.list-has-focus;
+    accessible-value: root.current-value;
+    accessible-action-expand => { root.open-list(); }
+
+    keys := FocusScope {
+        enabled: root.enabled;
+        changed has-focus => { if self.has-focus { root.list-has-focus = false; } }
+        key-pressed(event) => {
+            if !self.enabled { return reject; }
+            if event.text == Key.UpArrow { root.choose(max(root.current-index - 1, 0)); return accept; }
+            if event.text == Key.DownArrow { root.choose(root.current-index + 1); return accept; }
+            // As the stock picker: Return opens the list and still reaches the dialog,
+            // which tells from the focus that it opened a list (PopupFocus).
+            if event.text == Key.Return { root.open-list(); }
+            reject
+        }
+        area := TouchArea {
+            enabled: root.enabled;
+            clicked => { keys.focus(); root.open-list(); }
+            scroll-event(event) => {
+                if !root.has-focus { return reject; }
+                if event.delta-y < -2px { root.choose(root.current-index + 1); return accept; }
+                if event.delta-y > 2px { root.choose(max(root.current-index - 1, 0)); return accept; }
+                reject
+            }
+        }
+    }
+    value := Text {
+        x: 11px; width: max(0px, parent.width - 30px - root.arrow-size); height: parent.height;
+        text: root.current-value; color: root.enabled ? Theme.text : Theme.muted-text;
+        vertical-alignment: center; overflow: elide;
+        accessible-role: none;
+    }
+    Image {
+        x: round((parent.width - 11px - self.width) / 1phx) * 1phx;
+        y: round((parent.height - self.height) / 2 / 1phx) * 1phx;
+        width: root.arrow-size; height: root.arrow-size;
+        source: FallbackIcons.chevron-down; image-fit: contain;
+        colorize: root.enabled ? Theme.secondary-text : Theme.muted-text;
+        accessible-role: none;
+    }
+
+    list := PopupWindow {
+        // At most six rows show at once, as in the stock list; the rest scroll.
+        private property <length> wanted: min(6, root.model.length) * root.row-height + 10px;
+        private property <length> below: PopupList.room-below(root.absolute-position.y, root.height);
+        private property <length> above: PopupList.room-above(root.absolute-position.y);
+        private property <bool> opens-above: self.below < self.wanted && self.above > self.below;
+        x: clamp(root.absolute-position.x, 8px,
+            max(8px, TooltipPlacement.surface-width - self.width - 8px)) - root.absolute-position.x;
+        y: self.opens-above ? -self.height : root.height;
+        width: min(root.width, max(1px, TooltipPlacement.surface-width - 16px));
+        height: min(360px, self.opens-above ? self.above : self.below, self.wanted);
+        close-policy: close-on-click-outside;
+        forward-focus: list-keys;
+        list-keys := FocusScope {
+            focus-changed-event => { root.list-has-focus = self.has-focus; }
+            key-pressed(event) => {
+                if event.text == Key.UpArrow { root.choose(max(root.current-index - 1, 0)); return accept; }
+                if event.text == Key.DownArrow { root.choose(root.current-index + 1); return accept; }
+                if event.text == Key.Return || event.text == Key.Escape { list.close(); return accept; }
+                reject
+            }
+            Rectangle {
+                background: Theme.surface; border-width: 1px;
+                border-color: Theme.active-frame; border-radius: 4px;
+                ListView {
+                    x: 4px; y: 4px; width: parent.width - 8px; height: parent.height - 8px;
+                    content-y: PopupList.reveal(root.current-index, root.model.length, root.row-height, self.visible-height);
+                    // Wheel and scrollbar input assign content-y, which detaches the
+                    // binding above; choosing by key must still reveal its row.
+                    private property <int> shown-index: root.current-index;
+                    changed shown-index => {
+                        self.content-y = PopupList.reveal(self.shown-index, root.model.length,
+                            root.row-height, self.visible-height);
+                    }
+                    for entry[index] in root.model : Rectangle {
+                        private property <bool> current: index == root.current-index;
+                        height: root.row-height;
+                        background: self.current ? Theme.selected-background
+                            : row-area.has-hover ? Theme.hover : transparent;
+                        border-radius: 3px;
+                        accessible-role: list-item;
+                        accessible-label: entry;
+                        accessible-item-index: index;
+                        accessible-item-selectable: true;
+                        accessible-item-selected: self.current;
+                        accessible-action-default => { root.choose(index); list.close(); }
+                        Text {
+                            x: 8px; width: parent.width - 16px; height: parent.height;
+                            text: entry; color: parent.current ? Theme.selected-text : Theme.text;
+                            vertical-alignment: center; overflow: elide; accessible-role: none;
+                        }
+                        row-area := TouchArea { clicked => { root.choose(index); list.close(); } }
+                    }
+                }
+            }
+        }
+    }
+}

@@ -1,0 +1,726 @@
+import { ScrollView } from "scroll-view.slint";
+import { FieldButton, HintedLineEdit, HintedActionButton, HintedComboBox, HistoryLineEdit } from "hinted-inputs.slint";
+import { Theme } from "theme.slint";
+import { PathText } from "path-text.slint";
+import { FallbackIcons } from "action-icons.slint";
+import { ToolWindow } from "tool-window.slint";
+import { FindResults, FindRow, FindColumnWidths } from "find-results.slint";
+import { DialogFooter } from "dialog-footer.slint";
+import { WrappingCheckBox } from "wrapping-check-box.slint";
+import { FluentScrollMetrics } from "fluent-scroll-metrics.slint";
+import { FindAdvanced } from "find-advanced.slint";
+import { FindRootsPicker, FindRootRow } from "find-roots.slint";
+import { FindSyntaxHelp } from "find-help.slint";
+import { FindStatusLine } from "find-status.slint";
+
+export { FindRow, FindRootRow, FindColumnWidths }
+export struct FindDraft {
+    masks: string, mode: int, recursive: bool, name-case: bool,
+    content-enabled: bool, content: string, content-case: bool, whole-words: bool,
+    modified-enabled: bool, modified-seconds: int, duplicates: bool,
+    content-regex: bool, archives: bool,
+    // 0: the system's code page; otherwise an entry of `FIND_LEGACY_CODE_PAGES` + 1.
+    code-page: int,
+}
+
+// Match the query controls while preserving touch and intrinsic content sizing: as tall
+// as the query's fields and pickers (`row-height`), or as its caption needs.
+component FindActionButton inherits HintedActionButton {
+    in property <length> row-height;
+    minimum-control-height: 0px;
+    vertical-padding: Theme.touch ? 5px : 4px;
+    height: max(self.min-height, root.row-height);
+}
+
+component FindTextAction inherits FindActionButton {
+    compact: true;
+    background: self.pressed ? Theme.cursor-background : self.hovered ? Theme.hover : transparent;
+    border-color: self.has-focus ? Theme.active-frame : transparent;
+}
+
+export component FindWindow inherits ToolWindow {
+    callback close-session();
+    request-close => { root.close-session(); }
+    public function apply-preferences(scheme: int, density: int, family: string, desktop: int, touch: int) {
+        root.apply-tool-theme(scheme, density, family, desktop, touch);
+    }
+    title: "Find files · Midnight Explorer";
+    // Keep room for Help and every footer glyph even at the taller window's padding.
+    min-width: max(320px, root.inline-footer-width + 2 * root.normal-side-padding);
+    preferred-width: 780px; preferred-height: 560px;
+    private property <length> normal-side-padding: 12px;
+    private property <length> help-gap: 6px;
+    private property <length> inline-footer-width: find-footer.glyph-row-width + help-button.width + root.help-gap;
+    in property <[FindRow]> rows;
+    in property <[string]> mask-history;
+    // The order of `FIND_LEGACY_CODE_PAGES`, after the system's (a test checks both).
+    out property <[string]> code-pages: ["System code page", "Arabic (1256)", "Baltic (1257)",
+        "Central European (1250)", "Central European DOS (852)", "Central European ISO (8859-2)",
+        "Cyrillic (1251)", "Cyrillic DOS (866)", "Cyrillic KOI8-R", "Greek (1253)",
+        "Hebrew (1255)", "Thai (874)", "Turkish (1254)", "US DOS (437)", "Vietnamese (1258)",
+        "Western European (1252)"];
+    in-out property <string> filename-mask: "*.*";
+    // User actions own the draft; host initialization never marks it as edited.
+    out property <bool> filename-mask-edited;
+    in property <string> found-count: "" + root.rows.length;
+    // The query's one control height, for its stock fields and pickers, its buttons and
+    // the folders picker: the density's control height, the stock field's minimum (32 px
+    // in the Fluent style) or what a line of text and the field's padding need.
+    private property <length> query-height: max(Theme.control-height, 32px,
+        caption-probe.preferred-height + 12px);
+    // One line of a button's caption, for the query height.
+    caption-probe := Text { visible: false; accessible-role: none; text: "Ag"; font-size: Theme.font-size; }
+    // The Fluent combo needs room for its two insets, gap and dropdown arrow.
+    mode-label := Text { visible: false; accessible-role: none; text: "Expression"; font-size: Theme.font-size; }
+    remove-label := Text { visible: false; accessible-role: none; text: "Remove"; font-size: Theme.font-size; }
+    private property <length> folder-button-width: ceil(remove-label.preferred-width / 1px) * 1px
+        + Theme.icon-size + (root.narrow ? 12px : 28px);
+    private property <length> pair-width: 2 * root.folder-button-width + 6px;
+    private property <bool> stack-folder-buttons: root.narrow && root.width < root.pair-width + 40px;
+    private property <length> mode-width: max(mode-label.preferred-width + 52px,
+        root.stack-folder-buttons ? root.folder-button-width : root.pair-width);
+    private property <bool> folder-buttons-below: root.narrow && root.width < root.pair-width + 160px;
+    private property <int> recursive-row: root.name-row + (root.folder-buttons-below ? 6 : 5);
+    // One line of the status in its small font.
+    status-probe := Text { visible: false; accessible-role: none; text: "Ag"; font-size: Theme.small-font; }
+    // Whether each shown result is selected; the host keeps the selection.
+    in property <[bool]> marks;
+    in property <int> selected-count;
+    // The current search, so that a new one closes the results' context menu.
+    in property <string> generation;
+    in property <[FindRootRow]> roots;
+    private property <int> selected-root;
+    private property <int> current-root: root.roots.length == 0 ? -1
+        : max(0, min(root.selected-root, root.roots.length - 1));
+    // Ticked roots, counted by the host.
+    in property <int> searched-roots;
+    // The host's answer to Add: the added folder, or the listed one that was ticked
+    // again. Choose it and finish the entry; focus leaves the closed entry.
+    public function root-added(index: int) {
+        root.selected-root = index;
+        root.adding = false;
+        roots.focus();
+    }
+    in property <bool> running;
+    in property <bool> search-finished;
+    in property <bool> feeding;
+    in property <bool> stopping;
+    in property <bool> duplicate-results;
+    in property <string> progress;
+    in property <string> current-directory;
+    in property <int> sort-column;
+    in property <bool> sort-descending;
+    callback sort(int);
+    in property <string> error;
+    in property <bool> attention;
+    // Messages in the Find Log (errors, limits reached): the status line shows its icon.
+    in property <int> log-count;
+    // Open the Find Log, or bring it to the front.
+    callback show-log();
+    // What a Masks query searches where Find adds asterisks to plain-text masks (empty:
+    // none). The field keeps what was typed.
+    pure callback mask-note(string) -> string;
+    private property <string> plain-mask-note: mode.current-index == 0 ? root.mask-note(root.filename-mask) : "";
+    private property <bool> narrow: root.width < max(620px, Theme.font-size * 30);
+    private property <bool> compact-query: root.height < 360px;
+    // Share one action row when large controls would crowd the results.
+    private property <bool> single-action-row: !root.narrow
+        && root.height < 10 * root.query-height + 8 * Theme.control-height;
+    private property <int> name-row: root.narrow && !root.compact-query ? 1 : 0;
+    // The code page picker stands at the right of the content options while the row has
+    // room for their captions on one line and at least 160 px for it (cutting its longest
+    // entries short); below them otherwise. Measured from the captions' own widths, not from the layout that this
+    // decides; Linux fonts run wider than Windows' at the same size.
+    private property <bool> code-page-below: root.narrow || root.width < 2 * root.normal-side-padding
+        + FluentScrollMetrics.overlay-size + max(name-label.preferred-width, content-enabled.preferred-width) + 4px
+        + content-case.preferred-width + whole-words-box.preferred-width + content-regex.preferred-width
+        + 4 * 12px + 160px;
+    private property <string> folders-label: "Search folders" + (root.roots.length > 1
+        ? " (" + (root.searched-roots < root.roots.length
+            ? root.searched-roots + " of " : "") + root.roots.length + ")" : "");
+    // The label on its own row of a narrow window, at the width it gets there. A short
+    // query area squeezes its grid toward the rows' minimum heights, so the label keeps
+    // this natural height as its minimum instead of collapsing to nothing.
+    folders-label-measure := Text {
+        visible: false; accessible-role: none;
+        width: max(1px, query-scroll.visible-width - FluentScrollMetrics.overlay-size);
+        text: root.folders-label; wrap: word-wrap;
+        font-size: Theme.font-size; font-weight: 600;
+    }
+    // A running compact search hides the query area, so its status moves under the results.
+    private property <bool> inline-status: root.height >= 360px
+        || Theme.font-size <= 20px || root.running;
+    // Otherwise a short window with large text shows the status in the query area, on
+    // its last line below the scrolled form, where it stays in view.
+    private property <bool> query-status: !root.inline-status && root.progress != "";
+    // One line of the status in its small font (a large font's line, such as Adwaita
+    // Sans's, is taller than the font size and 4 px), as under the results.
+    private property <length> status-line-height: max(18px, Theme.small-font + 4px, status-probe.preferred-height);
+    private property <length> query-status-height: root.query-status ? root.status-line-height + 3px : 0px;
+    in-out property <int> selected-row: -1;
+    private property <bool> show-advanced;
+    // Add shows a one-line folder entry under the Search folders picker.
+    private property <bool> adding;
+    private property <string> new-root-text;
+    // Syntax help covers the results while the query stays editable.
+    in-out property <bool> show-help;
+    in-out property <FindColumnWidths> column-widths <=> results.widths;
+    callback search(FindDraft);
+    callback stop();
+    callback add-root(string);
+    callback browse-root(string);
+    callback remove-root(int);
+    callback toggle-root(int, bool);
+    callback reveal(string);
+    // Show the results as a list in the panel that opened this Find, then close it.
+    callback feed-panel();
+    callback file-action(string, int);
+    callback action-key(KeyEvent, string) -> bool;
+    // Selection requests from the results (see `FindResults`).
+    callback select-row(int, bool, bool);
+    callback move-cursor(int, bool, bool);
+    callback toggle-mark(bool);
+    callback select-all();
+    callback deselect-all();
+    callback menu-row(int);
+    // Copy names (0), full paths (1) or row details (2) of the results an action on
+    // this row acts on.
+    callback copy-results(string, int);
+    in property <string> view-hint;
+    in property <string> edit-hint;
+    // The current bindings of View and Edit, shown in the context menu.
+    in property <string> view-keys;
+    in property <string> edit-keys;
+    // Archive members open from their archive (Go to file), never directly. View, Edit
+    // and Open of a folder show it in the panel, as Go to file does.
+    private property <bool> selected-native: root.selected-row >= 0
+        && root.selected-row < root.rows.length && !root.rows[root.selected-row].in-archive;
+    public function act-selected(action: int) {
+        if root.selected-row >= 0 && root.selected-row < root.rows.length {
+            root.file-action(root.rows[root.selected-row].token, action);
+        }
+    }
+    public function reveal-selected() {
+        if root.selected-row >= 0 && root.selected-row < root.rows.length {
+            root.reveal(root.rows[root.selected-row].token);
+        }
+    }
+    // A footer action, by its index in `footer-actions`.
+    function footer-chosen(index: int) {
+        if index == 0 { if root.running { root.stop(); } else { root.submit(); } }
+        else if index == 1 { root.reveal-selected(); }
+        else if index == 2 { root.act-selected(0); }
+        else if index == 3 { root.act-selected(2); }
+        else if index == 4 { root.act-selected(3); }
+        else if index == 5 { root.copy-details(); }
+    }
+    // How many footer actions show as buttons, and how many of those show their glyphs
+    // alone.
+    out property <int> footer-buttons: find-footer.shown-actions;
+    out property <int> footer-glyphs: find-footer.glyph-actions;
+    callback copy-details();
+    // The window opens with the masks focused and all selected, so typing replaces them.
+    public function begin() { masks.focus-line(); masks.select-all(); }
+    // A new size can take away the control that has the keyboard: the status line that
+    // moves between the query and the results. Slint then leaves the window without
+    // focus, where no key arrives, not even Escape. The host checks after each change
+    // (`resized`) and gives the keyboard to the results (`keep-keyboard`). The footer
+    // hands on the keyboard of its own controls itself (`keyboard-left` below).
+    callback resized();
+    changed width => { root.resized(); }
+    changed height => { root.resized(); }
+    public function keep-keyboard() { results.focus(); }
+    public function start-adding() {
+        // The entry is created empty and focuses itself.
+        root.new-root-text = "";
+        root.adding = true;
+    }
+    // Slint does not move focus off a destroyed item: closing an overlay that may
+    // hold focus hands it to a control that stays.
+    function close-adding() {
+        root.adding = false;
+        // Search folders cannot take focus while a search runs; the results can.
+        if root.running { results.focus(); } else { roots.focus(); }
+    }
+    function close-help() {
+        root.show-help = false;
+        results.focus();
+    }
+    public function submit() {
+        if root.running || !advanced.valid { return; }
+        root.show-help = false;
+        root.search({masks: masks.text, mode: mode.current-index, recursive: recursive.checked, name-case: names.checked,
+            content-enabled: content-enabled.checked, content: content.text, content-case: content-case.checked,
+            whole-words: advanced.whole-words, modified-enabled: advanced.modified-enabled,
+            modified-seconds: advanced.modified-seconds, duplicates: advanced.duplicates,
+            content-regex: content-regex.checked, archives: advanced.archives && !advanced.duplicates,
+            code-page: code-page.current-index});
+    }
+    FocusScope {
+        min-width: 0px; min-height: 0px;
+        preferred-width: 0px; preferred-height: 0px;
+        // A key router, not a Tab stop. A click on empty space still focuses it rather
+        // than the window's outer scope, which would close the window on Escape.
+        focus-on-tab-navigation: false;
+        // F1 and Escape bubble here from the query editors and the results; the open
+        // help handles its own. Escape closes an open overlay before the window.
+        key-pressed(event) => {
+            if event.text == Key.F1 { root.show-help = !root.show-help; return accept; }
+            if event.text == Key.Escape && root.adding { root.close-adding(); return accept; }
+            if event.text == Key.Escape && root.show-help { root.show-help = false; return accept; }
+            reject
+        }
+        VerticalLayout {
+            x: 0px; y: 0px; width: parent.width; height: parent.height;
+            padding: root.height < 360px ? 4px : root.normal-side-padding;
+            spacing: root.height < 360px ? 3px : 6px;
+            padding-bottom: root.compact-query ? 4px : root.height < 480px ? 12px : 18px;
+            Rectangle {
+                // Compact running searches give their disabled query area to
+                // results. The instantiated editor/draft remains unchanged.
+                height: root.height < 360px && root.running ? 0px
+                    : root.height < 360px ? max(max(Theme.control-height, masks.preferred-height) + 8px, root.height * 0.32)
+                        + root.query-status-height
+                    : min(root.height * 0.60, query-form.preferred-height + 2px);
+                clip: true;
+              query-scroll := ScrollView {
+                // At the top of the query area: without a y, a shorter view is centred
+                // and its lower part runs under the status line below it.
+                y: 0px;
+                height: parent.height - root.query-status-height;
+                horizontal-scrollbar-policy: always-off;
+                content-width: self.visible-width;
+                query-form := VerticalLayout {
+                    padding-right: root.narrow || root.compact-query || root.single-action-row
+                        || root.show-advanced || root.adding || root.error != "" ? FluentScrollMetrics.overlay-size : 0px;
+                    spacing: root.narrow ? 6px : 4px; alignment: start;
+                    GridLayout {
+                        spacing: root.narrow ? 6px : 4px;
+                        spacing-vertical: root.narrow ? 6px : root.height <= 560px ? 2px : 4px;
+                        name-label := Text {
+                            row: 0; col: 0; colspan: root.name-row == 1 ? 2 : 1;
+                            text: root.compact-query ? "Query" : mode.current-index == 2 ? "Expression" : "File name";
+                            color: Theme.strong-text; font-size: Theme.font-size; font-weight: 600;
+                            vertical-alignment: center; min-width: 0px; wrap: root.compact-query ? no-wrap : word-wrap;
+                        }
+                        Rectangle {
+                            row: root.name-row; col: root.name-row == 1 ? 0 : 1; colspan: root.name-row == 1 ? 2 : 1;
+                            horizontal-stretch: 1; height: root.query-height;
+                            min-width: root.query-height + (root.compact-query ? Theme.font-size * 4 : 0px);
+                            background: root.running ? Theme.secondary-surface : Theme.surface;
+                            border-radius: 4px;
+                            // The field keeps the query grid's 4 px from its list button
+                            // inside their shared frame.
+                            masks := HistoryLineEdit {
+                                x: 0px; y: 0px; width: parent.width - root.query-height - 4px;
+                                frame-width: 0px;
+                                text <=> root.filename-mask;
+                                entries: root.mask-history;
+                                enabled: !root.running; accessible-name: "File name masks";
+                                height: root.query-height;
+                                hint: mode.current-index == 2 ? "Conditions on file details, not a script. Example: kind = file and size >= 1MiB. A file without the compared detail does not match."
+                                    : mode.current-index == 1 ? "A regular expression matched against each file and folder name; a match anywhere in the name is enough."
+                                    : "* any text, ? one character, ; separates masks, | exclusions. Example: *.rs;*.toml|target*. *.* includes extensionless names. A mask without *, ? or a dot finds names containing it: report finds Q3 report.pdf. Down opens recent masks.";
+                                edited(text) => { root.filename-mask-edited = true; }
+                                chosen(index) => {
+                                    root.filename-mask-edited = true;
+                                    root.filename-mask = root.mask-history[index];
+                                }
+                                accepted => { root.submit(); }
+                            }
+                            // The field's list button: a drawn chevron, which every font
+                            // shows, square at the query's height.
+                            FieldButton {
+                                x: parent.width - self.width; y: 0px;
+                                text: "Recent file name masks"; fallback-icon: FallbackIcons.chevron-down;
+                                accessible-label: "Recent file name masks";
+                                width: root.query-height; height: root.query-height;
+                                border-color: self.has-focus ? Theme.active-frame : transparent;
+                                background: self.pressed ? Theme.cursor-background : transparent;
+                                hint: "Choose a recently used mask (Down in the File name masks field).";
+                                enabled: !root.running && root.mask-history.length > 0;
+                                clicked => { masks.open-list(); }
+                            }
+                            Rectangle {
+                                border-width: masks.has-focus && !root.running ? 2px : 1px;
+                                border-color: masks.has-focus && !root.running ? Theme.active-frame : Theme.input-border;
+                                border-radius: 4px;
+                            }
+                        }
+                        HorizontalLayout {
+                            row: root.narrow ? root.name-row + 1 : 0; col: root.narrow ? 0 : 2; colspan: root.narrow ? 2 : 1;
+                            alignment: start;
+                            mode := HintedComboBox {
+                                model: ["Masks", "Regex", "Expression"]; enabled: !root.running;
+                                accessible-label: "Find match mode";
+                                width: root.mode-width; height: root.query-height;
+                            }
+                        }
+                        HorizontalLayout {
+                            row: root.narrow ? root.name-row + 2 : 1; col: root.narrow ? 0 : 1; colspan: 2;
+                            spacing: 12px;
+                            names := WrappingCheckBox {
+                                text: "Match name case"; enabled: !root.running;
+                                horizontal-stretch: root.plain-mask-note == "" ? 1 : 0;
+                            }
+                            if root.plain-mask-note != "": Text {
+                                text: root.plain-mask-note; color: Theme.secondary-text; font-size: Theme.small-font;
+                                vertical-alignment: center; horizontal-stretch: 1; min-width: 0px; overflow: elide;
+                                accessible-role: text; accessible-label: self.text;
+                            }
+                        }
+                        // Labels and buttons stay on the picker's line while the Add entry is open.
+                        VerticalLayout {
+                            row: root.narrow ? root.name-row + 3 : 2; col: 0; colspan: root.narrow ? 2 : 1;
+                            alignment: start;
+                            Text {
+                                // On the folders picker's centre: as tall as the query's controls.
+                                min-height: root.narrow ? folders-label-measure.preferred-height : root.query-height;
+                                text: root.folders-label;
+                                color: Theme.strong-text; font-size: Theme.font-size; font-weight: 600;
+                                vertical-alignment: center; min-width: 0px; wrap: word-wrap;
+                            }
+                        }
+                        VerticalLayout {
+                            row: root.narrow ? root.name-row + 4 : 2; col: root.narrow ? 0 : 1;
+                            colspan: root.folder-buttons-below ? 2 : 1;
+                            spacing: 6px; alignment: start; horizontal-stretch: 1;
+                            roots := FindRootsPicker {
+                                roots: root.roots; current-index: root.current-root;
+                                enabled: !root.running;
+                                accessible-name: "Search folders";
+                                height: root.query-height;
+                                hint: "Folders this Find can search. Ticked folders are searched; click a name to choose it for Remove.";
+                                selected(index) => { root.selected-root = index; }
+                                toggled(index, searched) => { root.toggle-root(index, searched); }
+                            }
+                            // Narrow windows give the path its own line, Browse and OK under it.
+                            if root.adding: GridLayout {
+                                spacing: 6px;
+                                HintedLineEdit {
+                                    row: 0; col: 0; colspan: root.narrow ? 3 : 1;
+                                    enabled: !root.running; horizontal-stretch: 1; min-width: 0px;
+                                    height: root.query-height;
+                                    accessible-label: "Folder to add";
+                                    placeholder-text: "Absolute folder path";
+                                    hint: "Type an absolute folder path and press Enter, or choose one with Browse.";
+                                    init => { self.focus(); }
+                                    edited(text) => { root.new-root-text = text; }
+                                    accepted(text) => { if text != "" { root.add-root(text); } }
+                                }
+                                Rectangle { row: root.narrow ? 1 : 0; col: 0; horizontal-stretch: 1; }
+                                FindActionButton {
+                                row-height: root.query-height;
+                                    row: root.narrow ? 1 : 0; col: 1; horizontal-stretch: 0;
+                                    text: "Browse…"; fallback-icon: FallbackIcons.open-path;
+                                    enabled: !root.running;
+                                    hint: "Choose a folder with the system folder chooser.";
+                                    clicked => { root.browse-root(root.new-root-text); }
+                                }
+                                FindActionButton {
+                                row-height: root.query-height;
+                                    row: root.narrow ? 1 : 0; col: 2; horizontal-stretch: 0;
+                                    text: "OK"; enabled: !root.running && root.new-root-text != "";
+                                    hint: "Add the typed folder to Search folders.";
+                                    clicked => { root.add-root(root.new-root-text); }
+                                }
+                            }
+                        }
+                        VerticalLayout {
+                            row: root.narrow ? root.recursive-row - 1 : 2;
+                            col: root.narrow ? (root.folder-buttons-below ? 0 : 1) : 2;
+                            colspan: root.folder-buttons-below ? 2 : 1;
+                            alignment: start;
+                            HorizontalLayout { alignment: start;
+                              GridLayout {
+                                width: root.mode-width; spacing: 6px;
+                                FindActionButton {
+                                    row: 0; col: 0; compact: root.narrow;
+                                    width: root.stack-folder-buttons ? root.mode-width : (root.mode-width - 6px) / 2;
+                                    row-height: root.query-height;
+                                    text: "Add"; fallback-icon: FallbackIcons.tab-add;
+                                    enabled: !root.running;
+                                    hint: "Add another folder: type its path or browse for it. Existing folders keep their original native path, including names that cannot be typed.";
+                                    clicked => { if root.adding { root.adding = false; } else { root.start-adding(); } }
+                                }
+                                FindActionButton {
+                                    row: root.stack-folder-buttons ? 1 : 0; col: root.stack-folder-buttons ? 0 : 1;
+                                    width: root.stack-folder-buttons ? root.mode-width : (root.mode-width - 6px) / 2;
+                                    row-height: root.query-height; compact: root.narrow;
+                                    text: "Remove"; fallback-icon: @image-url("icons/minus.svg");
+                                    enabled: !root.running && root.roots.length > 0;
+                                    hint: "Remove the chosen folder from this Find.";
+                                    clicked => { root.remove-root(root.current-root); }
+                                }
+                              }
+                            }
+                        }
+                        recursive := WrappingCheckBox {
+                            row: root.narrow ? root.recursive-row : 3; col: root.narrow ? 0 : 1; colspan: 2;
+                            text: "Include subfolders"; accessible-name: "Subfolders"; checked: true; enabled: !root.running;
+                            hint: "Recurse into ordinary folders. Links, junctions and mount boundaries are excluded and counted.";
+                        }
+                        content-enabled := WrappingCheckBox {
+                            row: root.narrow ? root.recursive-row + 1 : 4; col: 0; colspan: root.narrow ? 2 : 1;
+                            text: "Containing text"; enabled: !root.running;
+                            // Beside the Text to find field: as tall, on its centre.
+                            control-height: root.narrow ? Theme.control-height : root.query-height;
+                            hint: "Search text, or a regular expression, in the files' contents: UTF-8, UTF-16 with a byte order mark, and other text in the code page chosen beside Regular expression.";
+                        }
+                        VerticalLayout {
+                            // To the window's right edge, as the File name field with its mode.
+                            row: root.narrow ? root.recursive-row + 2 : 4; col: root.narrow ? 0 : 1; colspan: 2;
+                            alignment: start; horizontal-stretch: 1;
+                            content := HintedLineEdit {
+                                enabled: !root.running && content-enabled.checked;
+                                min-width: 0px; height: root.query-height; horizontal-stretch: 1;
+                                accessible-label: "Text to find";
+                                hint: content-regex.checked
+                                    ? "Regular expression, matched within each line of each file. Example: TODO|FIXME, or ^fn \\w+. An invalid pattern is explained in the details."
+                                    : "Text to find inside the files, exactly as typed.";
+                                accepted => { root.submit(); }
+                            }
+                        }
+                        // The code page at the right edge, under the end of the Containing text
+                        // field; below the options where the row is too short (`code-page-below`).
+                        GridLayout {
+                            row: root.narrow ? root.recursive-row + 3 : 5; col: root.narrow ? 0 : 1; colspan: 2;
+                            spacing: 12px; horizontal-stretch: 1;
+                          GridLayout {
+                            row: 0; col: 0;
+                            spacing: 12px; horizontal-stretch: 0;
+                            // Beside the picker the captions keep one line; the picker gives way.
+                            min-width: root.code-page-below ? 0px : content-case.preferred-width
+                                + whole-words-box.preferred-width + content-regex.preferred-width + 24px;
+                            content-case := WrappingCheckBox {
+                                row: 0; col: 0;
+                                text: "Match case"; enabled: !root.running && content-enabled.checked;
+                            }
+                            whole-words-box := WrappingCheckBox {
+                                row: root.narrow ? 1 : 0; col: root.narrow ? 0 : 1;
+                                text: "Whole words"; checked <=> advanced.whole-words;
+                                enabled: !root.running && content-enabled.checked;
+                                hint: "Match the containing text only at word boundaries.";
+                            }
+                            content-regex := WrappingCheckBox {
+                                row: root.narrow ? 2 : 0; col: root.narrow ? 0 : 2;
+                                text: "Regular expression";
+                                enabled: !root.running && content-enabled.checked;
+                                hint: "Treat the containing text as a regular expression, matched within each line (lines longer than 1 MiB are matched in overlapping windows). Match case and Whole words still apply.";
+                            }
+                          }
+                            Rectangle { row: 0; col: 1; horizontal-stretch: 1; }
+                            code-page := HintedComboBox {
+                                row: root.code-page-below ? 1 : 0; col: root.code-page-below ? 0 : 2;
+                                colspan: root.code-page-below && !root.narrow ? 3 : 1;
+                                horizontal-stretch: 0;
+                                model: root.code-pages;
+                                enabled: !root.running && content-enabled.checked;
+                                accessible-label: "Code page of other text";
+                                hint: "Code page of files that are neither UTF-8 nor UTF-16, such as older sources in a national code page and binary files. System code page is the system's ANSI code page on Windows and the code page of the locale's language on Linux. UTF-8 and UTF-16 files are read as such whatever is chosen.";
+                                // As wide as its longest entry where the row has room, else down to 160 px.
+                                min-width: 160px;
+                                preferred-width: max(160px, widest-code-page.preferred-width + 41px + round(12px / 1phx) * 1phx);
+                                height: Theme.control-height;
+                                widest-code-page := Text { text: "Central European ISO (8859-2)"; visible: false; }
+                            }
+                        }
+                    }
+                    Rectangle { height: 1px; background: Theme.frame; opacity: 0.65; }
+                    actions := GridLayout {
+                        spacing: 4px;
+                        private property <bool> has-summary: !root.show-advanced && advanced.summary != "";
+                        private property <int> options-row: root.narrow && self.has-summary ? 2 : 1;
+                        private property <int> error-row: self.options-row + (root.show-advanced ? 1 : 0);
+                        private property <int> results-row: self.error-row + (root.error != "" ? 1 : 0);
+                        FindTextAction {
+                            row-height: root.query-height;
+                            row: 0; col: 0;
+                            text: root.show-advanced ? "Fewer options" : "More options";
+                            fallback-icon: root.show-advanced ? FallbackIcons.chevron-down : @image-url("icons/chevron-right.svg");
+                            clicked => { root.show-advanced = !root.show-advanced; }
+                        }
+                        Text {
+                            row: root.narrow && actions.has-summary ? 1 : 0; col: root.narrow ? 0 : 1; colspan: root.narrow ? 4 : 1;
+                            visible: actions.has-summary;
+                            text: advanced.summary;
+                            color: advanced.valid ? Theme.secondary-text : Theme.error-text;
+                            font-size: Theme.small-font; wrap: word-wrap; min-width: 0px;
+                            horizontal-stretch: 1; vertical-alignment: center;
+                        }
+                        advanced := FindAdvanced {
+                            row: root.show-advanced ? actions.options-row : 0; col: 0; colspan: 4;
+                            visible: root.show-advanced;
+                            height: root.show-advanced ? self.preferred-height : 0px;
+                            enabled: !root.running; narrow: root.narrow;
+                            submit => { root.submit(); }
+                        }
+                        if root.error != "": FindStatusLine {
+                            row: root.error != "" ? actions.error-row : 0; col: 0; colspan: 4;
+                            text: root.error; error: true; wrap: true;
+                            max-height: Theme.font-size * 4.5;
+                            details => { root.show-log(); }
+                        }
+                        if !root.single-action-row: Text {
+                            row: root.single-action-row ? 0 : actions.results-row + 1; col: 0;
+                            text: "Results"; color: Theme.strong-text; font-weight: 600;
+                            vertical-alignment: center;
+                        }
+                        if !root.single-action-row: Rectangle {
+                            row: root.single-action-row ? 0 : actions.results-row; col: 0; colspan: 4;
+                            height: 1px; background: Theme.frame; opacity: 0.65;
+                        }
+                        FindActionButton {
+                            row: root.single-action-row ? 0 : actions.results-row + 1; col: 3;
+                            // As tall as More options on their shared row; on the Results row,
+                            // the footer's control height.
+                            row-height: root.single-action-row ? root.query-height : Theme.control-height;
+                            text: "Feed to panel"; fallback-icon: FallbackIcons.make-file-list;
+                            enabled: !root.running && !root.feeding && root.rows.length > 0;
+                            hint: "Show the results as a list in the panel that opened this Find, and close this window. Selected results arrive marked there. View, Edit, Copy, Move, Delete and selection there act on the real files; Backspace returns to the folder.";
+                            clicked => { root.feed-panel(); }
+                        }
+                    }
+                }
+              }
+              // Short windows with large text have no status line under the results.
+              if root.query-status: FindStatusLine {
+                  x: 0px; y: parent.height - self.height; width: parent.width;
+                  height: root.query-status-height - 3px;
+                  text: root.progress; count: root.found-count; error: root.attention; font-size: Theme.small-font;
+                  keep-count: root.feeding; available-width: parent.width;
+                  messages: root.log-count;
+                  details => { root.show-log(); }
+              }
+            }
+            Rectangle {
+                vertical-stretch: 1; min-height: root.rows.length == 0 ? Theme.font-size + 6px : 20px; clip: true;
+                background: Theme.pane-background; border-color: Theme.frame; border-width: 1px;
+                results := FindResults {
+                    x: 1px; y: 1px; width: parent.width - 2px; height: parent.height - 2px;
+                    rows: root.rows; selected-row <=> root.selected-row;
+                    marks: root.marks; selected-count: root.selected-count;
+                    generation: root.generation;
+                    surface-width: root.width; surface-height: root.height;
+                    view-keys: root.view-keys; edit-keys: root.edit-keys;
+                    duplicates: root.duplicate-results;
+                    show-header: root.rows.length > 0
+                        || self.height >= Theme.column-height + Theme.font-size + 8px;
+                    sort-column: root.sort-column; descending: root.sort-descending;
+                    sort(column) => { root.sort(column); }
+                    reveal(token) => { root.reveal(token); }
+                    action-key(event) => {
+                        if root.selected-row >= 0 && root.selected-row < root.rows.length {
+                            return root.action-key(event, root.rows[root.selected-row].token);
+                        }
+                        false
+                    }
+                    select-row(row, toggle, range) => { root.select-row(row, toggle, range); }
+                    move-cursor(row, extend, keep) => { root.move-cursor(row, extend, keep); }
+                    toggle-mark(advance) => { root.toggle-mark(advance); }
+                    select-all => { root.select-all(); }
+                    deselect-all => { root.deselect-all(); }
+                    menu-row(row) => { root.menu-row(row); }
+                    copy-results(token, kind) => { root.copy-results(token, kind); }
+                    file-action(token, action) => { root.file-action(token, action); }
+                }
+                // The results show that they have the keyboard, with a text field's
+                // focus frame drawn over their edge.
+                Rectangle {
+                    border-width: results.has-focus ? 2px : 0px;
+                    border-color: Theme.active-frame;
+                }
+                if root.rows.length == 0: empty-state := VerticalLayout {
+                    x: 1px; y: results.header-height + 1px;
+                    width: max(0px, parent.width - 2px);
+                    height: max(0px, parent.height - self.y - 1px);
+                    visible: self.height >= Theme.font-size + 4px;
+                    alignment: center; spacing: 4px;
+                    if empty-state.height >= 4 * Theme.font-size && !root.running: Image {
+                        source: FallbackIcons.find; colorize: Theme.muted-text;
+                        height: 2 * Theme.font-size; image-fit: contain; accessible-role: none;
+                    }
+                    Text {
+                        text: root.running ? "Searching…" : root.search-finished || root.error != "" ? "No results" : "Ready to search";
+                        color: Theme.muted-text; horizontal-alignment: center;
+                    }
+                }
+                if root.show-help: FindSyntaxHelp {
+                    x: 1px; y: 1px; width: parent.width - 2px; height: parent.height - 2px;
+                    mode: mode.current-index; enabled: !root.running;
+                    init => { self.focus(); }
+                    use-example(query) => { root.filename-mask-edited = true; masks.text = query; masks.focus-line(); }
+                    close => { root.close-help(); }
+                }
+            }
+            if root.current-directory != "" && root.inline-status: PathText {
+                text: root.current-directory; foreground: Theme.secondary-text;
+                font-size: Theme.small-font; height: root.status-line-height;
+            }
+            if root.progress != "" && root.inline-status: FindStatusLine {
+                // As tall as its line of text at the font (a large font's line is taller
+                // than the font size and 4 px).
+                height: root.status-line-height;
+                text: root.progress; count: root.found-count; error: root.attention; font-size: Theme.small-font;
+                keep-count: root.feeding; available-width: parent.width;
+                messages: root.log-count;
+                details => { root.show-log(); }
+            }
+            if !root.compact-query: Rectangle {
+                height: 6px;
+                Rectangle { y: 0px; height: 1px; background: Theme.frame; opacity: 0.65; }
+            }
+            Rectangle {
+                // Help moves below the footer where beside it the footer could not keep every
+                // action as a glyph.
+                private property <bool> wrap-help: self.width < root.inline-footer-width;
+                height: find-footer.height + (self.wrap-help ? help-button.height + 4px : 0px);
+                help-button := FieldButton {
+                    x: 0px; y: parent.wrap-help ? find-footer.height + 4px : 0px;
+                    text: "Help"; fallback-icon: FallbackIcons.help;
+                    // The control height, but never wider than the footer's glyph-only buttons,
+                    // which keep their size at any font: with large text it still fits beside them.
+                    width: min(Theme.control-height, max(32px, 8px + Theme.icon-size));
+                    height: find-footer.row-height;
+                    hint: "Find help (F1)";
+                    clicked => { root.show-help = !root.show-help; }
+                }
+                find-footer := DialogFooter {
+                    x: parent.width - self.width; y: 0px;
+                    width: parent.wrap-help ? parent.width : parent.width - help-button.width - root.help-gap;
+                    compact-height: root.height < 350px;
+                    compact-controls: true;
+                    dismiss-text: "Close";
+                    dismiss-hint: "Close this Find window and cancel its search (Escape).";
+                    dismiss => { root.close-session(); }
+                    // A new size or state took the footer button that had the keyboard out of
+                    // the row: the results take it.
+                    keyboard-left => { root.keep-keyboard(); }
+                    // The query's actions; the error and status lines open the Find Log in its
+                    // own window. When they do not fit beside Close with their captions, they
+                    // show their glyphs alone by their `drop` rank: Copy details, Open, Edit,
+                    // View, then Go to file, and last Find or Stop.
+                    footer-actions: [
+                        { text: root.running ? "Stop" : "Find", hint: "", hidden: false,
+                            fallback-icon: root.running ? FallbackIcons.stop : FallbackIcons.find,
+                            enabled: !root.stopping && (root.running || advanced.valid), primary: !root.running,
+                            drop: 0 },
+                        { text: "Go to file", fallback-icon: FallbackIcons.open-path, primary: false, drop: 5,
+                            hint: "Show the result under the cursor in the panel that opened this Find (Enter).",
+                            enabled: root.selected-row >= 0 && root.selected-row < root.rows.length, hidden: false },
+                        { text: "View", fallback-icon: FallbackIcons.view, hint: root.view-hint,
+                            enabled: root.selected-native, primary: false, drop: 4, hidden: false },
+                        { text: "Edit", fallback-icon: FallbackIcons.edit, hint: root.edit-hint,
+                            enabled: root.selected-native, primary: false, drop: 3, hidden: false },
+                        { text: "Open", fallback-icon: FallbackIcons.run, enabled: root.selected-native, primary: false, drop: 2,
+                            hint: "Open the selected file with its system association. This may run a program. Folders and archive members use Go to file.",
+                            hidden: false },
+                        { text: "Copy details", fallback-icon: FallbackIcons.copy, enabled: true, primary: false, drop: 1,
+                            hint: "Copy the search's progress, counts and Find Log messages to the clipboard.", hidden: false },
+                    ];
+                    footer-action(index) => { root.footer-chosen(index); }
+                }
+            }
+        }
+    }
+}

@@ -1,0 +1,74 @@
+name: Rust setup
+description: >-
+  Install the rust-toolchain.toml toolchain explicitly and restore the Cargo download
+  cache, or with build-cache the root workspace's compiled dependencies as well.
+inputs:
+  build-cache:
+    description: >-
+      Cache the Cargo downloads and the compiled third-party dependencies in _build
+      (Swatinem/rust-cache; workspace crates are never cached). Pushes to main save a new
+      entry when the key changes; other runs only restore.
+    default: "false"
+  build-cache-key:
+    description: >-
+      With build-cache, an extra part of the cache key, for legs of one job whose builds
+      differ (the check job's shards); empty, the job and its environment decide alone.
+    default: ""
+  download-cache:
+    description: >-
+      Without build-cache, restore and save the Cargo download cache. Rarely run jobs
+      turn it off, so that their entries take no cache space from the build caches.
+    default: "true"
+runs:
+  using: composite
+  steps:
+    # Current rustup no longer installs the active toolchain through `rustup show`;
+    # an explicit install also fails clearly instead of relying on proxy downloads.
+    - name: Install pinned toolchain
+      shell: pwsh
+      run: |
+        $toolchain = Get-Content -LiteralPath rust-toolchain.toml -Raw
+        $channel = [regex]::Match($toolchain, '(?m)^channel = "([^"]+)"').Groups[1].Value
+        $toolchainProfile = [regex]::Match($toolchain, '(?m)^profile = "([^"]+)"').Groups[1].Value
+        $listed = [regex]::Match($toolchain, '(?m)^components = \[([^\]]*)\]').Groups[1].Value
+        $components = @([regex]::Matches($listed, '"([^"]+)"') | ForEach-Object { '--component'; $_.Groups[1].Value })
+        if (-not $channel -or -not $toolchainProfile) { throw 'rust-toolchain.toml lacks a channel or profile' }
+        rustup toolchain install $channel --profile $toolchainProfile @components
+        if ($LASTEXITCODE -ne 0) { throw 'Pinned toolchain installation failed' }
+    # Registry and Git downloads only; build outputs stay job-local.
+    - if: inputs.build-cache != 'true' && inputs.download-cache == 'true'
+      uses: actions/cache@v6
+      with:
+        path: |
+          ~/.cargo/registry/index/
+          ~/.cargo/registry/cache/
+          ~/.cargo/git/db/
+        key: cargo-${{ runner.os }}-${{ github.job }}-${{ hashFiles('**/Cargo.lock', 'rust-toolchain.toml') }}
+        restore-keys: |
+          cargo-${{ runner.os }}-${{ github.job }}-
+    # The key covers the job, the rustc version and host, the Cargo manifests, lockfiles
+    # and configuration and the CARGO_*/RUST* environment; a miss restores the newest
+    # entry of the same job and OS. LGPL-3.0, used unmodified (docs/dependency-policy.md).
+    - if: inputs.build-cache == 'true'
+      uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      with:
+        workspaces: ". -> _build"
+        key: ${{ inputs.build-cache-key }}
+        cache-bin: "false"
+        save-if: ${{ github.ref == 'refs/heads/main' }}
+    # The build cache restores `_build` with an earlier run's `_build/tmp`, which is TEMP:
+    # its leftover private spool roots come back with `_build`'s inherited permissions,
+    # which the application rightly refuses as not private ("Cache directory is not
+    # private"), and a leftover per-process root then fails a test whose process ID
+    # matches it. Every run starts with an empty temporary folder; TEMP set earlier
+    # still names it, unless the work drive is not local fixed NTFS and
+    # private-test-installation put TEMP on the system drive.
+    - if: inputs.build-cache == 'true'
+      name: Empty the restored temporary folder
+      shell: pwsh
+      run: |
+        $temporary = Join-Path $env:GITHUB_WORKSPACE '_build/tmp'
+        if (Test-Path -LiteralPath $temporary) {
+          Remove-Item -LiteralPath $temporary -Recurse -Force
+        }
+        New-Item -ItemType Directory -Force -Path $temporary | Out-Null

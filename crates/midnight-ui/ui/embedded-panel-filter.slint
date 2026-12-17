@@ -1,0 +1,202 @@
+import { PanelFilterDialog, PanelFilterView } from "panel-filter-dialog.slint";
+import { HelpBody } from "help-dialog.slint";
+import { DialogFrame, PopupFocus } from "dialog-frame.slint";
+import { Theme } from "theme.slint";
+import { MaskSelectionDialog, PanelChoices } from "select-mask-dialog.slint";
+import { ArchivePasswordDialog, ArchivePasswords } from "archive-password-dialog.slint";
+import { NetworkSignInDialog, NetworkSignIn } from "network-sign-in-dialog.slint";
+export { PanelChoices, ArchivePasswords, NetworkSignIn }
+
+export global PanelFilterPresentation {
+    in-out property <PanelFilterView> model;
+    in-out property <string> token;
+    in-out property <string> help-token;
+    in-out property <image> close-icon;
+    callback apply(string, bool, int, string, bool);
+    callback clear(string);
+    callback dismiss(string);
+    callback show-help(string);
+    callback dismiss-help(string, string);
+}
+
+// The native window stays enabled; both modal layers live in its popup stack.
+// It also hosts Select/Deselect by mask, the other pattern dialog of a panel, and the
+// credentials of an archive or network device that a panel's action needs.
+export component EmbeddedPanelFilter inherits Rectangle {
+    private property <string> token: PanelFilterPresentation.token;
+    private property <string> mask-token: PanelChoices.mask-token;
+    private property <string> password-token: ArchivePasswords.token;
+    private property <string> sign-in-token: NetworkSignIn.token;
+    out property <bool> active: root.token != "" || root.mask-token != ""
+        || root.password-token != "" || root.sign-in-token != "";
+    background: transparent;
+    changed sign-in-token => {
+        PopupFocus.update();
+        if root.sign-in-token != "" { sign-in-popup.close(); sign-in-popup.show(); }
+        else { sign-in-popup.close(); }
+        PopupFocus.update();
+    }
+    sign-in-popup := PopupWindow {
+        x: 0px; y: 0px; width: root.width; height: root.height;
+        close-policy: no-auto-close;
+        sign-in-frame := DialogFrame {
+            x: 0px; y: 0px; width: root.width; height: root.height;
+            desired-width: max(460px, Theme.font-size * 24);
+            desired-height: sign-in-form.natural-height;
+            dim: true; dismiss-on-outside: false;
+            init => { self.reset(); }
+            sign-in-form := NetworkSignInDialog {
+                x: 0px; y: 0px;
+                width: sign-in-frame.body-width; height: sign-in-frame.body-height;
+                private property <string> occurrence;
+                input-enabled: self.occurrence == NetworkSignIn.token;
+                init => { self.occurrence = NetworkSignIn.token; self.begin(); }
+                move-dialog(dx, dy) => { sign-in-frame.move-by(dx, dy); }
+                submit(username, domain, password) => {
+                    NetworkSignIn.submit(self.occurrence, username, domain, password);
+                }
+                cancel => { NetworkSignIn.dismiss(self.occurrence); }
+            }
+        }
+    }
+    changed password-token => {
+        PopupFocus.update();
+        if root.password-token != "" { password-popup.close(); password-popup.show(); }
+        else { password-popup.close(); }
+        PopupFocus.update();
+    }
+    password-popup := PopupWindow {
+        x: 0px; y: 0px; width: root.width; height: root.height;
+        close-policy: no-auto-close;
+        password-frame := DialogFrame {
+            x: 0px; y: 0px; width: root.width; height: root.height;
+            desired-width: max(460px, Theme.font-size * 24);
+            desired-height: max(280px, Theme.control-height * 5 + 130px);
+            dim: true; dismiss-on-outside: false;
+            init => { self.reset(); }
+            ArchivePasswordDialog {
+                x: 0px; y: 0px;
+                width: password-frame.body-width; height: password-frame.body-height;
+                private property <string> occurrence;
+                input-enabled: self.occurrence == ArchivePasswords.token;
+                init => { self.occurrence = ArchivePasswords.token; self.begin(); }
+                move-dialog(dx, dy) => { password-frame.move-by(dx, dy); }
+                submit(password) => { ArchivePasswords.submit(self.occurrence, password); }
+                cancel => { ArchivePasswords.dismiss(self.occurrence); }
+            }
+        }
+    }
+    changed token => {
+        PopupFocus.update();
+        if root.token != "" { filter-popup.close(); filter-popup.show(); }
+        else { filter-popup.close(); }
+        PopupFocus.update();
+    }
+    changed mask-token => {
+        PopupFocus.update();
+        if root.mask-token != "" { mask-popup.close(); mask-popup.show(); }
+        else { mask-popup.close(); }
+        PopupFocus.update();
+    }
+    mask-popup := PopupWindow {
+        x: 0px; y: 0px; width: root.width; height: root.height;
+        close-policy: no-auto-close;
+        mask-frame := DialogFrame {
+            x: 0px; y: 0px; width: root.width; height: root.height;
+            // Wide enough that OK and Cancel share one footer row.
+            desired-width: max(500px, Theme.font-size * 26);
+            desired-height: max(330px, Theme.control-height * 7 + 110px);
+            dim: true; dismiss-on-outside: false;
+            init => { self.reset(); }
+            MaskSelectionDialog {
+                x: 0px; y: 0px;
+                width: mask-frame.body-width; height: mask-frame.body-height;
+                private property <string> occurrence;
+                input-enabled: self.occurrence == PanelChoices.mask-token;
+                init => { self.occurrence = PanelChoices.mask-token; self.begin(); }
+                move-dialog(dx, dy) => { mask-frame.move-by(dx, dy); }
+                apply(mode, pattern, case-sensitive, folders) => { PanelChoices.mask-apply(self.occurrence, mode, pattern, case-sensitive, folders); }
+                cancel => { PanelChoices.mask-dismiss(self.occurrence); }
+            }
+        }
+    }
+    filter-popup := PopupWindow {
+        x: 0px; y: 0px; width: root.width; height: root.height;
+        close-policy: no-auto-close;
+        help-popup := PopupWindow {
+            x: 0px; y: 0px; width: root.width; height: root.height;
+            close-policy: no-auto-close;
+            help-frame := DialogFrame {
+                x: 0px; y: 0px; width: root.width; height: root.height;
+                desired-width: 740px; desired-height: 600px;
+                dim: true; dismiss-on-outside: false;
+                init => { self.reset(); }
+                HelpBody {
+                    topic: 1; close-icon: PanelFilterPresentation.close-icon;
+                    private property <string> filter-occurrence;
+                    private property <string> occurrence;
+                    input-blocked: self.filter-occurrence != PanelFilterPresentation.token
+                        || self.occurrence != PanelFilterPresentation.help-token;
+                    init => {
+                        self.filter-occurrence = PanelFilterPresentation.token;
+                        self.occurrence = PanelFilterPresentation.help-token;
+                        self.begin();
+                    }
+                    move-dialog(dx, dy) => { help-frame.move-by(dx, dy); }
+                    close => { PanelFilterPresentation.dismiss-help(self.filter-occurrence, self.occurrence); }
+                }
+            }
+        }
+        filter-frame := DialogFrame {
+            x: 0px; y: 0px; width: root.width; height: root.height;
+            desired-width: max(540px, Theme.font-size * 28);
+            desired-height: form.natural-height;
+            dim: true; dismiss-on-outside: false;
+            private property <string> occurrence;
+            private property <string> help-occurrence: PanelFilterPresentation.help-token;
+            init => { self.occurrence = PanelFilterPresentation.token; self.reset(); }
+            changed help-occurrence => {
+                PopupFocus.update();
+                if self.help-occurrence != "" && self.occurrence == PanelFilterPresentation.token {
+                    help-popup.close(); help-popup.show();
+                } else { help-popup.close(); }
+                PopupFocus.update();
+            }
+            FocusScope {
+                // @children keeps DialogFrame as its syntactic parent; its
+                // viewport is larger than the injected, clipped body.
+                x: 0px; y: 0px;
+                width: filter-frame.body-width; height: filter-frame.body-height;
+                // A key filter, not a Tab stop.
+                focus-on-tab-navigation: false;
+                capture-key-pressed(event) => { PanelFilterPresentation.help-token != "" ? accept : reject }
+                capture-key-released(event) => { PanelFilterPresentation.help-token != "" ? accept : reject }
+                form := PanelFilterDialog {
+                    width: parent.width; height: parent.height;
+                    model: PanelFilterPresentation.model;
+                    private property <string> occurrence;
+                    input-enabled: self.occurrence == PanelFilterPresentation.token
+                        && PanelFilterPresentation.help-token == "";
+                    init => { self.occurrence = PanelFilterPresentation.token; self.begin(); }
+                    move-dialog(dx, dy) => { filter-frame.move-by(dx, dy); }
+                    apply(enabled, mode, expression, names) => {
+                        if PanelFilterPresentation.help-token == "" {
+                            PanelFilterPresentation.apply(self.occurrence, enabled, mode, expression, names);
+                        }
+                    }
+                    clear => { if PanelFilterPresentation.help-token == "" { PanelFilterPresentation.clear(self.occurrence); } }
+                    help => { if PanelFilterPresentation.help-token == "" { PanelFilterPresentation.show-help(self.occurrence); } }
+                    cancel => { if PanelFilterPresentation.help-token == "" { PanelFilterPresentation.dismiss(self.occurrence); } }
+                }
+            }
+            // Disabled instead of conditional (an `if` is one more generated
+            // component): a disabled area passes every event on.
+            TouchArea {
+                enabled: PanelFilterPresentation.help-token != "";
+                x: 0px; y: 0px;
+                width: filter-frame.body-width; height: filter-frame.body-height;
+                scroll-event(event) => { accept }
+            }
+        }
+    }
+}

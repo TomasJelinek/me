@@ -1,0 +1,169 @@
+import { Theme } from "theme.slint";
+import { FunctionButton } from "function-button.slint";
+import { FunctionSlot } from "function-models.slint";
+import { ShortcutHints } from "shortcut-hints.slint";
+import { ActionIcons, FallbackIcons } from "action-icons.slint";
+import { ScrollStrip } from "scroll-strip.slint";
+import { ActionAvailability } from "action-availability.slint";
+
+export component FunctionBar inherits Rectangle {
+    private property <image> no-native-icon;
+    in property <ActionIcons> icons;
+    in property <int> modifiers;
+    in property <bool> network-available;
+    in property <bool> native-filesystem: true;
+    in property <bool> can-measure-folders: root.native-filesystem;
+    in property <bool> searching;
+    in property <int> pane;
+    in property <bool> compact;
+    in property <bool> can-target-cursor;
+    in property <bool> can-target-selection;
+    callback action(string, int);
+    callback jobs();
+    private property <[string]> pressed-actions;
+    private property <[bool]> pressed-visibility;
+    private property <int> pressed-pane;
+    private property <bool> pointer-snapshot;
+    private property <bool> press-cancelled;
+    private property <[bool]> live-visibility: [root.visible-action(0), root.visible-action(1), root.visible-action(2),
+        root.visible-action(3), root.visible-action(4), root.visible-action(5), root.visible-action(6),
+        root.visible-action(7), root.visible-action(8), root.visible-action(9), root.visible-action(10), root.visible-action(11)];
+    private property <[bool]> slot-visibility: root.pointer-snapshot ? root.pressed-visibility : root.live-visibility;
+    private property <int> visible-count: root.visible-before(12);
+    pure function visible-action(index: int) -> bool {
+        let action = ShortcutHints.function-key(index, root.modifiers, root.searching).action;
+        return root.network-available || (action != "network.connect" && action != "network.disconnect");
+    }
+    pure function visible-before(index: int) -> int {
+        return (index > 0 && root.slot-visibility[0] ? 1 : 0)
+            + (index > 1 && root.slot-visibility[1] ? 1 : 0)
+            + (index > 2 && root.slot-visibility[2] ? 1 : 0)
+            + (index > 3 && root.slot-visibility[3] ? 1 : 0)
+            + (index > 4 && root.slot-visibility[4] ? 1 : 0)
+            + (index > 5 && root.slot-visibility[5] ? 1 : 0)
+            + (index > 6 && root.slot-visibility[6] ? 1 : 0)
+            + (index > 7 && root.slot-visibility[7] ? 1 : 0)
+            + (index > 8 && root.slot-visibility[8] ? 1 : 0)
+            + (index > 9 && root.slot-visibility[9] ? 1 : 0)
+            + (index > 10 && root.slot-visibility[10] ? 1 : 0)
+            + (index > 11 && root.slot-visibility[11] ? 1 : 0);
+    }
+    pure function enabled-action(action: string) -> bool {
+        return ActionAvailability.enabled(action, root.native-filesystem, root.can-target-cursor,
+            root.can-target-selection, root.network-available, root.can-measure-folders);
+    }
+    pure function capture-action(index: int) -> string {
+        let action = ShortcutHints.function-key(index, root.modifiers, root.searching).action;
+        return root.enabled-action(action) ? action : "";
+    }
+    public function capture-press(x: length, y: length) {
+        root.press-cancelled = false;
+        let over-footer = x >= root.absolute-position.x && x < root.absolute-position.x + root.width
+            && y >= root.absolute-position.y && y < root.absolute-position.y + root.height;
+        if over-footer {
+            // Snapshot values now, before Flickable forwards a delayed pointer-down.
+            root.pressed-pane = root.pane;
+            root.pressed-actions = [root.capture-action(0), root.capture-action(1), root.capture-action(2),
+                root.capture-action(3), root.capture-action(4), root.capture-action(5), root.capture-action(6),
+                root.capture-action(7), root.capture-action(8), root.capture-action(9), root.capture-action(10), root.capture-action(11)];
+            root.pressed-visibility = root.live-visibility;
+        }
+        root.pointer-snapshot = over-footer;
+    }
+    public function release-press() { root.pointer-snapshot = false; }
+    public function cancel-press() { root.press-cancelled = true; }
+    // Whole pixels: a framed key between two pixel columns smears its vertical edges.
+    // The Jobs key takes the remainder of the division.
+    private property <length> cell-width: max(root.compact ? 36px : 0px,
+        floor((root.width - 4px * root.visible-count) / (root.visible-count + 1) / 1px) * 1px);
+    private property <length> key-width: max(Theme.touch ? 44px : 40px, root.cell-width);
+    // The strip shows whole keys only. Keys that do not fit beside the Jobs key (at least
+    // a cell wide) scroll into view instead of showing a sliver, and the Jobs key takes
+    // the room that a partial key would have had.
+    private property <int> whole-keys: min(root.visible-count,
+        max(0, floor((root.width - root.cell-width) / (root.key-width + 4px))));
+    private property <length> keys-width: max(0px, root.whole-keys * (root.key-width + 4px) - 4px);
+    private property <length> jobs-width: root.width - (root.whole-keys > 0 ? root.keys-width + 4px : 0px);
+    // One caption size and one choice of icons for the whole bar: the widest shown
+    // caption decides whether every key shows its icon, and the size every caption
+    // shrinks to (so no key is set smaller than its neighbours, nor shows an icon they
+    // lack).
+    Rectangle {
+        visible: false;
+        caption-widths := VerticalLayout {
+            for index in 12 : Text {
+                private property <FunctionSlot> slot: ShortcutHints.function-key(index, root.modifiers, root.searching);
+                text: root.slot-visibility[index] && self.slot.action != "" ? "F" + (index + 1) + " " + self.slot.label : "";
+                font-size: Theme.font-size; accessible-role: none;
+            }
+        }
+    }
+    private property <length> widest-caption: caption-widths.preferred-width;
+    private property <bool> icons-fit: root.widest-caption <= root.key-width - Theme.icon-size - 12px;
+    // Never below three quarters of the font (nor the readable minimum): a caption that
+    // would need less shows its key alone.
+    private property <length> caption-font: root.icons-fit ? Theme.font-size : max(
+        floor(Theme.font-size * 0.75 / 1px) * 1px, floor(clamp(
+        Theme.font-size * max(0px, root.key-width - 9px) / max(1px, root.widest-caption),
+        min(Theme.font-size, Theme.touch ? 15px : 11px), Theme.font-size) / 1px) * 1px);
+    height: root.compact ? min(32px, Theme.bottom-height) : Theme.bottom-height;
+    min-width: 0px;
+    keys := ScrollStrip {
+        x: 0px; y: 0px;
+        width: root.keys-width; height: root.height;
+        mouse-drag-pan-enabled: true;
+        content-width: max(self.visible-width,
+            root.visible-count * root.key-width + max(0, root.visible-count - 1) * 4px);
+        content-height: self.visible-height;
+        Rectangle {
+            width: keys.content-width; height: keys.visible-height;
+            for index in 12 : FunctionButton {
+                // Modifier changes must not move the pressed cell before pointer-up.
+                preferred-width: self.min-width;
+                visible: root.slot-visibility[index];
+                min-width: 0px; width: self.visible ? root.key-width : 0px; height: root.height;
+                x: root.visible-before(index) * (root.key-width + 4px);
+                private property <FunctionSlot> slot: ShortcutHints.function-key(index, root.modifiers, root.searching);
+                private property <int> icon-role: self.slot.icon;
+                action-id: self.slot.action;
+                has-icon: self.slot.action != "";
+                pane: root.pane;
+                pointer-snapshot: root.pointer-snapshot;
+                press-cancelled: root.press-cancelled;
+                snapshot-action: root.pressed-actions[index]; snapshot-pane: root.pressed-pane;
+                native-icon: self.icon-role == 0 ? root.icons.help : self.icon-role == 1 ? root.icons.rename
+                    : self.icon-role == 2 ? root.icons.view : self.icon-role == 3 ? root.icons.edit
+                    : self.icon-role == 4 ? root.icons.copy : self.icon-role == 5 ? root.icons.move-item
+                    : self.icon-role == 6 ? root.icons.new-folder : self.icon-role == 7 ? root.icons.delete
+                    : self.icon-role == 8 ? root.icons.user-menu : self.icon-role == 10 || self.icon-role == 11 ? root.icons.network
+                    : self.icon-role == 12 || self.icon-role == 15 ? root.no-native-icon : self.icon-role == 13 ? root.icons.sort-ascending
+                    : self.icon-role == 14 ? root.icons.refresh : root.icons.menu;
+                fallback-icon: self.icon-role == 0 ? FallbackIcons.help : self.icon-role == 1 ? FallbackIcons.rename
+                    : self.icon-role == 2 ? FallbackIcons.view : self.icon-role == 3 ? FallbackIcons.edit
+                    : self.icon-role == 4 ? FallbackIcons.copy : self.icon-role == 5 ? FallbackIcons.move-item
+                    : self.icon-role == 6 ? FallbackIcons.new-folder : self.icon-role == 7 ? FallbackIcons.delete
+                    : self.icon-role == 8 ? FallbackIcons.user-menu : self.icon-role == 10 || self.icon-role == 11 ? FallbackIcons.network
+                    : self.icon-role == 12 ? FallbackIcons.attributes : self.icon-role == 13 ? FallbackIcons.sort-ascending
+                    : self.icon-role == 14 ? FallbackIcons.refresh : self.icon-role == 15 ? FallbackIcons.checksums : FallbackIcons.menu;
+                text: self.slot.action == "" ? self.slot.key : self.slot.key + " " + self.slot.label;
+                caption: self.slot.action == "" ? "F" + (index + 1) : "F" + (index + 1) + " " + self.slot.label;
+                // The action caption yields its icon first; a cell too narrow for the whole
+                // caption shows the key alone.
+                compact-text: "F" + (index + 1);
+                font-limit: root.caption-font; icon-allowed: root.icons-fit;
+                enabled: root.enabled-action(self.action-id);
+                hint: self.slot.hint;
+                activated(action, pane) => { root.action(action, pane); }
+            }
+        }
+    }
+    FunctionButton {
+        min-width: 0px; width: root.jobs-width; height: root.height;
+        x: root.width - root.jobs-width;
+        press-cancelled: root.press-cancelled;
+        native-icon: root.icons.menu; fallback-icon: FallbackIcons.menu; text: "Jobs";
+        font-limit: root.caption-font; icon-allowed: root.icons-fit;
+        hint: "Operation queue, progress and cancellation.";
+        clicked => { root.jobs(); }
+    }
+}

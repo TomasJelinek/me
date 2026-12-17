@@ -1,0 +1,11 @@
+[package]
+name = "midnight-image-viewer-api"
+description = "Bounded persistent image-viewer process protocol for Midnight Explorer"
+version = "0.5.2"
+license = "GPL-3.0-or-later"
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lints.rust]
+unsafe_code = "forbid"

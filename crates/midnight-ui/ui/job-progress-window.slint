@@ -1,0 +1,364 @@
+import { ProgressIndicator } from "std-widgets.slint";
+import { VScrollView } from "scroll-view.slint";
+import { DialogWindow } from "dialog-window.slint";
+import { DialogHeader } from "dialog-frame.slint";
+import { DialogFooter } from "dialog-footer.slint";
+import { Theme } from "theme.slint";
+import { FallbackIcons } from "action-icons.slint";
+import { HintedActionButton } from "hinted-inputs.slint";
+import { OperationRow } from "jobs-dialog.slint";
+import { OperationSpeedChart } from "operation-speed-chart.slint";
+import { JobIssueList } from "job-outcome.slint";
+import { PathText } from "path-text.slint";
+
+// Copy, Move and Delete share one progress window.
+export component JobProgressWindow inherits DialogWindow {
+    in property <OperationRow> job;
+    in property <string> close-error;
+    in property <bool> cancel-confirmation;
+    in property <bool> awaiting-copy-confirmation;
+    in property <bool> copy-cancel-submitted;
+    in property <string> copy-confirmation-token;
+    callback resolve();
+    callback copy-details();
+    callback set-paused(bool);
+    callback show-jobs();
+    callback request-dismiss();
+    callback confirm-cancel(string);
+    private property <bool> compact: root.height < 350px;
+    // Leave room for the four-line transfer outcome and its error count,
+    // including the compact form's insets and gaps, even on a touch display.
+    // Use the same minimum while running so completion never moves the window.
+    private property <length> issue-gap: 14px;
+    min-height: max(200px, 20px + max(37px, Theme.font-size + 17px)
+        + 4 * Theme.text-line + 6px + root.issue-gap
+        + max(Theme.text-line, Theme.font-size + 4px) + 8px + max(32px, Theme.control-height));
+    private property <bool> transfer: root.job.kind == 0;
+    private property <bool> transfer-or-delete: root.transfer || root.job.kind == 1;
+    private property <bool> can-request-cancel: root.job.active && root.job.cancellable;
+    private property <bool> cancelling-delete: root.job.kind == 1 && root.job.active && !root.job.cancellable;
+    private property <bool> show-actions: !root.cancel-confirmation
+        && !root.awaiting-copy-confirmation && !root.copy-cancel-submitted;
+    // A finished job shows how it ended instead of its last progress.
+    private property <bool> outcome-view: !root.cancel-confirmation && !root.job.active;
+    // Copy details and Jobs leave the footer where they would sit half outside its
+    // scroller beside the dismiss button (DialogFooter's inline room); Copy details stays
+    // longer, and Jobs offers it too. An action is its caption, its glyph and 28px of
+    // padding, 8px from the next (ActionButtonContent). Pause counts with its longer
+    // caption, Resume, so that toggling it never moves another action. The window has
+    // no Details button: the job's whole details are in Copy details, here once the job
+    // ended and in Jobs at any time.
+    private property <length> action-pad: Theme.icon-size + 28px + 8px;
+    private property <length> kept-actions: root.cancel-confirmation ? cancel-caption.preferred-width + root.action-pad
+        : !root.show-actions ? 0px
+        : (root.job.pausable ? resume-caption.preferred-width + root.action-pad : 0px)
+            + (root.job.attention ? resolve-caption.preferred-width + root.action-pad : 0px);
+    private property <length> action-room: footer.inline-room + 8px;
+    // Where even the actions that stay do not fit with their captions, they show their
+    // glyphs only, as the Options footer's Export and Import do: each keeps its caption
+    // as its accessible label and on its tooltip's first line.
+    private property <bool> glyph-actions: root.kept-actions > root.action-room;
+    private property <bool> offers-copy-details: root.show-actions && !root.job.active
+        && root.kept-actions + copy-caption.preferred-width + root.action-pad <= root.action-room;
+    private property <bool> offers-jobs: root.show-actions
+        && root.kept-actions + (root.offers-copy-details ? copy-caption.preferred-width + root.action-pad : 0px)
+            + jobs-caption.preferred-width + root.action-pad <= root.action-room;
+    title: root.job.title;
+    preferred-width: max(640px, Theme.font-size * 34);
+    preferred-height: root.transfer-or-delete ? max(400px, Theme.font-size * 23) : max(420px, Theme.font-size * 24);
+    // Never narrower than the widest footer: Pause and Resolve as glyphs beside
+    // Cancel operation, the longest dismiss caption, inside the padding of a window that
+    // is not compact. A glyph is its icon and 24px of padding, 8px from the next.
+    min-width: max(320px, 2 * (root.transfer-or-delete ? 10px : 16px)
+        + max(80px, cancel-caption.preferred-width + Theme.icon-size + 28px)
+        + 2 * (Theme.icon-size + 24px + 8px));
+    request-close => { root.request-dismiss(); }
+    public function apply-preferences(scheme: int, density: int, family: string, desktop: int, touch: int) {
+        root.apply-tool-theme(scheme, density, family, desktop, touch);
+    }
+    init => { footer.focus-dismiss(); }
+    changed cancel-confirmation => { footer.focus-dismiss(); }
+    changed awaiting-copy-confirmation => { footer.focus-dismiss(); }
+    changed copy-cancel-submitted => {
+        if !root.copy-cancel-submitted { footer.focus-dismiss(); }
+    }
+    // The footer action that has the keyboard: 1 Cancel operation (while asking), 2 Pause
+    // or Resume, 3 Jobs, 4 Copy details, 5 Resolve, 0 none of them. Each reports the
+    // keyboard as it comes and goes (`focus-moved`); one removed while it has it reports
+    // nothing. A new size takes Jobs and Copy details away (the inline room), the job's
+    // state any of them (Pause and Resolve when it ends, Jobs when Copy details comes).
+    // Slint 1.18.1 keeps the removed button as the window's focus and delivers no key to
+    // it, not even Escape, so the dismiss button takes the keyboard then.
+    private property <int> footer-keyboard;
+    function footer-keyboard-moved(action: int, gained: bool) {
+        if gained { root.footer-keyboard = action; }
+        else if root.footer-keyboard == action { root.footer-keyboard = 0; }
+    }
+    private property <bool> footer-keyboard-gone: root.footer-keyboard == 1 ? !root.cancel-confirmation
+        : root.footer-keyboard == 2 ? !(root.show-actions && root.job.pausable)
+        : root.footer-keyboard == 3 ? !root.offers-jobs
+        : root.footer-keyboard == 4 ? !root.offers-copy-details
+        : root.footer-keyboard == 5 && !(root.show-actions && root.job.attention);
+    changed footer-keyboard-gone => {
+        if !root.footer-keyboard-gone { return; }
+        root.footer-keyboard = 0;
+        footer.focus-dismiss();
+    }
+    // The footer's captions in the actions' font, each rounded as its button rounds it.
+    resume-caption := Text {
+        x: 0px; y: 0px; visible: false; text: "Resume";
+        font-family: Theme.effective-font-family; font-size: Theme.font-size;
+    }
+    resolve-caption := Text {
+        x: 0px; y: 0px; visible: false; text: "Resolve";
+        font-family: Theme.effective-font-family; font-size: Theme.font-size;
+    }
+    copy-caption := Text {
+        x: 0px; y: 0px; visible: false; text: "Copy details";
+        font-family: Theme.effective-font-family; font-size: Theme.font-size;
+    }
+    jobs-caption := Text {
+        x: 0px; y: 0px; visible: false; text: "Jobs";
+        font-family: Theme.effective-font-family; font-size: Theme.font-size;
+    }
+    cancel-caption := Text {
+        x: 0px; y: 0px; visible: false; text: "Cancel operation";
+        font-family: Theme.effective-font-family; font-size: Theme.font-size;
+    }
+    FocusScope { focus-on-tab-navigation: false;
+        capture-key-pressed(event) => {
+            if event.text == Key.Escape { root.request-dismiss(); return accept; }
+            reject
+        }
+        VerticalLayout {
+            padding: root.compact ? 6px : root.transfer-or-delete ? 10px : 16px;
+            spacing: root.compact ? 4px : root.transfer-or-delete ? 6px : 10px;
+            // The native title bar's close button, Escape and the footer close the
+            // window, so the header has no close button of its own.
+            DialogHeader {
+                title: root.job.title; closable: false;
+                enabled: !root.copy-cancel-submitted;
+                detail: root.cancelling-delete || !root.job.active ? ""
+                    : root.job.paused ? (root.job.pause-requested ? "Paused" : "Resuming…")
+                    : root.job.pause-requested ? "Pausing…" : root.job.state;
+                compact: root.compact || root.transfer-or-delete; native-icon: root.job.icon;
+                available-height: root.transfer-or-delete ? 0px : root.height;
+                fallback-icon: root.job.kind == 1 ? FallbackIcons.delete : FallbackIcons.copy;
+            }
+            progress-scroll := VScrollView {
+                min-height: 0px; min-width: 0px; vertical-stretch: 1;
+                content-width: self.visible-width;
+                content-height: max(self.visible-height, content.preferred-height);
+                content := VerticalLayout {
+                    x: 0px; y: 0px; width: progress-scroll.visible-width;
+                    height: self.preferred-height; spacing: 0px;
+                    if root.cancel-confirmation : VerticalLayout {
+                        padding-right: 8px; spacing: 10px; alignment: start;
+                        Text {
+                            text: "Cancel this operation?"; color: Theme.strong-text;
+                            font-size: Theme.font-size * 1.2; font-weight: 600; wrap: word-wrap;
+                        }
+                        Text {
+                            text: "This does not undo completed changes.";
+                            color: Theme.text; font-size: Theme.font-size; wrap: word-wrap;
+                        }
+                        if root.job.current-path != "" : Text {
+                            text: root.job.current-path; color: Theme.secondary-text;
+                            font-size: Theme.small-font; wrap: char-wrap; min-width: 0px;
+                        }
+                    }
+                    if !root.cancel-confirmation && root.job.active : VerticalLayout {
+                        padding-right: 8px; spacing: root.transfer-or-delete ? 6px : 10px; alignment: start;
+                        // The headline alone on its line: a transfer's write and verify
+                        // speeds are in its chart's legend.
+                        Text {
+                            text: root.job.progress-label != "" ? root.job.progress-label : root.job.summary;
+                            color: root.job.failed ? Theme.error-text : Theme.strong-text;
+                            font-size: root.compact ? Theme.font-size : Theme.font-size * 1.25;
+                            overflow: elide;
+                        }
+                        // A paused estimate keeps its value directly under the headline.
+                        if root.transfer-or-delete && !root.cancelling-delete : Text {
+                            text: "Time remaining: " + (root.job.eta != "" ? root.job.eta
+                                : root.job.paused ? "Paused"
+                                : root.job.discovering ? "Discovering items…"
+                                : root.job.determinate && !root.job.waiting && !root.job.pause-requested
+                                    && root.job.cancellable && !root.job.attention ? "Calculating…" : "Unavailable");
+                            color: Theme.text; font-size: Theme.font-size; wrap: word-wrap;
+                        }
+                        // Files and size of a Copy or Move, items of a Delete, once counted.
+                        if root.job.transfer-totals != "" : Text {
+                            text: root.job.transfer-totals; color: Theme.strong-text;
+                            font-size: Theme.font-size; wrap: word-wrap;
+                        }
+                        if !root.job.determinate : ProgressIndicator {
+                            accessible-label: root.cancelling-delete ? "Deletion progress"
+                                : root.job.activity-label != "" ? root.job.activity-label : "Discovering operation items";
+                            indeterminate: !root.job.paused && !root.job.waiting; progress: 0; height: 4px;
+                        }
+                        if root.transfer-or-delete : OperationSpeedChart {
+                            chart: root.transfer ? root.job.transfer-speed-chart : root.job.speed-chart;
+                            write-rate: root.job.write-speed; verify-rate: root.job.verify-speed;
+                            deletion: root.job.kind == 1;
+                            overall-progress: true;
+                            determinate: root.job.determinate; progress: root.job.progress;
+                            progress-label: root.cancelling-delete ? root.job.summary : root.job.progress-label;
+                            waiting-label: root.cancelling-delete ? ""
+                                : root.job.activity-label != "" ? root.job.activity-label
+                                : root.job.discovering ? "Discovering items…"
+                                : root.job.paused ? "Paused" : "Waiting for activity";
+                            // Leave room for the folder and filename above a compact footer.
+                            height: max(root.compact ? 80px : 130px, Theme.font-size * 7.5);
+                        }
+                        // Keep both path lines in place between items. A transfer also
+                        // reports the current file's byte progress beside and below its name.
+                        if root.transfer-or-delete : VerticalLayout {
+                            spacing: 2px;
+                            PathText {
+                                text: root.job.transfer-directory; tail: root.job.transfer-directory-tail;
+                                foreground: Theme.secondary-text; font-size: Theme.small-font;
+                                min-width: 0px; height: Theme.small-font * 1.5;
+                            }
+                            HorizontalLayout {
+                                spacing: 8px;
+                                PathText {
+                                    text: root.job.transfer-name; tail: root.job.transfer-name-tail;
+                                    foreground: Theme.strong-text; font-size: Theme.font-size;
+                                    horizontal-stretch: 1; min-width: 0px;
+                                    height: Theme.font-size * 1.5;
+                                }
+                                if root.transfer : Text {
+                                    text: root.job.file-percent; color: Theme.secondary-text;
+                                    font-size: Theme.small-font; width: Theme.font-size * 8;
+                                    horizontal-alignment: right; vertical-alignment: center;
+                                }
+                            }
+                            if root.transfer : Rectangle {
+                                accessible-role: progress-indicator;
+                                accessible-label: "Current file progress";
+                                accessible-value: root.job.file-percent;
+                                accessible-description: root.job.file-progress-label;
+                                height: 6px; border-radius: 3px;
+                                background: Theme.frame.with-alpha(0.35);
+                                Rectangle {
+                                    x: 0px; y: 0px; height: parent.height; border-radius: parent.border-radius;
+                                    width: parent.width * clamp(root.job.file-progress, 0, 1);
+                                    background: root.job.verification-view ? Theme.pending-size : Theme.active-frame;
+                                }
+                            }
+                        }
+                        if root.job.current-path != "" && !root.transfer-or-delete : Text {
+                            text: root.job.current-path; color: Theme.text; font-size: Theme.font-size;
+                            wrap: char-wrap; min-width: 0px;
+                        }
+                        if !root.transfer-or-delete : Text {
+                            text: root.job.eta == "" && root.job.activity-label != ""
+                                ? root.job.activity-label
+                                : "Time remaining: " + (root.job.eta != "" ? root.job.eta
+                                    : root.job.paused ? "Paused" : "Calculating…");
+                            color: Theme.text; font-size: Theme.font-size; wrap: word-wrap;
+                        }
+                        if root.job.remaining != "" && !root.transfer-or-delete : Text {
+                            text: root.job.remaining; color: Theme.text;
+                            font-size: Theme.font-size; wrap: word-wrap;
+                        }
+                    }
+                    // A finished job shows what it did and did not do, not a stale count
+                    // of remaining items. Only the error count and rows below are red:
+                    // they open an error's path and message.
+                    if root.outcome-view : VerticalLayout {
+                        padding-right: 8px; spacing: 6px; alignment: start;
+                        Text {
+                            text: root.job.state; color: Theme.strong-text;
+                            font-size: root.compact ? Theme.font-size : Theme.font-size * 1.25;
+                            wrap: word-wrap;
+                        }
+                        Text {
+                            text: root.job.transfer-outcome != "" ? root.job.transfer-outcome : root.job.summary;
+                            color: Theme.text; font-size: Theme.font-size; wrap: word-wrap;
+                        }
+                    }
+                    // Only errors are listed; informational notes are counted above.
+                    if !root.cancel-confirmation && root.job.issue-summary != "" : JobIssueList {
+                        padding-top: root.compact && root.outcome-view ? root.issue-gap : 8px;
+                        padding-right: 8px;
+                        issues: root.job.issues; summary: root.job.issue-summary;
+                    }
+                }
+            }
+            if root.awaiting-copy-confirmation || root.copy-cancel-submitted : Text {
+                text: root.awaiting-copy-confirmation
+                    ? "Waiting for a safe checkpoint…" : "Cancellation requested…";
+                color: Theme.secondary-text; font-size: Theme.small-font; wrap: word-wrap;
+            }
+            if root.close-error != "" : Text {
+                text: root.close-error; color: Theme.error-text;
+                font-size: Theme.small-font; wrap: word-wrap;
+            }
+            footer := DialogFooter {
+                compact-height: root.compact;
+                dismiss-enabled: !root.copy-cancel-submitted;
+                dismiss-primary: !root.copy-cancel-submitted
+                    && (root.cancel-confirmation || root.awaiting-copy-confirmation || !root.job.active);
+                dismiss-fallback-icon: root.cancel-confirmation || root.awaiting-copy-confirmation
+                    ? FallbackIcons.done : root.can-request-cancel && !root.copy-cancel-submitted
+                    ? FallbackIcons.stop : FallbackIcons.close;
+                dismiss-text: root.copy-cancel-submitted ? "Cancelling…"
+                    : root.cancel-confirmation || root.awaiting-copy-confirmation ? "Continue"
+                    : root.can-request-cancel ? "Cancel operation" : "Close";
+                dismiss-hint: root.cancel-confirmation ? (root.transfer
+                    ? "Release this confirmation pause. A manual pause stays in place (Escape)."
+                    : "Keep the operation in its current running or paused state (Escape).")
+                    : root.awaiting-copy-confirmation ? "Dismiss the pending confirmation (Escape)."
+                    : root.can-request-cancel ? "Ask whether to cancel this operation (Escape)."
+                    : root.job.active ? "Close this progress window (Escape)."
+                    : "Close this completed operation.";
+                dismiss => { root.request-dismiss(); }
+                // Each action names its own glyph, so that glyph-only actions stay apart.
+                if root.cancel-confirmation : HintedActionButton {
+                    private property <string> occurrence;
+                    init => { self.occurrence = root.copy-confirmation-token; }
+                    text: root.glyph-actions ? "" : "Cancel operation";
+                    accessible-label: "Cancel operation";
+                    fallback-icon: FallbackIcons.stop; destructive: true;
+                    enabled: root.job.active && root.job.cancellable;
+                    hint: (root.glyph-actions ? "Cancel operation\n" : "")
+                        + "Cancel this operation. Completed changes will remain.";
+                    clicked => { root.confirm-cancel(self.occurrence); }
+                    focus-moved(gained) => { root.footer-keyboard-moved(1, gained); }
+                }
+                if root.show-actions && root.job.pausable : HintedActionButton {
+                    private property <string> caption: root.job.pause-requested ? "Resume" : "Pause";
+                    text: root.glyph-actions ? "" : self.caption;
+                    accessible-label: self.caption;
+                    fallback-icon: root.job.pause-requested ? FallbackIcons.run : FallbackIcons.pause;
+                    hint: (root.glyph-actions ? self.caption + "\n" : "")
+                        + "Pause or resume this operation at a safe file-operation checkpoint.";
+                    clicked => { root.set-paused(!root.job.pause-requested); }
+                    focus-moved(gained) => { root.footer-keyboard-moved(2, gained); }
+                }
+                if root.offers-jobs : HintedActionButton {
+                    text: "Jobs"; hint: "Open the session's job list, with each job's Copy details.";
+                    clicked => { root.show-jobs(); }
+                    focus-moved(gained) => { root.footer-keyboard-moved(3, gained); }
+                }
+                if root.offers-copy-details : HintedActionButton {
+                    text: "Copy details"; fallback-icon: FallbackIcons.copy;
+                    hint: "Copy this operation's full details and retained errors.";
+                    clicked => { root.copy-details(); }
+                    focus-moved(gained) => { root.footer-keyboard-moved(4, gained); }
+                }
+                if root.show-actions && root.job.attention : HintedActionButton {
+                    text: root.glyph-actions ? "" : "Resolve";
+                    accessible-label: "Resolve";
+                    // Not Pause's glyph: beside it, a glyph-only Resolve must look different.
+                    fallback-icon: FallbackIcons.edit;
+                    hint: (root.glyph-actions ? "Resolve\n" : "")
+                        + "Review this operation's pending overwrite or error decision.";
+                    clicked => { root.resolve(); }
+                    focus-moved(gained) => { root.footer-keyboard-moved(5, gained); }
+                }
+            }
+        }
+    }
+}
