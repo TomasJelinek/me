@@ -192,6 +192,7 @@ pub(super) fn worker() -> (Worker, Mailbox) {
         current: 0,
         captured: None,
         prefetch: None,
+        from_find: false,
         capture_request: None,
         web_backlog: false,
         basic: false,

@@ -4,6 +4,10 @@ use super::*;
 use crate::drag_lifecycle::{DragLifecycle, Phase, SourceStamp};
 use std::{collections::VecDeque, time::Duration};
 
+#[path = "archive_drag.rs"]
+mod archive_drag;
+#[path = "drop_choice.rs"]
+mod drop_choice;
 #[path = "drag_preview.rs"]
 pub(crate) mod preview;
 
@@ -14,9 +18,8 @@ pub(crate) mod preview;
 /// files to the other panel, onto a folder row or out to another application takes
 /// longer. Timing from the press means that holding the button before moving counts.
 pub(crate) const MIN_DRAG_DURATION: Duration = Duration::from_millis(400);
-/// Why a row of an archive or Network panel does not start a drag.
-pub(crate) const NOT_DRAGGABLE: &str =
-    "Items in an archive or the Network view cannot be dragged; copy archive items with F5.";
+/// Why a virtual panel without a copy source does not start a drag.
+pub(crate) const NOT_DRAGGABLE: &str = "This view does not support dragging items.";
 
 #[derive(Default)]
 pub(crate) struct DragDropState {
@@ -38,6 +41,7 @@ pub(crate) struct DragDropState {
     accepted: VecDeque<(DropToken, OperationId, TransferVerification)>,
     rejected: VecDeque<DropToken>,
     last_drop_token: u64,
+    draft_origins: Option<(DropToken, copy_selection::CapturedOrigins)>,
     /// The panel whose status line says that its last drag was released too soon
     /// (`MIN_DRAG_DURATION`), with that note's number.
     quick_note: Option<(PaneId, u64)>,
@@ -45,6 +49,12 @@ pub(crate) struct DragDropState {
 }
 
 struct DragOrigin {
+    menu: Option<(InternalDropDestination, InternalDropIntent)>,
+    options: bool,
+    folder: Option<PathBuf>,
+    item: Option<copy_dialog::DraftItems>,
+    row: usize,
+    archive: Option<Box<copy_dialog::CopyDraft>>,
     capture: copy_selection::CapturedOrigins,
     retire_requested: bool,
 }
@@ -66,6 +76,9 @@ impl Presenter {
             displayed: p.displayed_generation().0,
             view: p.search.view_revision,
             tree: p.tree_view().map(|view| view.stamp),
+            feed: self
+                .feed(pane)
+                .map(|feed| (feed.rows_serial, feed.projection.view_revision)),
         }
     }
 
@@ -87,18 +100,55 @@ impl Presenter {
             || self.drag_drop.tree.destination.is_some()
             || self.drag_drop.origins.len() >= 32
             || self.selection_actions[pane.index()].is_some()
-            // The rows under search results fed to the panel are hidden.
-            || self.feed(pane).is_some()
         {
             return false;
+        }
+        if let Some(feed) = self.feed(pane) {
+            if feed.projection.selection_pending() {
+                return false;
+            }
+            let panel = &self.panes[pane.index()];
+            // The drag service still guards the pane's navigation at preparation
+            // and handoff. Its single native directory cannot resolve these rows.
+            let Some(navigation) = panel.successful_generation.filter(|navigation| {
+                !panel.loading && panel.native_capabilities() && panel.generation == navigation.0
+            }) else {
+                return false;
+            };
+            let Some(entry) = feed.entries.get(row) else {
+                return false;
+            };
+            if feed.row_identity(entry) != identity || entry.native_path().is_none() {
+                return false;
+            }
+            let source = Arc::new(FindFeedDrag {
+                entries: feed.entries.clone(),
+                selected: feed.selected.clone(),
+                dragged: row,
+            });
+            let Some(id) = self.start_file_drag(pane, row) else {
+                return false;
+            };
+            if !send(Command::PrepareCapturedDrag {
+                id,
+                pane,
+                navigation,
+                source,
+            }) {
+                self.cancel_file_drag(send);
+                self.desktop.status = "Drag preparation queue busy. Try dragging again.".into();
+                return false;
+            }
+            return true;
         }
         if self.panes[pane.index()].tree_view().is_some() {
             return self.begin_tree_drag(pane, row, identity, send);
         }
         let p = &self.panes[pane.index()];
+        if p.archive.is_some() {
+            return self.begin_archive_drag(pane, row, identity);
+        }
         if !p.native_capabilities() {
-            // Archive and Network items have no file of their own for another application
-            // or panel to take; the Copy command extracts them.
             self.desktop.status = NOT_DRAGGABLE.into();
             return false;
         }
@@ -159,10 +209,30 @@ impl Presenter {
         // A new drag outdates the note about the previous one.
         self.drag_drop.quick_note = None;
         self.active = pane;
-        self.focus_display_row(pane, row);
+        if self.feed(pane).is_some() {
+            self.feed_click(pane, row, false, false);
+        } else {
+            self.focus_display_row(pane, row);
+        }
+        let panel = &self.panes[pane.index()];
+        let flat =
+            self.feed(pane).is_none() && panel.native_capabilities() && panel.tree_view().is_none();
+        let item = if let Some(feed) = self.feed(pane) {
+            feed.entries.get(row)
+        } else {
+            row.checked_sub(panel.parent_offset())
+                .and_then(|row| panel.display_entry(row))
+        }
+        .map(copy_dialog::DraftItems::entry);
         self.drag_drop.origins.insert(
             id,
             DragOrigin {
+                menu: None,
+                options: false,
+                folder: flat.then(|| panel.path.clone()),
+                item,
+                row,
+                archive: None,
                 capture: self.capture_copy_origins(),
                 retire_requested: false,
             },
@@ -171,8 +241,9 @@ impl Presenter {
     }
 
     pub(super) fn queue_cancelled_drag(&mut self, id: DragId) {
+        let local = self.archive_drag(id).is_some();
         self.retire_drag_origin(id);
-        if !self.drag_drop.cancelled.contains(&id) {
+        if !local && !self.drag_drop.cancelled.contains(&id) {
             self.drag_drop.cancelled.push_back(id);
         }
     }
@@ -274,6 +345,17 @@ impl Presenter {
             && !self.drag_drop.closed
             && gesture.phase == Phase::Ready
             && self.drag_stamp(pane) == gesture.source;
+        let id = DragId(gesture.id);
+        if self.archive_drag(id).is_some() {
+            if valid
+                && let Some(destination) = self.archive_drop_folder(id, target.as_ref(), intent)
+            {
+                self.submit_archive_drop(id, pane, destination.to_owned(), send);
+            }
+            self.retire_drag_origin(id);
+            self.retired.push(Box::new(target));
+            return;
+        }
         let target = if valid {
             target.and_then(|target| self.prepare_internal_drag_target(target, DragId(gesture.id)))
         } else {
@@ -382,6 +464,20 @@ impl Presenter {
     ) -> Option<InternalDropDestination> {
         let p = &self.panes[pane.index()];
         let navigation = p.successful_generation?;
+        if let Some(gesture) = self.drag_drop.lifecycle.active()
+            && self.archive_drag(DragId(gesture.id)).is_some()
+        {
+            let target = InternalDropDestination::PanelParent { pane, navigation };
+            return (row.is_some_and(|(row, _)| row < p.parent_offset())
+                && self
+                    .archive_drop_folder(
+                        DragId(gesture.id),
+                        Some(&target),
+                        InternalDropIntent::Copy,
+                    )
+                    .is_some())
+            .then_some(target);
+        }
         if self.operations.closing
             || self.drag_drop.closed
             // Search results fed to the panel cover its folder and rows.
@@ -394,14 +490,35 @@ impl Presenter {
         {
             return None;
         }
+        let local = self
+            .drag_drop
+            .lifecycle
+            .active()
+            .filter(|g| g.source.pane == pane.index());
         let Some((row, identity)) = row else {
-            return Some(InternalDropDestination::PaneRoot { pane, navigation });
+            return local
+                .is_none()
+                .then_some(InternalDropDestination::PaneRoot { pane, navigation });
         };
         if row < p.parent_offset() {
             // The `..` row: drop into the shown native folder's parent.
             return p
                 .native_parent_drop()
                 .then_some(InternalDropDestination::PanelParent { pane, navigation });
+        }
+        // The source panel's current folder would be a no-op. Only offer a
+        // different folder outside the dragged group. The backend checks
+        // native identities and ancestry independently on hover and release.
+        if let Some(gesture) = local {
+            let source = self.drag_drop.origins.get(&DragId(gesture.id))?.row;
+            let target = p.display_entry(row - p.parent_offset())?;
+            if row == source || target.kind != EntryKind::Directory {
+                return None;
+            }
+            let dragged = p.display_entry(source.checked_sub(p.parent_offset())?)?;
+            if p.selection_visible(target) && p.selection_visible(dragged) {
+                return None;
+            }
         }
         if let Some(view) = p.tree_view() {
             let row = row
@@ -436,6 +553,13 @@ impl Presenter {
         }
     }
 
+    pub(crate) fn dragging_archive(&self) -> bool {
+        self.drag_drop
+            .lifecycle
+            .active()
+            .is_some_and(|gesture| self.archive_drag(DragId(gesture.id)).is_some())
+    }
+
     pub(crate) fn drag_native_ready(&self) -> Option<DragId> {
         self.drag_drop
             .lifecycle
@@ -445,6 +569,11 @@ impl Presenter {
                     && self.drag_drop.pointer_down
                     && self.drag_drop.supported == Some(true)
                     && !self.drag_drop.gesture_fallback
+                    && self.drag_stamp(if gesture.source.pane == 0 {
+                        PaneId::Left
+                    } else {
+                        PaneId::Right
+                    }) == gesture.source
             })
             .map(|gesture| DragId(gesture.id))
     }
@@ -864,10 +993,15 @@ impl Presenter {
                     } else {
                         PaneId::Right
                     };
+                    if source.feed.is_some() && self.drag_stamp(pane) == source {
+                        self.refresh_feed(pane);
+                        self.flush_feed_projections(send);
+                    }
                     self.refresh_if_changed(pane, NavigationId(source.navigation), send);
                 }
             }
             DragDropEvent::DropAccepted {
+                confirm_move,
                 drag,
                 token,
                 pane,
@@ -880,9 +1014,7 @@ impl Presenter {
                     return None;
                 }
                 self.drag_drop.last_drop_token = token.0;
-                let origins = drag
-                    .and_then(|drag| self.drag_drop.origins.remove(&drag))
-                    .map(|origin| origin.capture);
+                let origin = drag.and_then(|drag| self.drag_drop.origins.remove(&drag));
                 let next = self.operations.next_id.checked_add(1);
                 if self.operations.closing
                     || self.drag_drop.closed
@@ -892,16 +1024,25 @@ impl Presenter {
                     // covered the panel's folder.
                     || self.feed(pane).is_some()
                     || self.drag_drop.accepted.len() >= 32
-                    || (drag.is_some() && origins.is_none())
+                    || (drag.is_some() && origin.is_none())
                 {
                     self.drag_drop.rejected.push_back(token);
-                    self.retired.push(Box::new(origins));
+                    self.retired.push(Box::new(origin));
+                } else if self.show_drop_dialog(origin.as_ref(), confirm_move) {
+                    self.open_drop_draft(
+                        token,
+                        origin,
+                        item_count,
+                        (*destination).clone(),
+                        intent,
+                        send,
+                    );
                 } else if let Some(next) = next {
                     let id = OperationId(next);
                     let verification = verification.unwrap_or_else(|| self.transfer_verification());
                     self.operations.next_id = id.0;
-                    if let Some(origins) = origins {
-                        self.track_captured_copy_selection(id, origins);
+                    if let Some(origin) = origin {
+                        self.track_captured_copy_selection(id, origin.capture);
                     } else {
                         self.track_copy_selection(id);
                     }
@@ -920,7 +1061,7 @@ impl Presenter {
                         .confirm(format!("{action} queued. See Jobs for details."));
                 } else {
                     self.drag_drop.rejected.push_back(token);
-                    self.retired.push(Box::new(origins));
+                    self.retired.push(Box::new(origin));
                 }
             }
             DragDropEvent::Failed { id, error } => {
@@ -984,6 +1125,7 @@ mod ownership_tests {
         };
         p.apply_with_sender(
             Event::DragDrop(DragDropEvent::DropAccepted {
+                confirm_move: false,
                 drag: None,
                 token,
                 pane: PaneId::Right,

@@ -10,6 +10,8 @@ use std::{
     os::fd::AsRawFd,
 };
 
+#[path = "transfer_copy_sync.rs"]
+mod copy_sync;
 #[path = "transfer_link_stage.rs"]
 mod link_stage;
 #[cfg(test)]
@@ -27,8 +29,8 @@ const RECOVERY_PARENT: &str = "Private recovery requires a parent that other use
 const COPY_PARENT: &str = "Copy creates folders only inside a parent that other users cannot change: owned by you or root, and sticky or writable only by you and your private group.";
 
 /// The mode a copy publishes, as `cp` without `-p` gives it: the source's read, write
-/// and execute bits for user, group and other, masked by the process umask. Setuid,
-/// setgid and sticky are never copied.
+/// and execute bits for user, group and other, masked by the process umask.
+/// Group inheritance on a directory is handled separately.
 fn published_mode(source: u32) -> u32 {
     source & 0o777 & !process_umask()
 }
@@ -113,6 +115,7 @@ pub(super) struct Directory {
     /// Created by this provider as a copied folder: only such a folder later takes
     /// the source folder's permissions.
     copied: bool,
+    copy_dirty: Option<Arc<std::sync::atomic::AtomicBool>>,
 }
 impl Directory {
     pub(in crate::transfer) fn namespace_reserve_file(
@@ -209,10 +212,15 @@ impl Directory {
             namespace,
             link_mount: None,
             copied: false,
+            copy_dirty: None,
         })
     }
 }
 impl TransferDirectory for Directory {
+    fn begin_copy_batch(&self) -> Option<midnight_core::TransferCopyBatch> {
+        copy_sync::begin(self)
+    }
+
     fn native_child_namespace_scope(
         &self,
         name: &OsStr,
@@ -259,6 +267,22 @@ impl TransferDirectory for Directory {
         cancel: &Cancellation,
     ) -> Result<(), FsError> {
         self.admit_link_representation(representation, cancel)
+    }
+    fn plan_link(
+        &self,
+        representation: &midnight_core::TransferLinkRepresentation,
+        cancel: &Cancellation,
+    ) -> Result<midnight_core::TransferLinkPlan, FsError> {
+        self.admit_link(representation, cancel)?;
+        Ok(midnight_core::TransferLinkPlan {
+            representation: match representation.linux_fifo_mode() {
+                Some(mode) => {
+                    midnight_core::TransferLinkRepresentation::linux_fifo(published_mode(mode))
+                }
+                None => representation.clone(),
+            },
+            note: None,
+        })
     }
     fn stage_link(
         &self,
@@ -420,24 +444,14 @@ impl TransferDirectory for Directory {
         unix_mode: u32,
         cancel: &Cancellation,
     ) -> Result<(), FsError> {
-        checked(cancel, &self.path)?;
-        // Only a folder this copy created; a merged existing folder keeps its mode.
-        if !self.copied {
-            return Ok(());
-        }
-        // A set-group-ID bit the new folder inherited from its parent stays, as with
-        // `mkdir`: it comes from the destination, not from the source.
-        let inherited = self
-            .file
-            .metadata()
-            .map_err(|e| error(&self.path, e))?
-            .mode()
-            & 0o2000;
-        rustix::fs::fchmod(
-            &*self.file,
-            Mode::from_raw_mode(published_mode(unix_mode) | inherited),
-        )
-        .map_err(|e| error(&self.path, e.into()))
+        self.publish_folder_mode(unix_mode, 0, cancel)
+    }
+    fn set_archive_permissions(
+        &self,
+        unix_mode: u32,
+        cancel: &Cancellation,
+    ) -> Result<(), FsError> {
+        self.publish_folder_mode(unix_mode, unix_mode & 0o2000, cancel)
     }
     fn apply_preserved_metadata(
         &self,
@@ -451,15 +465,9 @@ impl TransferDirectory for Directory {
                 "only a folder this copy created takes its source's times and permissions",
             ));
         }
-        // As `set_published_permissions`: a set-group-ID bit the new folder inherited from
-        // its parent comes from the destination, and stays.
-        let inherited = self
-            .file
-            .metadata()
-            .map_err(|e| error(&self.path, e))?
-            .mode()
-            & 0o2000;
-        apply_metadata(&self.file, &self.path, metadata, inherited)
+        // Keep group inheritance from the parent or archive when restoring
+        // the unmasked ordinary mode after staging has finished.
+        apply_metadata(&self.file, &self.path, metadata, self.group_inheritance()?)
     }
     fn stage_file(&self, cancel: &Cancellation) -> Result<Box<dyn StagedTransferFile>, FsError> {
         self.make_stage(false, cancel)
@@ -476,6 +484,39 @@ impl TransferDirectory for Directory {
     }
 }
 impl Directory {
+    fn group_inheritance(&self) -> Result<u32, FsError> {
+        self.file
+            .metadata()
+            .map(|stat| stat.mode() & 0o2000)
+            .map_err(|e| error(&self.path, e))
+    }
+
+    fn publish_folder_mode(
+        &self,
+        mode: u32,
+        archive_setgid: u32,
+        cancel: &Cancellation,
+    ) -> Result<(), FsError> {
+        checked(cancel, &self.path)?;
+        if !self.copied {
+            return Ok(());
+        }
+        let setgid = self.group_inheritance()? | archive_setgid;
+        rustix::fs::fchmod(
+            &*self.file,
+            Mode::from_raw_mode(published_mode(mode) | setgid),
+        )
+        .map_err(|e| error(&self.path, e.into()))?;
+        // Linux can silently clear setgid when the owner is outside the group.
+        if archive_setgid != 0 && self.group_inheritance()? == 0 {
+            return Err(unsupported(
+                &self.path,
+                "The extracted folder could not keep its setgid bit.",
+            ));
+        }
+        Ok(())
+    }
+
     fn make_stage(
         &self,
         metadata: bool,
@@ -679,6 +720,13 @@ impl StagedTransferFile for Stage {
                 &self.directory.path,
             )?;
         }
+        // Consent can arrive after the initial sync step (a late conflict).
+        if self.directory.copy_dirty.is_some() {
+            checked(cancel, &self.directory.path)?;
+            self.file()
+                .and_then(File::sync_all)
+                .map_err(|e| error(&self.directory.path, e))?;
+        }
         self.replace(name, cancel, || {})
     }
     fn prepare_writeback(&self, cancel: &Cancellation) -> Result<bool, FsError> {
@@ -689,6 +737,9 @@ impl StagedTransferFile for Stage {
 
     fn sync(&mut self, cancel: &Cancellation) -> Result<(), FsError> {
         checked(cancel, &self.directory.path)?;
+        if self.directory.copy_dirty.is_some() {
+            return Ok(());
+        }
         self.file()
             .and_then(File::sync_all)
             .map_err(|e| error(&self.directory.path, e))
@@ -713,6 +764,11 @@ impl StagedTransferFile for Stage {
         name: &OsStr,
         cancel: &Cancellation,
     ) -> Result<midnight_core::TransferCopyPublication, FsError> {
+        if self.directory.copy_dirty.is_some() {
+            return self
+                .publish_no_replace(name, cancel)
+                .map(midnight_core::TransferCopyPublication::Finished);
+        }
         let path = namespace::change(cancel, |mut change| {
             self.link_no_replace_in(name, cancel, &mut change)
         })?;
@@ -798,6 +854,9 @@ impl Directory {
                 directory.link_mount = self.link_mount.clone();
             }
             directory.copied = purpose == NewDirectory::Copy;
+            if directory.copied && self.defer_copy_sync() {
+                directory.copy_dirty = self.copy_dirty.clone();
+            }
             Ok(directory)
         })();
         adopted.map_err(|mut failure| {
@@ -850,6 +909,9 @@ impl Stage {
         change: &mut namespace::Change<'_>,
     ) -> Result<TransferPublication, FsError> {
         let path = self.link_no_replace_in(name, cancel, change)?;
+        if self.directory.defer_copy_sync() {
+            return Ok(TransferPublication::Published(path));
+        }
         match sync_folder(&self.directory.file, &self.directory.path) {
             Ok(()) => Ok(TransferPublication::Published(path)),
             Err(failure) => Ok(TransferPublication::PublishedDurabilityUnconfirmed {

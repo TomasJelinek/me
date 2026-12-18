@@ -215,7 +215,7 @@ saves to the current location; it never changes the old file.
   at most 4 MiB. A leading UTF-8 byte order mark, as some text editors add, is
   ignored.
 - `version` is the number of the settings schema. This version reads schema
-  versions 1 to 55. Saves and exports use the lowest version that can hold the
+  versions 1 to 56. Saves and exports use the lowest version that can hold the
   settings, at least 10.
 - The other top-level fields belong to that schema version
   ([Top-level fields](#top-level-fields)). A field that the version does not define
@@ -233,7 +233,7 @@ folder ([update-state.json](developer/updates.md#update-statejson)).
 
 ### Recent schema versions
 
-Schemas 34 through 44 and 46 through 55 each require at least one of the fields
+Schemas 34 through 44 and 46 through 56 each require at least one of the fields
 they introduced. Schema 45 and later require both theme choices. An omitted
 optional field uses its default, including in files that predate the field.
 
@@ -264,6 +264,7 @@ optional field uses its default, including in files that predate the field.
 | 53 | `striped_rows`; also a `thumbnail_size` the slider adds | **Options › Appearance › Shade every other row** (`false`); a thumbnail size other than 48, 64, 72, 96, 128, 192 or 256 | the rows are plain; or the size is one of the new steps | every other row shaded; the earlier sizes are kept in their older schema |
 | 54 | `review_metadata_changes` | Skip the review page in **Attributes, times and case** (`false`) | review is disabled | review is enabled |
 | 55 | `keep_replaced_files` | **Options › General › Disk operations › Keep replaced files for recovery** (`true`) | recovery is enabled | recovery is off |
+| 56 | `drop_confirmation` | **Options › General › Drag and drop › Ask before copying or moving** (`"never"` or `"always"`) | the user chose Never or Always | For moves to another drive or network folder |
 
 The former per-dialog "Preserve exact modified time" choice was never saved, so
 schema 43 migrates nothing else ([transfer options](developer/transfer-options.md)).
@@ -279,7 +280,7 @@ explicit choices keep them, including Pencil Lead and Letterhead.
 
 | Field | JSON type | Since | Presence | Meaning |
 | --- | --- | --- | --- | --- |
-| `version` | number | 1 | required | Settings schema, 1 to 55. |
+| `version` | number | 1 | required | Settings schema, 1 to 56. |
 | `density` | string | 1 | required | Spacing: `"desktop"` or `"touch"`. |
 | `windows_shell` | string | 1 | optional | Windows terminal shell: `"powershell"` (default) or `"cmd"`. |
 | `theme` | string | 1 | required in 1 to 44, absent from 45 | The single palette of earlier schemas; written as `"blue"`. It reads as the default palettes. |
@@ -312,7 +313,7 @@ explicit choices keep them, including Pencil Lead and Letterhead.
 | `copy_checksum_verification` | boolean | 28 | required | `true`: full SHA-256 copy verification (default); `false`: length and three 64 KiB samples. Remembers the last choice in the initial transfer dialog. |
 | `panel_filter_history` | array of [filter records](#filter-records) | 30 | required | Up to 100 applied filters, newest first. |
 | `disk_io_concurrency` | `{"mode": "automatic"}` or `{"mode": "manual", "limit": <number>}` | 31 | required from 32 | Disk I/O concurrency. |
-| fields of schemas 33 to 55 | | 33 | see [Recent schema versions](#recent-schema-versions) | |
+| fields of schemas 33 to 56 | | 33 | see [Recent schema versions](#recent-schema-versions) | |
 
 ### Paths
 

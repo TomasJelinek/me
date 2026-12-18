@@ -1,6 +1,6 @@
 //! Panel scrolling since cd0b3235, with native wheel input through the panels' acceptance
 //! seam since 4c8c17a6 (decision A1). The rows cut at the list's edges are drawn in every
-//! sampled frame of a wheel gesture; Detailed and Brief come to rest on a whole row;
+//! sampled frame of a wheel gesture; Detailed settles on a row and Brief moves horizontally.
 //! Thumbnails keeps its exact offset, and a click on its cut top row selects that row; a
 //! Brief list scrolled past its cursor takes the keyboard back with a click; every
 //! navigation key brings a cursor scrolled out of view back, also when it does not move
@@ -40,7 +40,7 @@ pub fn scenarios() -> Vec<Scenario> {
         name: "panels_scrolling",
         isolation: crate::Isolation::Parallel,
         area: "panels",
-        summary: "Panel scrolling: a row cut at the list's top drawn in every frame of a wheel gesture, Detailed and Brief resting on a whole row, Thumbnails keeping its offset and a click on its cut top row, a click focusing a Brief list scrolled past its cursor, Home/Up/End/Down revealing an unmoved cursor (P-7); native notches through the seam: the rows nearest the notch for 1, 3 and 6 lines and one screen, gliding, from a cut Thumbnails offset to a band boundary, and with less motion or Scrolling glide Off at once; the exact rest and glide times (H1) SKIP.",
+        summary: "Panel scrolling: a row cut at the list's top drawn in every frame of a wheel gesture, Detailed resting on a whole row, Brief scrolling horizontally, Thumbnails keeping its offset and a click on its cut top row, a click focusing a Brief list scrolled past its cursor, Home/Up/End/Down revealing an unmoved cursor (P-7); native notches through the seam: the rows nearest the notch for 1, 3 and 6 lines and one screen, gliding, from a cut Thumbnails offset to a band boundary, and with less motion or Scrolling glide Off at once; the exact rest and glide times (H1) SKIP.",
         run: scrolling,
         timeout: Duration::from_secs(5 * 60),
     }]
@@ -657,7 +657,7 @@ pub fn scrolling(context: &mut Context) -> Result<(), String> {
         &mut failures,
     )?;
     reduced_motion(&mut app, context, &mut failures)?;
-    // Brief scrolls down its columns page by page and settles on rows too.
+    // Brief scrolls horizontally through one continuous sequence of columns.
     panel::focus_list(&mut app, LEFT)?;
     ps::physical(&mut app, "Digit2", false, true, false);
     if !ps::wait(&mut app, Duration::from_secs(5), |app| {
@@ -665,15 +665,32 @@ pub fn scrolling(context: &mut Context) -> Result<(), String> {
     }) {
         failures.push("Alt+2 did not switch to Brief".into());
     } else {
-        settles(&mut app, context, "Brief", 1.5, fill, &mut failures)?;
+        input::key(app.slint(), Key::Home);
+        let start = panel::wait_rested(&mut app, LEFT)?;
+        panel::wheel_at(&mut app, start.center(), -120.0);
+        let scrolled = panel::wait_rested(&mut app, LEFT)?;
+        if scrolled.content_x >= start.content_x || scrolled.content_y != 0.0 {
+            failures.push(format!(
+                "Brief wheel did not move horizontally: {scrolled:?}"
+            ));
+        }
+        panel::notch_at(&mut app, scrolled.center(), -1.0)?;
+        let after = panel::wait_rested(&mut app, LEFT)?;
+        if after.content_x >= scrolled.content_x || after.content_y != 0.0 {
+            failures.push(format!(
+                "Brief native notch did not move horizontally: {after:?}"
+            ));
+        }
+        app.screenshot(context, "brief-scrolled", "Brief scrolled sideways");
         brief_scrolled_away(&mut app, &mut failures)?;
-        notches(
-            &mut app,
-            context,
-            "Brief",
-            &[WheelSetting::default()],
-            &mut failures,
-        )?;
+        input::key(app.slint(), Key::End);
+        let end = panel::wait_rested(&mut app, LEFT)?;
+        if end.visible_row(end.rows - 1).is_none() || end.content_y != 0.0 {
+            failures.push(format!(
+                "Brief End did not reveal the final column: {end:?}"
+            ));
+        }
+        input::key(app.slint(), Key::Home);
     }
     thumbnails(&mut app, context, fill, &mut failures)?;
     context.note(
@@ -699,8 +716,8 @@ fn brief_scrolled_away(app: &mut App, failures: &mut Vec<String>) -> Result<(), 
     let cursor = usize::try_from(app.cursor(LEFT)).map_err(|_| "no cursor row in Brief")?;
     if list.visible_row(cursor).is_some() {
         failures.push(format!(
-            "Brief: the cursor row {cursor} is still in view at content y {:.1}",
-            list.content_y
+            "Brief: the cursor row {cursor} is still in view at content x {:.1}",
+            list.content_x
         ));
         return Ok(());
     }

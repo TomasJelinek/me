@@ -14,6 +14,31 @@ impl Presenter {
     /// few seconds after a drag from the panel was released too soon, a note leads,
     /// as one does while the panel does not show a file that the path bar named.
     pub(crate) fn panel_details(&self, pane: PaneId) -> Vec<PanelDetail> {
+        if let Some(feed) = self.feed(pane) {
+            let status = crate::find_windows::feed::status(feed, self);
+            let mut fields = vec![(
+                "Results",
+                status.lines().last().unwrap_or_default().to_owned(),
+            )];
+            if let Some(entry) = feed.focused() {
+                fields.insert(0, ("Name", entry.display_name.clone()));
+                if let Some(folder) = entry.path.parent() {
+                    fields.push(("Folder", folder.to_string_lossy().into_owned()));
+                }
+            }
+            return fields
+                .into_iter()
+                .map(|(label, value)| PanelDetail {
+                    identity: format!(
+                        "results:{}:{}:{label}:{value}",
+                        feed.rows_serial, feed.cursor
+                    ),
+                    label,
+                    value,
+                    explanation: status.clone(),
+                })
+                .collect();
+        }
         let mut details = self.focus_details(pane);
         if let Some(note) = self.quick_drag_note(pane) {
             details.insert(0, note);

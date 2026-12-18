@@ -1,11 +1,11 @@
-//! Feed to panel in depth: the results become a list over the panel that opened the
-//! Find, in the Find window's order, with its title and status; the cursor keys,
-//! Insert, Space, the bulk selection keys (each with its configured meaning, as in a
-//! panel), keypad *, Ctrl+click and Shift+click, Alt+Up/Down between marks; Enter and a
-//! double click go to a file or open a folder; Backspace, Back to folder, Alt+Left,
+//! Feed to panel opens a virtual folder in the originating panel with Find's
+//! ordering and selection. Check the three layouts, quick search, cursor, marks,
+//! bulk selection, keypad *, Ctrl+click, Shift+click and Alt+Up/Down between marks.
+//! Enter and double click open items. Show in other panel reveals their location.
+//! Backspace, Back to folder, Alt+Left,
 //! Ctrl+Backspace and Ctrl+G leave the list (the folder underneath unchanged), Tab keeps
 //! it; F3, Alt+F3 and F4 act on the focused file and explain a folder; F5 copies, F6
-//! moves (the list keeps the old row), F8 only asks, Shift+F8 deletes a marked folder
+//! moves (the old row disappears), F8 only asks, Shift+F8 deletes a marked folder
 //! with the result inside it; Alt+Enter summarizes the marks; the actions that need one
 //! folder (create folder or file, paste, Compare directories) are refused by key,
 //! toolbar, function bar and main menu, explained, with the folder underneath untouched;
@@ -48,6 +48,7 @@ use std::{
 };
 
 const LEFT: PaneId = PaneId::Left;
+const RIGHT: PaneId = PaneId::Right;
 const REFUSED: &str = "Not available in search results";
 /// The custom command on the toolbar (its button is labelled with its name).
 const COMMAND: &str = "Feed marker";
@@ -237,8 +238,8 @@ fn mask_folders(app: &mut App, folders: bool) -> Result<(), String> {
     }
     super::files_selection::apply_mask(app, "*.no-such-extension", folders)?;
     key(app, &[], Key::Tab);
-    // A fed list takes the keyboard in place of its panel's file list.
-    let feed = app.window.get_feed_focused_pane();
+    // The result folder uses the panel keyboard.
+    let feed = app.window.get_focused_pane();
     if feed != LEFT.index() as i32 || !feed_view(app, LEFT).open {
         return Err(format!(
             "Tab back focused pane {} (fed list {feed}); the left panel's results open: {}",
@@ -284,6 +285,7 @@ pub fn feed_panel(context: &mut Context) -> Result<(), String> {
     let mut config = Config::new(&setup.root, &setup.target);
     config.settings = Some(store);
     config.editor = true;
+    config.desktop = true; // Record file opens without launching external applications.
     config.user_commands = true;
     // Ctrl+C and Ctrl+X in the list reach the in-process clipboard.
     config.clipboard = true;
@@ -310,7 +312,7 @@ pub fn feed_panel(context: &mut Context) -> Result<(), String> {
     findings.check("putting the panel back", between(&mut app, &setup.root));
     findings.check("leaving the list", leaving(&mut app, &setup));
     findings.check("putting the panel back", between(&mut app, &setup.root));
-    findings.check("going to results", going(&mut app, &setup));
+    findings.check("going to results", going(&mut app, &setup, context));
     findings.check("putting the panel back", between(&mut app, &setup.root));
     findings.check("file operations", operations(&mut app, context, &setup));
     findings.check("putting the panel back", between(&mut app, &setup.root));
@@ -336,7 +338,7 @@ fn list(app: &mut App, context: &mut Context, setup: &Setup) -> Result<(), Strin
     let view = feed_view(app, LEFT);
     let title = format!("Search results (6) · {}", setup.root.display());
     // The focused result's facts on the first line, the counts on the second.
-    let status = "0 of 6 selected · Enter: go to file · Backspace: back to folder";
+    let status = "0 of 6 selected · Enter: open · Backspace: back to folder";
     if view.title.as_str() != title
         || !focused_line(&view.status).starts_with("sub · <DIR> · ")
         || counts_line(&view.status) != status
@@ -398,7 +400,30 @@ fn list(app: &mut App, context: &mut Context, setup: &Setup) -> Result<(), Strin
             ));
         }
     }
-    // Alt+Right (forward) and Ctrl+R (refresh) do nothing in the list.
+    for (mode, name) in [(1, "brief"), (2, "thumbnails"), (0, "detailed")] {
+        app.window.invoke_change_view_mode(0, mode);
+        app.settle();
+        if app.window.get_left_view_mode() != mode || feed_names(app, LEFT) != ORDER {
+            return Err(format!(
+                "switching to {name} lost the results or their order"
+            ));
+        }
+        if mode != 0 {
+            app.screenshot(context, name, &format!("Search results in {name} view"));
+        }
+    }
+    app.window.invoke_focus_files();
+    key(app, &[], "g");
+    app.until("quick search in results", |app| {
+        app.window.get_left_search_count() == 1
+            && feed_cursor(app, LEFT).as_deref() == Some("g.txt")
+    });
+    key(app, &[], Key::Escape);
+    app.until("quick search cleared", |app| {
+        app.window.get_left_search_query().is_empty() && !app.window.get_left_search_pending()
+    });
+    key(app, &[], Key::Home);
+    // Forward leaves this temporary view in place. Refresh retains existing matches.
     for (modifiers, text, how) in [
         (
             &[Key::Alt][..],
@@ -744,7 +769,7 @@ fn close_action(app: &mut App) {
         app.idle(Duration::from_millis(150));
     }
     panel::wait_input(app);
-    if feed_view(app, LEFT).open && app.window.get_feed_focused_pane() != LEFT.index() as i32 {
+    if feed_view(app, LEFT).open && app.window.get_focused_pane() != LEFT.index() as i32 {
         let _ = panel::focus_list(app, LEFT);
     }
 }
@@ -1210,8 +1235,8 @@ fn leaving(app: &mut App, setup: &Setup) -> Result<(), String> {
     Ok(())
 }
 
-/// Enter and a double click go to a file (cursor on it) or open a folder.
-fn going(app: &mut App, setup: &Setup) -> Result<(), String> {
+/// Go to file reveals its folder. Enter and double click open folder results.
+fn going(app: &mut App, setup: &Setup, context: &mut Context) -> Result<(), String> {
     let root = &setup.root;
     feed(app, LEFT, &ASCENDING, false)?;
     let index = feed_names(app, LEFT)
@@ -1222,13 +1247,46 @@ fn going(app: &mut App, setup: &Setup) -> Result<(), String> {
     for _ in 0..index {
         key(app, &[], Key::DownArrow);
     }
-    key(app, &[], Key::Return);
+    let path = root.join("src").join("d.txt");
+    let before = app.launches.all().len();
+    let (x, y, w, h) = find::feed_row_rect(app, "d.txt").ok_or("d.txt is not shown")?;
+    input::double_click_at(
+        app.slint(),
+        LogicalPosition::new(x + w.min(120.0) / 2.0, y + h / 2.0),
+    );
+    app.until("the file's desktop association", |app| {
+        app.launches.all().len() > before
+    });
+    if !matches!(&app.launches.all()[before..], [crate::launches::Launch::Open(opened)] if *opened == path)
+        || !feed_view(app, LEFT).open
+    {
+        return Err("double-click must open the original file and keep its results".into());
+    }
+    input::click_button(app.slint(), "Show in other panel")?;
+    find::wait_cursor(app, RIGHT, &root.join("src"), "d.txt");
+    app.screenshot(
+        context,
+        "other-panel",
+        "Show in other panel keeps the results open",
+    );
+    if !feed_view(app, LEFT).open || feed_cursor(app, LEFT).as_deref() != Some("d.txt") {
+        return Err("showing d.txt in the other panel changed the results".into());
+    }
+    panel::focus_list(app, RIGHT)?;
+    input::chord(app.slint(), &[Key::Alt], Key::LeftArrow);
+    panel::wait_location(app, RIGHT, &setup.target);
+    panel::focus_list(app, LEFT)?;
+    input::click_button(app.slint(), "Go to file")?;
     find::wait_cursor(app, LEFT, &root.join("src"), "d.txt");
     if feed_view(app, LEFT).open {
-        return Err("Enter on a file kept the list".into());
+        return Err("Go to file kept the list".into());
     }
     panel::focus_list(app, LEFT)?;
     input::key(app.slint(), Key::Backspace);
+    app.until("Backspace returns to the results", |app| {
+        feed_view(app, LEFT).open
+    });
+    leave_list(app)?;
     panel::wait_location(app, LEFT, root);
     feed(app, LEFT, &ASCENDING, false)?;
     let index = feed_names(app, LEFT)
@@ -1250,7 +1308,7 @@ fn going(app: &mut App, setup: &Setup) -> Result<(), String> {
     input::replace_text(app.slint(), &back.display().to_string());
     input::key(app.slint(), Key::Return);
     panel::wait_location(app, LEFT, &back);
-    // Ctrl+PageDown (enter folder) goes to the focused result as Enter does.
+    // Ctrl+PageDown reveals a file in its folder.
     feed(app, LEFT, &ASCENDING, false)?;
     let index = feed_names(app, LEFT)
         .iter()
@@ -1264,21 +1322,49 @@ fn going(app: &mut App, setup: &Setup) -> Result<(), String> {
     find::wait_cursor(app, LEFT, &root.join("docs"), "b.txt");
     panel::focus_list(app, LEFT)?;
     input::key(app.slint(), Key::Backspace);
+    app.until("Backspace returns to the results", |app| {
+        feed_view(app, LEFT).open
+    });
+    leave_list(app)?;
     panel::wait_location(app, LEFT, root);
     feed(app, LEFT, &ASCENDING, false)?;
-    let (x, y, w, h) = find::feed_row_rect(app, "a.txt").ok_or("the a.txt row is not shown")?;
+    key(app, &[], Key::Insert);
+    let marks = feed_marked(app, LEFT);
+    let (x, y, w, h) = find::feed_row_rect(app, "sub").ok_or("the sub row is not shown")?;
     input::double_click_at(
         app.slint(),
         LogicalPosition::new(x + w.min(120.0) / 2.0, y + h / 2.0),
     );
-    find::wait_cursor(app, LEFT, &root.join("docs"), "a.txt");
+    panel::wait_location(app, LEFT, &root.join("src/sub"));
     panel::focus_list(app, LEFT)?;
-    input::key(app.slint(), Key::Backspace);
+    input::chord(app.slint(), &[Key::Alt], Key::LeftArrow);
+    app.until("Back from the opened result", |app| {
+        feed_view(app, LEFT).open
+    });
+    if feed_cursor(app, LEFT).as_deref() != Some("sub")
+        || marks.is_empty()
+        || feed_marked(app, LEFT) != marks
+    {
+        return Err("Back did not restore the folder result and its selection".into());
+    }
+    app.screenshot(
+        context,
+        "back-to-results",
+        "Back returns to the same selection and folder result",
+    );
+    key(app, &[Key::Alt], Key::RightArrow);
+    panel::wait_location(app, LEFT, &root.join("src/sub"));
+    panel::focus_list(app, LEFT)?;
+    key(app, &[], Key::Backspace);
+    app.until("Parent from the opened folder", |app| {
+        feed_view(app, LEFT).open
+    });
+    leave_list(app)?;
     panel::wait_location(app, LEFT, root);
     Ok(())
 }
 
-/// F5 copies the marked results, F6 moves the focused one (its row stays), F8 only
+/// F5 copies the marked results, F6 moves the focused one, F8 only
 /// asks, Shift+F8 deletes a marked folder and the result inside it.
 fn operations(app: &mut App, context: &mut Context, setup: &Setup) -> Result<(), String> {
     feed(app, LEFT, &ASCENDING, true)?;
@@ -1306,9 +1392,9 @@ fn operations(app: &mut App, context: &mut Context, setup: &Setup) -> Result<(),
     {
         return Err("F6 did not move f.txt".into());
     }
-    if !feed_names(app, LEFT).contains(&"f.txt".to_owned()) {
-        return Err("after F6 the list no longer shows the moved result".into());
-    }
+    app.until("the moved file to leave the search results", |app| {
+        !feed_names(app, LEFT).contains(&"f.txt".to_owned())
+    });
     // F8 asks for the Trash; Escape keeps the file.
     key(app, &[], Key::Home);
     key(app, &[], Key::End);
@@ -1354,7 +1440,7 @@ fn operations(app: &mut App, context: &mut Context, setup: &Setup) -> Result<(),
         !names.contains(&"sub".to_owned()) && !names.contains(&"g.txt".to_owned())
     });
     let left: Vec<String> = feed_names(app, LEFT);
-    if left != ["f.txt", "d.txt", "b.txt", "a.txt"] {
+    if left != ["d.txt", "b.txt", "a.txt"] {
         return Err(format!("after Shift+F8 the list shows {left:?}"));
     }
     key(app, &[], Key::Backspace);
@@ -1369,7 +1455,7 @@ fn leave_list(app: &mut App) -> Result<(), String> {
     if !feed_view(app, LEFT).open {
         return Ok(());
     }
-    if app.window.get_feed_focused_pane() != LEFT.index() as i32
+    if app.window.get_focused_pane() != LEFT.index() as i32
         && let Some(name) = feed_names(app, LEFT).first().cloned()
         && let Some((x, y, w, h)) = find::feed_row_rect(app, &name)
     {

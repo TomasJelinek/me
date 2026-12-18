@@ -6,6 +6,11 @@ pub(super) fn is_link_kind(kind: EntryKind) -> bool {
     matches!(kind, EntryKind::Symlink | EntryKind::DirectoryLink)
 }
 
+/// An Other entry still needs a positive FIFO proof before staging.
+pub(super) fn is_leaf_kind(kind: EntryKind) -> bool {
+    is_link_kind(kind) || kind == EntryKind::Other
+}
+
 pub(super) fn validate_options(
     path: &Path,
     status: &Status,
@@ -57,15 +62,8 @@ pub(super) fn admit_root(
     source.revalidate(cancel)?;
     match source.entry().item.kind {
         EntryKind::File | EntryKind::Directory => {}
-        EntryKind::Symlink | EntryKind::DirectoryLink => {
-            source.link_representation(cancel)?;
-        }
-        EntryKind::Other => {
-            return Err(error(
-                &source.entry().item.path,
-                io::ErrorKind::Unsupported,
-                "Preserving this native source kind is unsupported.",
-            ));
+        EntryKind::Symlink | EntryKind::DirectoryLink | EntryKind::Other => {
+            validate_native_leaf(source, cancel)?;
         }
     }
     Ok(())
@@ -517,19 +515,36 @@ impl Job {
     }
 
     pub(super) fn prepare_link(&mut self, work: &mut EntryWork) -> Result<Action, FsError> {
-        if !self.links.recreates_links() || self.move_work.is_some() || self.metadata.is_some() {
+        let source = work.source.as_ref().expect("unstarted link source");
+        // Extraction never follows a link. The archive source validates the target
+        // relative to the extraction root before supplying a native representation.
+        let archive =
+            source.virtual_identity().is_some() && copy_binding(source.as_ref()).is_none();
+        if !(archive || self.links.recreates_links())
+            || self.move_work.is_some()
+            || self.metadata.is_some()
+        {
             return Err(error(
                 &work.entry.item.path,
                 io::ErrorKind::Unsupported,
                 "Copying links requires explicit Copy-only link preservation.",
             ));
         }
-        let source = work.source.as_ref().expect("unstarted link source");
-        validate_native_source(source.as_ref())?;
+        let fifo = work.entry.item.kind == EntryKind::Other;
+        if archive && fifo {
+            return Err(error(
+                &work.shown,
+                io::ErrorKind::Unsupported,
+                "Cannot extract a special file.",
+            ));
+        }
         // Where no links are created at all (a network location, a drive that cannot
         // store them), each link is left out without a question, as the dialog said, and
         // the job details name it.
-        if let Some(reason) = work.destination.creates_no_links(&self.cancel)? {
+        if !fifo && let Some(reason) = work.destination.creates_no_links(&self.cancel)? {
+            if archive {
+                return Err(error(&work.shown, io::ErrorKind::Unsupported, &reason));
+            }
             self.progress.links_left_out = self.progress.links_left_out.saturating_add(1);
             self.progress.add_note(format!(
                 "{} was left out: {reason}.",
@@ -537,9 +552,25 @@ impl Job {
             ));
             return Ok(Action::Done);
         }
-        let representation = source.link_representation(&self.cancel)?;
+        let representation = if archive {
+            source.link_representation(&self.cancel)?
+        } else {
+            validate_native_leaf(source.as_ref(), &self.cancel)?
+        };
         let plan = work.destination.plan_link(&representation, &self.cancel)?;
-        let notes = self.link_notes(work, source.as_ref(), &representation, plan.note.as_deref());
+        let notes = if archive {
+            // In particular, never turn a relative target into an absolute junction.
+            if plan.representation != representation {
+                return Err(error(
+                    &work.shown,
+                    io::ErrorKind::Unsupported,
+                    "This destination cannot preserve the archive's symbolic link.",
+                ));
+            }
+            Vec::new()
+        } else {
+            self.link_notes(work, source.as_ref(), &representation, plan.note.as_deref())
+        };
         work.link = Some(LinkCopy::new(
             work.source.take().expect("retained link source"),
             representation,
@@ -560,6 +591,9 @@ impl Job {
         representation: &TransferLinkRepresentation,
         planned: Option<&str>,
     ) -> Vec<String> {
+        if representation.linux_fifo_mode().is_some() {
+            return Vec::new();
+        }
         let path = &work.entry.item.path;
         let (moved, items) = if self.move_work.is_some() {
             ("moved", "the moved items")

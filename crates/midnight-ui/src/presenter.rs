@@ -165,6 +165,8 @@ enum Reload {
 }
 
 struct Request {
+    from_results: Option<Box<find::feed::FeedPane>>,
+    results_fallback: Option<usize>,
     navigation: NavigationId,
     /// At most the original strict ancestors plus one OS-root attempt.
     fallback_remaining: Option<usize>,
@@ -309,7 +311,7 @@ pub(crate) struct Pane {
     pub(crate) volume_paths: HashMap<PathBuf, PathBuf>,
     streaming_index: HashMap<EntryId, usize>,
     pending: Option<Request>,
-    /// A current watch hint that waits for a gesture, a comparison or queue capacity.
+    /// Deferred watch hint.
     refresh_hint: bool,
     /// The newest watch status the backend reported for a view of this pane.
     watch_status: Option<(WatchedView, WatchStatus)>,
@@ -842,6 +844,9 @@ impl Presenter {
         send: &dyn Fn(Command) -> bool,
     ) {
         self.retire_network_sign_in(pane);
+        if mode == Reload::Navigate && self.finds.feeds[pane.index()].is_some() {
+            self.feed_close(pane);
+        }
         self.cancel_feed_build_for_pane(pane,Some("The panel navigated before its results were ready. Feed the current results again."));
         let p = &self.panes[pane.index()];
         let previous_view = p
@@ -947,6 +952,8 @@ impl Presenter {
                 .map(|e| e.path.clone())
         });
         p.pending = Some(Request {
+            from_results: None,
+            results_fallback: None,
             navigation,
             fallback_remaining: None,
             path,
@@ -1654,11 +1661,7 @@ impl Presenter {
                 {
                     p.volume_paths.insert(location.path.clone(), p.path.clone());
                 }
-                p.record_history(
-                    HistoryEntry::Native(p.path.clone()),
-                    request.history,
-                    &mut self.retired,
-                );
+                p.record_native_history(&mut request, &mut self.retired);
                 if request.keep_rows {
                     retain_listed_folder_sizes(&mut p.folder_sizes, &index, &mut self.retired);
                     // A folder the attempted scan never covered (created after it)
@@ -1718,6 +1721,7 @@ impl Presenter {
                     }
                 }
                 p.sort = p.committed_sort;
+                p.restore_results_after_failure(&mut request, &mut self.finds.feeds[pane.index()]);
                 self.retired.push(Box::new(request));
                 p.retire_stream(&mut self.retired);
                 p.loading = false;
@@ -1749,6 +1753,9 @@ impl Presenter {
     }
 
     pub(crate) fn up(&mut self, pane: PaneId, send: &dyn Fn(Command) -> bool) -> bool {
+        if self.panes[pane.index()].up_returns_to_results() {
+            return self.history(pane, -1, send);
+        }
         if self.panes[pane.index()].network.is_some()
             || self.panes[pane.index()].network_pending.is_some()
         {
@@ -1938,7 +1945,6 @@ impl Presenter {
             None => false,
         }
     }
-    /// Test shorthand for an unshifted [`Self::select_row_modified`].
     #[cfg(test)]
     pub(crate) fn select_row(
         &mut self,
@@ -2061,24 +2067,8 @@ impl Presenter {
         column: SortColumn,
         send: &dyn Fn(Command) -> bool,
     ) -> bool {
-        if let Some(feed) = self.feed(pane) {
-            // Find results keep their own orders: a file's type follows its extension,
-            // and the columns read only for shown rows do not order them.
-            let column = match column {
-                SortColumn::Name => FindSortColumn::Name,
-                SortColumn::Type | SortColumn::FileType => FindSortColumn::Extension,
-                SortColumn::Size => FindSortColumn::Size,
-                SortColumn::Modified => FindSortColumn::Modified,
-                SortColumn::Attributes | SortColumn::Created | SortColumn::LinkTarget => {
-                    return false;
-                }
-            };
-            let sort = FindSortSpec {
-                column,
-                descending: feed.projection.desired.sort.column == column
-                    && !feed.projection.desired.sort.descending,
-            };
-            return self.request_feed_sort(pane, sort, send);
+        if self.feed(pane).is_some() {
+            return self.sort_feed(pane, column, send);
         }
         let p = &self.panes[pane.index()];
         if p.tree_view().is_some() {

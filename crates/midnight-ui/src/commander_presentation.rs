@@ -236,7 +236,11 @@ pub(super) fn refresh(window: &MainWindow, presenter: &Presenter) {
         error: shown_text(&state.error),
     });
     let label = |slot: usize| -> SharedString {
-        let filter = &presenter.preferences.values.panel_filters[slot];
+        let filter = presenter
+            .feed(crate::pane(slot as i32))
+            .map_or(&presenter.preferences.values.panel_filters[slot], |feed| {
+                &feed.projection.desired.filter
+            });
         if !filter.enabled {
             return "".into();
         }

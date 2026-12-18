@@ -1,11 +1,10 @@
-//! Confirm up to two published files in the same archive destination together.
+//! Confirm archive publications in one folder when the provider has no job-wide sync.
 use super::*;
 
 pub(super) struct Pending {
     destination: Arc<dyn TransferDirectory>,
     directory_sync: Box<dyn TransferCopyDirectorySync>,
-    first: Published,
-    second: Option<Published>,
+    files: Vec<Published>,
 }
 
 struct Published {
@@ -20,7 +19,8 @@ impl Job {
     ) -> bool {
         self.is_archive_folder_copy()
             && self.archive_publication.as_ref().is_none_or(|pending| {
-                Arc::ptr_eq(&pending.destination, destination) && pending.second.is_none()
+                Arc::ptr_eq(&pending.destination, destination)
+                    && pending.files.len() < archive_lookahead::GROUP_FILES
             })
     }
 
@@ -34,23 +34,18 @@ impl Job {
             path,
             size: work.entry.item.metadata.size,
         };
-        let pair = if let Some(pending) = &mut self.archive_publication {
-            // Both links were made in the same held directory. Its first
-            // confirmation will sync both names after the last metadata change.
-            pending.second = Some(file);
-            true
-        } else {
-            self.archive_publication = Some(Pending {
-                destination: work.destination.clone(),
-                directory_sync,
-                first: file,
-                second: None,
-            });
-            false
-        };
+        // A single sync on the same held directory confirms all names after
+        // their metadata changes. Each file has already passed its own data sync.
+        let pending = self.archive_publication.get_or_insert_with(|| Pending {
+            destination: work.destination.clone(),
+            directory_sync,
+            files: Vec::new(),
+        });
+        pending.files.push(file);
+        let full = pending.files.len() == archive_lookahead::GROUP_FILES;
         self.note_uncarried(work);
         self.preserve_file(work);
-        if pair {
+        if full {
             self.confirm_archive_publication();
         }
     }
@@ -88,7 +83,7 @@ impl Job {
             return true;
         };
         let sync = pending.directory_sync.sync();
-        for published in std::iter::once(pending.first).chain(pending.second) {
+        for published in pending.files {
             self.progress.files_completed += 1;
             let accounting = self.account_published_bytes(published.size);
             if let Err(failure) = accounting {
@@ -134,8 +129,84 @@ mod tests {
     }
 
     #[test]
+    fn copy_sync_runs_once_after_verified_publication_even_on_cancellation() {
+        for cancelled in [false, true] {
+            for fail in [false, true] {
+                let folder = tempfile::tempdir().unwrap();
+                let destination = folder.path().join("target");
+                std::fs::create_dir(&destination).unwrap();
+                let paths = ["first", "second"].map(|name| folder.path().join(name));
+                for path in &paths {
+                    std::fs::write(path, b"verified").unwrap();
+                }
+                let cancel = Cancellation::default();
+                let request = CopyRequest {
+                    id: OperationId(1),
+                    destination: destination.clone(),
+                    start_policy: TransferStartPolicy::Immediate,
+                    verification: TransferVerification::FullSha256,
+                    clipboard: FileClipboard {
+                        paths: paths.into(),
+                        intent: FileClipboardIntent::Copy,
+                    },
+                };
+                let status = Arc::new(Mutex::new(CopyProgress::queued(
+                    request.id,
+                    destination.clone(),
+                    2,
+                    TransferIntent::Copy,
+                )));
+                let mut job = Job::prepare(
+                    request,
+                    &midnight_platform::LocalFileSystem::new(None),
+                    cancel.clone(),
+                    status,
+                )
+                .unwrap();
+                let called = Arc::new(AtomicBool::new(false));
+                job.copy_sync = Some(Box::new(Sync {
+                    called: called.clone(),
+                    fail,
+                }));
+                while matches!(job.step(), Step::Continue) {
+                    assert!(!called.load(Ordering::Relaxed));
+                    if cancelled && job.progress.files_completed == 1 {
+                        cancel.cancel();
+                    }
+                }
+                let count = if cancelled { 1 } else { 2 };
+                assert_eq!(job.progress.verified_bytes, count * 8);
+                assert_eq!(job.progress.files_completed, count);
+                assert!(!called.load(Ordering::Relaxed));
+                job.finish_in_place();
+                assert!(called.load(Ordering::Relaxed));
+                let progress = job.finish();
+                assert_eq!(progress.failed, u64::from(fail));
+                assert_eq!(
+                    progress.state,
+                    if cancelled {
+                        CopyOperationState::Cancelled
+                    } else if fail {
+                        CopyOperationState::CompletedWithErrors
+                    } else {
+                        CopyOperationState::Completed
+                    }
+                );
+                if fail {
+                    assert!(progress.message.contains("Durability is unconfirmed"));
+                }
+                assert_eq!(
+                    std::fs::read(destination.join("first")).unwrap(),
+                    b"verified"
+                );
+                assert_eq!(destination.join("second").exists(), !cancelled);
+            }
+        }
+    }
+
+    #[test]
     fn cancellation_confirms_the_published_file_and_reports_a_sync_failure() {
-        for (pair, fail) in [(false, false), (false, true), (true, false), (true, true)] {
+        for (count, fail) in [(1, false), (1, true), (16, false), (16, true)] {
             let folder = tempfile::tempdir().unwrap();
             let cancel = Cancellation::default();
             let progress = CopyProgress::queued(
@@ -154,18 +225,15 @@ mod tests {
             )
             .unwrap();
             let called = Arc::new(AtomicBool::new(false));
-            let path = folder.path().join("published");
-            let second_path = folder.path().join("sibling");
+            let path = |index: u64| folder.path().join(format!("published-{index}"));
             job.archive_publication = Some(Pending {
                 destination: job.destination.clone(),
-                first: Published {
-                    path: path.clone(),
-                    size: Some(7),
-                },
-                second: pair.then_some(Published {
-                    path: second_path.clone(),
-                    size: Some(5),
-                }),
+                files: (0..count)
+                    .map(|i| Published {
+                        path: path(i),
+                        size: Some(7),
+                    })
+                    .collect(),
                 directory_sync: Box::new(Sync {
                     called: called.clone(),
                     fail,
@@ -177,20 +245,15 @@ mod tests {
             assert!(matches!(job.steps(&AtomicBool::new(true)), Step::Done));
             assert!(called.load(Ordering::Relaxed));
             let progress = job.finish();
-            let published = 1 + u64::from(pair);
-            assert_eq!(progress.files_completed, published);
-            assert_eq!(progress.completed_bytes, 7 + 5 * u64::from(pair));
-            assert_eq!(progress.failed, published * u64::from(fail));
+            assert_eq!(progress.files_completed, count);
+            assert_eq!(progress.completed_bytes, 7 * count);
+            assert_eq!(progress.failed, count * u64::from(fail));
             if fail {
-                assert_eq!(progress.errors[0].path, path);
-                if pair {
-                    assert_eq!(progress.errors[1].path, second_path);
+                assert_eq!(progress.errors.len(), count as usize);
+                for (i, error) in progress.errors.iter().enumerate() {
+                    assert_eq!(error.path, path(i as u64));
+                    assert!(error.message.contains("durability is unconfirmed"));
                 }
-                assert!(
-                    progress.errors[0]
-                        .message
-                        .contains("durability is unconfirmed")
-                );
             }
         }
     }

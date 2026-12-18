@@ -27,17 +27,13 @@ fn a_child_that_cannot_be_moved_fails_alone() {
     let folder = temp.path().join("folder");
     fs::create_dir(&folder).unwrap();
     fs::write(folder.join("file"), b"file").unwrap();
-    rustix::fs::mkfifoat(
-        CWD,
-        folder.join("pipe"),
-        rustix::fs::Mode::RUSR | rustix::fs::Mode::WUSR,
-    )
-    .unwrap();
-    let Ok(Err(failure)) = child(&folder, "pipe") else {
-        panic!("a pipe is a failure of its own");
+    crate::transfer::create_test_socket(&folder);
+    let Ok(Err(failure)) = child(&folder, "socket") else {
+        panic!("a socket is a failure of its own");
     };
-    assert_eq!(failure.path, folder.join("pipe"));
+    assert_eq!(failure.path, folder.join("socket"));
     assert_eq!(failure.kind, io::ErrorKind::Unsupported, "{failure:?}");
+    assert!(failure.message.contains("socket"), "{failure:?}");
     assert!(matches!(child(&folder, "file"), Ok(Ok(_))));
 }
 

@@ -14,7 +14,7 @@
 use crate::{
     Context,
     app::{App, Config},
-    input, inspect,
+    files_support, input, inspect,
     options_support::SettingsStore,
     panel,
     scenarios::find_support::{
@@ -128,6 +128,8 @@ pub fn result_actions(context: &mut Context) -> Result<(), String> {
         context_menu(&mut app, context, &setup, &launched),
     );
     find::reset(&mut app);
+    findings.check("Delete confirmation", delete_confirmation(&mut app, &setup));
+    find::reset(&mut app);
     findings.check("Copy details", copy_details(&mut app));
     find::reset(&mut app);
     findings.check("sorting", sorting(&mut app, context, &setup));
@@ -189,6 +191,87 @@ fn search_act(app: &mut App) -> Result<Tool, String> {
     }
     find::wait_names(app, &window, &NAMES, "Name ascending")?;
     Ok(window)
+}
+
+/// The main window asks about the Find selection, including a file in a subfolder.
+fn delete_confirmation(app: &mut App, setup: &Setup) -> Result<(), String> {
+    let window = search_act(app)?;
+    select_result(app, &window, "alpha.txt", None)?;
+    click_result(app, &window, &[Key::Control], "epsilon.txt")?;
+    for (key, permanent) in [
+        (Some(Key::F8), false),
+        (Some(Key::Delete), false),
+        (None, false),
+        (Some(Key::F8), true),
+        (None, true),
+    ] {
+        let start = app.operations.len();
+        if let Some(key) = key {
+            if permanent {
+                input::chord(window.window(), &[Key::Shift], key);
+            } else {
+                input::key(window.window(), key);
+            }
+        } else {
+            tools::context_menu(app, window.window(), tools::MenuBy::ShiftF10)?;
+            let label = if permanent {
+                "Permanently delete (2)"
+            } else {
+                "Delete (2)"
+            };
+            tools::choose(app, window.window(), label)?;
+        }
+        files_support::wait_operation_dialog(app, "Delete from the Find results");
+        let dangerous = app.window.get_operation_dangerous();
+        input::key(app.slint(), Key::Escape);
+        let progress = files_support::wait_operation(app, start);
+        if permanent && !dangerous {
+            return Err("Expected the permanent deletion warning".into());
+        }
+        if progress.state != midnight_core::OperationState::Cancelled || progress.total != 2 {
+            return Err(format!(
+                "Expected to cancel deletion of two results, got {progress:?}"
+            ));
+        }
+        find::wait_names(app, &window, &NAMES, "unchanged results after cancellation")?;
+        for name in ["alpha.txt", "epsilon.txt"] {
+            if !act_path(setup, name).is_file() {
+                return Err(format!("Cancelling Delete removed {name}"));
+            }
+        }
+    }
+    // Confirm Shift+Delete only on an isolated file created for this check.
+    let name = "find-permanent-delete.tmp";
+    let path = setup.act.join(name);
+    tools::write_at(&path, b"temporary", SystemTime::now())?;
+    search(
+        app,
+        &window,
+        Query {
+            masks: name,
+            ..BASE
+        },
+    )?;
+    find::wait_names(app, &window, &[name], "temporary file for Shift+Delete")?;
+    select_result(app, &window, name, Some(&setup.act))?;
+    let start = app.operations.len();
+    input::chord(window.window(), &[Key::Shift], Key::Delete);
+    files_support::wait_operation_dialog(app, "Shift+Delete in Find");
+    if !app.window.get_operation_dangerous() {
+        input::key(app.slint(), Key::Escape);
+        return Err("Shift+Delete did not ask for permanent deletion".into());
+    }
+    input::key(app.slint(), Key::Return);
+    let progress = files_support::wait_operation(app, start);
+    files_support::operation_ok(&progress, "Shift+Delete in Find")?;
+    if path.exists() || progress.total != 1 {
+        return Err(format!(
+            "Expected to delete the temporary file, got {progress:?}"
+        ));
+    }
+    find::wait_names(app, &window, &[], "no results after permanent deletion")?;
+    find::close(app, &window);
+    Ok(())
 }
 
 /// Click the result `name`, with `modifiers` held (Ctrl, Shift or both).
@@ -451,7 +534,8 @@ fn multi_selection(
 }
 
 /// The results' context menu: Go to file, View, Edit, Open, Copy names, Copy full paths,
-/// Copy row details, Select all and Deselect all, its copies counting the selection; it
+/// Copy row details, Delete, Permanently delete, Select all and Deselect all.
+/// Copy and both delete actions show the count. The menu
 /// opens with Shift+F10, the Menu key and a right click, which first selects an
 /// unselected row alone; Escape closes only the menu; on a folder View, Edit and Open
 /// show the folder in the panel, as Go to file does; each entry does what it says.
@@ -475,6 +559,8 @@ fn context_menu(
             format!("Copy names{count}"),
             format!("Copy full paths{count}"),
             format!("Copy row details{count}"),
+            format!("Delete{count}"),
+            format!("Permanently delete{count}"),
             "Select all".to_owned(),
             "Deselect all".to_owned(),
         ]
@@ -500,7 +586,16 @@ fn context_menu(
     }
     // The shortcuts beside the entries.
     let texts = inspect::visible_texts(w);
-    for key in ["Enter", "F3", "F4", "Ctrl+C", "Ctrl+A", "Ctrl+D"] {
+    for key in [
+        "Enter",
+        "F3",
+        "F4",
+        "Ctrl+C",
+        "Delete / F8",
+        "Shift+Delete / Shift+F8",
+        "Ctrl+A",
+        "Ctrl+D",
+    ] {
         if !texts.iter().any(|text| text == key) {
             input::key(w, Key::Escape);
             app.settle();

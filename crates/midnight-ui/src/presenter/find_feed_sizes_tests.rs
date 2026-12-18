@@ -222,3 +222,26 @@ fn space_scans_and_the_full_scan_run_side_by_side() {
     assert!(!space.cancel.is_cancelled());
     assert!(!p.feed(PaneId::Left).unwrap().sizes.running());
 }
+
+#[test]
+fn results_report_incomplete_size_and_explain_the_warning_on_the_correct_row() {
+    let (mut p, request) = fixture();
+    let mut event = updated(&request, 42);
+    if let FindFeedSizeUpdate::Updated { size, .. } = &mut event.update {
+        size.errors = 1;
+    }
+    p.apply_find_feed_size(event);
+    let feed = p.feed(PaneId::Left).unwrap();
+    let entry = &feed.entries[0];
+    let (text, state, running, detail) = feed.sizes.presentation(entry, &p);
+    assert_eq!((text.as_str(), state, running), ("≈ 42", 3, true));
+    assert!(detail.contains("warning"));
+    let identity = feed.row_identity(entry);
+    p.inspect_panel_warning(PaneId::Left, &identity, false, &|_| false);
+    assert!(
+        p.desktop
+            .notice
+            .as_ref()
+            .is_some_and(|(_, body)| body.contains("found"))
+    );
+}

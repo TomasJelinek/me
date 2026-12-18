@@ -145,6 +145,8 @@ fn find_uses_current_shortcuts_and_never_routes_other_panel_commands() {
         ("F3", FileAction::View(false)),
         ("Alt+F3", FileAction::View(true)),
         ("F4", FileAction::Edit),
+        ("F8", FileAction::Delete(DeleteMode::Trash)),
+        ("Delete", FileAction::Delete(DeleteMode::Trash)),
     ] {
         assert_eq!(
             p.find_action_key(&ShortcutChord::parse(key).unwrap()),
@@ -161,9 +163,30 @@ fn find_uses_current_shortcuts_and_never_routes_other_panel_commands() {
         Some(FileAction::View(false))
     );
     assert_eq!(
-        p.find_action_key(&ShortcutChord::parse("Delete").unwrap()),
+        p.find_action_key(&ShortcutChord::parse("F5").unwrap()),
         None
     );
+}
+
+#[test]
+fn find_permanent_delete_shortcuts_prepare_only_the_focused_file_without_marks() {
+    for key in ["Shift+F8", "Shift+Delete"] {
+        let (mut p, id, entry) = fixture(EntryKind::File);
+        let chord = ShortcutChord::parse(key).unwrap();
+        let action = p.find_action_key(&chord).expect("permanent Delete in Find");
+        assert!(p.find_file_action(id, "1:1", action, &|command| {
+            let Command::PrepareCapturedDelete(request) = command else {
+                panic!("expected Delete preparation");
+            };
+            assert_eq!(request.sources.mode(), DeleteMode::Permanent);
+            assert_eq!(request.sources.root_count(), 1);
+            true
+        }));
+        let (_, paths) = p.finds.sessions[&id].deleting.as_ref().unwrap();
+        assert_eq!(paths, &[entry.path]);
+        assert!(p.change_shortcuts("files.delete", vec![], &|_| true));
+        assert_eq!(p.find_action_key(&chord), None);
+    }
 }
 
 #[test]
@@ -185,7 +208,7 @@ fn internal_viewer_launch_contains_only_retained_capability_authority() {
     assert!(launch.basic);
     assert!(launch.focused.as_os_str().is_empty());
     assert!(launch.entries.is_empty());
-    assert!(launch.find.unwrap().entry().matches_capture(&entry));
+    assert!(launch.find.unwrap().source.entry().matches_capture(&entry));
     assert!(p.take_find_viewer().is_none());
 }
 
@@ -195,6 +218,18 @@ fn a_find_viewer_marks_its_result_in_the_find_window() {
     let (mut p, id, entry) = fixture(EntryKind::File);
     p.viewer_plugins.startup_disabled = Some(Arc::from([]));
     let request = capture_request(&mut p, id, FileAction::View(false));
+    let other = entry.path.with_file_name("next.txt");
+    let session = p.finds.sessions.get_mut(&id).unwrap();
+    let mut next = (*session.results[0]).clone();
+    next.id = FindResultId(2);
+    next.entry.path = other.clone();
+    session.results.push(Arc::new(next));
+    session.order = Some(Arc::new(FindOrder {
+        revision: 0,
+        sort: FindSortSpec::default(),
+        ids: [FindResultId(2), FindResultId(1)].into(),
+        positions: [1, 0].into(),
+    }));
     p.find_file_captured(
         FindFileCaptureResult {
             request,
@@ -205,7 +240,11 @@ fn a_find_viewer_marks_its_result_in_the_find_window() {
         },
         &|_| panic!(),
     );
-    assert!(p.take_find_viewer().is_some());
+    let launch = p.take_find_viewer().unwrap();
+    assert_eq!(
+        &*launch.find.unwrap().navigation,
+        &[FindResultId(2), FindResultId(1)]
+    );
     let source = p.take_viewer_source().expect("a Find result is a source");
     assert!(p.take_viewer_source().is_none(), "handed out once");
     assert_eq!(source.label(), "Find window");
@@ -225,6 +264,9 @@ fn a_find_viewer_marks_its_result_in_the_find_window() {
     assert_ne!(s.selection_revision, revision, "the window shows it");
     assert_eq!(s.selection.cursor(), cursor);
     assert_eq!(mark(&mut p, &entry.path, true), Some(false));
+    assert_eq!(mark(&mut p, &other, true), Some(true));
+    assert!(p.finds.sessions[&id].selection.is_selected(1));
+    assert_eq!(mark(&mut p, &entry.path, false), Some(false));
     assert_eq!(mark(&mut p, Path::new("linked.md"), true), None);
     p.start_find(id, FindForm::default(), &|_| true);
     assert_eq!(mark(&mut p, &entry.path, false), None, "a new search");

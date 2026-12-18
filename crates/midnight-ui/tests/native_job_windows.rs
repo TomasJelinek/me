@@ -308,28 +308,25 @@ fn native_automatic_jobs_close_after_success_but_keep_the_history() {
 }
 
 #[test]
-fn drop_uses_the_toast_and_finished_progress_can_open_from_jobs() {
+fn drops_open_copy_and_move_progress_and_keep_finished_jobs() {
     let h = Harness::new();
-    h.apply(Event::DragDrop(DragDropEvent::DropAccepted {
-        drag: None,
-        token: DropToken(1),
-        pane: PaneId::Right,
-        item_count: 1,
-        intent: TransferIntent::Copy,
-        verification: None,
-        destination: Arc::new(std::env::temp_dir().join("drop-jobs-destination")),
-    }));
-    h.children(0);
-    assert_eq!(
-        h.main.get_toast_text(),
-        "Copy queued. See Jobs for details."
-    );
-    h.complete(1);
-    h.children(0);
-    assert_eq!(
-        h.main.get_toast_text(),
-        "Copy completed. See Jobs for details."
-    );
+    for (id, intent) in [(1, TransferIntent::Copy), (2, TransferIntent::Move)] {
+        h.apply(Event::DragDrop(DragDropEvent::DropAccepted {
+            confirm_move: false,
+            drag: None,
+            token: DropToken(id),
+            pane: PaneId::Right,
+            item_count: 1,
+            intent,
+            verification: None,
+            destination: Arc::new(std::env::temp_dir().join("drop-jobs-destination")),
+        }));
+        let progress = h.children(1).remove(0);
+        h.copy_progress(id, intent, CopyOperationState::Running, None);
+        assert!(Rc::ptr_eq(&progress, &h.children(1)[0]));
+        h.copy_progress(id, intent, CopyOperationState::Completed, None);
+        h.children(0);
+    }
 
     h.main.invoke_show_operations();
     let jobs = h.children(1).remove(0);

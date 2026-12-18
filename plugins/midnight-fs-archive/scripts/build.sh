@@ -82,10 +82,10 @@ if [[ -n "$package" ]]; then
 schema_version = 1
 id = "midnight.fs.archive"
 kind = "filesystem-worker"
-version = "0.3.0"
+version = "0.4.0"
 entry_executable = "midnight-fs-archive"
 target = "$target"
-protocol = 5
+protocol = 6
 stable_entry_ids = true
 formats = ["zip", "tar", "gzip", "tar-gzip", "7z", "xz", "tar-xz", "bzip2", "tar-bzip2", "zstd", "tar-zstd"]
 EOF

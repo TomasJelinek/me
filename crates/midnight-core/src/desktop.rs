@@ -304,6 +304,8 @@ impl IconKey {
 pub struct IconPixels {
     pub width: u32,
     pub height: u32,
+    /// Longest edge of the source artwork before any enlargement by the provider.
+    pub source_edge: u32,
     pub rgba: Arc<[u8]>,
     /// A generic unassociated document icon, rather than artwork for this type.
     pub generic: bool,
@@ -322,6 +324,7 @@ impl IconPixels {
         Ok(Self {
             width,
             height,
+            source_edge: width.max(height),
             rgba: rgba.into(),
             generic: false,
         })

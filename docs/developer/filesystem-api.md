@@ -1,6 +1,6 @@
 # Read-only filesystem worker API
 
-`midnight-filesystem-api` version `0.6.0` implements protocols **1, 2, 3, 4 and 5** for independent
+`midnight-filesystem-api` version `0.7.0` implements protocols **1–6** for independent
 archive filesystem executables. It supports opening one captured byte source,
 listing directories and reading members. The application integrates this with
 pane navigation, selection, sorting, filtering, tabs, F3 viewing and verified F5
@@ -15,7 +15,7 @@ worker package. Filesystem mutation remains outside this read-only worker API.
 The authoritative public definitions are [lib.rs](../../filesystem-api/midnight-filesystem-api/src/lib.rs)
 and [wire.rs](../../filesystem-api/midnight-filesystem-api/src/wire.rs). The
 [wire reference](../../filesystem-api/PROTOCOL.md) specifies every tag and field.
-API 0.6.0 includes protocol 5 for member attributes. For the host's treatment of
+API 0.7.0 adds protocol 6 for symbolic links. For the host's treatment of
 in-flight requests, see [errors, cancellation and resource bounds](#errors-cancellation-and-resource-bounds).
 Workers must tolerate termination at any time.
 The independent [archive plugin](../../plugins/midnight-fs-archive/README.md) is a
@@ -29,7 +29,7 @@ and tests. Its public dependencies are pinned registry packages:
 
 ```toml
 [dependencies]
-midnight-filesystem-api = { version = "=0.6.0", registry = "midnight" }
+midnight-filesystem-api = { version = "=0.7.0", registry = "midnight" }
 midnight-worker-sdk = { version = "=0.2.2", registry = "midnight" }
 ```
 
@@ -51,7 +51,7 @@ kind = "filesystem-worker"
 version = "0.1.0"
 entry_executable = "example-archive.exe"
 target = "x86_64-pc-windows-msvc"
-protocol = 5
+protocol = 6
 stable_entry_ids = true
 formats = ["zip", "tar", "gzip", "tar-gzip", "7z", "xz", "tar-xz", "bzip2", "tar-bzip2", "zstd", "tar-zstd"]
 ```
@@ -183,9 +183,9 @@ when its request was cancelled meanwhile. Duplicate filenames and names that
 display identically retain distinct IDs. Do not use a display string, hash of a
 name, index in a sorted list or native `PathBuf` as member identity.
 
-A node reports `Directory`, `File`, `Link` or `Other`, optional byte size and a
-`readable` flag. These are the capabilities available in this version: directory
-listing and readable-file content. There is no mutation capability bitmap,
+A node reports `Directory`, `File`, `Link`, `SymbolicLink` or `Other`, optional byte
+size and a `readable` flag. Workers list directories, serve readable files and
+provide symbolic link target bytes for Copy. There is no mutation capability bitmap,
 extraction request, native path conversion or external application launch. The
 host disables create, rename, delete, move, paste, editing and native clipboard
 operations in archive locations. The command bar uses the outer archive's native
@@ -601,8 +601,7 @@ wire format: a frame is written with one write into a buffer sized up front, an
 `Unlock` frame is held as secret by its tag alone under every protocol, the unused
 `VERSION` constant is gone, `zeroize` is pinned exactly (`=1.9.1`), and the manifest
 declares `license = "GPL-3.0-or-later"`. Protocol 4 is an
-installed-worker opt-in like protocol 3: the bundled archive plugin 0.3.0 declares
-`protocol = 4`, and the host keeps serving protocol 1–3 workers as before.
+installed-worker opt-in like protocol 3. The host keeps serving protocol 1–3 workers.
 
 **Listings say why.** A protocol-4 node carries its member's encryption method, for
 a folder whether a member below it is encrypted, and for an unreadable member the
@@ -698,6 +697,16 @@ in a process-wide cache until the worker exits.
 ## Protocol 5 member attributes
 
 API 0.6.0 extends listing nodes with optional ordinary POSIX permission bits and
-DOS/Windows attributes. The bundled archive worker opts in with `protocol = 5`.
+DOS/Windows attributes.
 Hosts still accept protocols 1–4 and treat their member attributes as unknown.
 See the [wire format](../../filesystem-api/PROTOCOL.md#protocol-5-member-attributes-api-06).
+
+## Protocol 6 symbolic link targets
+
+The bundled archive worker 0.4.0 declares `protocol = 6`. A `SymbolicLink` is
+unreadable as a file. Its size records the exact target length. Copy requests the
+target by member ID through the verified staging exchange and checks it before
+[recreating the link](transfers.md#archive-members-as-a-source). Hard links and
+older workers' `Link` records grant no target access. Protocol 6 also admits
+the setgid bit (02000) for directories only. Protocol 5 retains its 0777 mask.
+See the [wire format](../../filesystem-api/PROTOCOL.md#protocol-6-symbolic-link-targets-api-07).

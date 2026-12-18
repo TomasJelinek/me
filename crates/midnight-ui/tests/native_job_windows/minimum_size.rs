@@ -7,7 +7,12 @@
 use super::outcome_notices::deletion;
 use super::polish;
 use super::*;
-use i_slint_core::{item_tree::ItemRc, items::AccessibleRole};
+use i_slint_core::{
+    item_tree::{ItemRc, ItemTreeRc},
+    items::AccessibleRole,
+    layout::Orientation,
+    window::WindowInner,
+};
 use midnight_ui::{DecisionWindow, JobProgressWindow, OperationRow};
 
 /// An appearance: its name, theme, density and font size.
@@ -233,6 +238,10 @@ fn decision_windows_cut_nothing_and_keep_captions_whole_at_their_minimum_size() 
             if delete {
                 window.set_failure_title("Delete needs attention".into());
                 window.set_skip_all_text("Skip all errors".into());
+            } else {
+                window.set_failure_title(h.main.get_copy_failure_title());
+                window.set_source_details(h.main.get_copy_source_details());
+                window.set_target_details(h.main.get_copy_target_details());
             }
         } else {
             window.set_title_text("Name conflict".into());
@@ -263,10 +272,31 @@ fn decision_windows_cut_nothing_and_keep_captions_whole_at_their_minimum_size() 
         }
         window.show().unwrap();
         let native = newest(&h);
+        if failure {
+            // Check the initial request before giving the dialog a width. Measuring
+            // wrapped paths at zero width must not open a tall, mostly empty window.
+            let tree = WindowInner::from_pub(native.window()).component();
+            let height = ItemTreeRc::borrow_pin(&tree)
+                .as_ref()
+                .layout_info(Orientation::Vertical)
+                .preferred_bounded();
+            assert!(
+                height <= 240.0,
+                "{what} should open compactly, requested {height}px"
+            );
+        }
         let apply = |scheme, density, desktop, touch| {
             window.invoke_apply_preferences(scheme, density, "".into(), desktop, touch);
         };
         findings.extend(findings_at_minimum(&native, &apply, &APPEARANCES, what));
+        if failure {
+            findings.extend(findings_at_minimum(
+                &native,
+                &apply,
+                &[("Large Touch", 1, 1, 22)],
+                what,
+            ));
+        }
         window.hide().unwrap();
     }
     assert!(findings.is_empty(), "{findings:#?}");

@@ -9,7 +9,9 @@ uses the same native destination and verification state machine.
 ## Verification and ownership
 
 `VerifiedFileCopy` works in bounded steps through one 256 KiB buffer: source read/stage
-write, flush/sync, independent stage readback, then publication. The immutable job policy
+write, buffer flush, independent stage readback, then publication. The destination
+either syncs the stage before readback or takes part in the
+[final Copy flush on Linux](#final-copy-flush-on-linux). The immutable job policy
 (`TransferVerification`) defaults to full SHA-256 and exact length (`FullSha256`). Explicit `SizeAndSamples` compares
 exact length and first/middle/last 64 KiB (all bytes for files up to 192 KiB), retaining
 at most 192 KiB of source evidence gathered during streaming. It cannot detect
@@ -50,7 +52,7 @@ job performs one native call at a time and holds its disk slot only while it
 executes native steps. The copy actor runs a job's steps on a blocking worker in calls
 of at most 5 ms (`STEP_BUDGET`, `Job::steps` in `copy_worker.rs`), so a small file's
 quick steps take one hop; each call returns at every boundary the actor acts on, and the
-actor checks pause, Cancel and the disk slot between calls. For extraction on Linux,
+actor checks pause, Cancel and the disk slot between calls. For extraction with per-file sync on Linux,
 a pending directory sync can use a further 5 ms to reach the next file's data flush.
 An aborted actor ends
 each running call after its step in flight
@@ -270,11 +272,40 @@ which the engine runs after that file's stage cleanup instead of before it
 (`PendingRemoval::count_around_stage_cleanup` in `move_worker.rs`); its native Move syncs
 its folders itself, as described above.
 
+### Final Copy flush on Linux
+
+Ordinary Copy jobs, including archive extraction, ask the pinned destination for
+a `TransferCopyBatch`. The Linux adapter opts in on Linux 5.8 or newer on the
+local filesystems qualified by `native_location::local_filesystem`. Missing kernel
+or filesystem information keeps per-file sync. The batch shares one dirty flag
+between the destination and its created and merged folders. Handle-relative opens
+with `RESOLVE_NO_XDEV` prevent traversal to another mount. Private recovery folders
+keep their own sync policy.
+
+Each new file stays unnamed until its full readback and SHA-256 comparison succeed
+(or the requested sample checks pass). Readback can use the page cache. A new
+link also keeps its independent representation and identity checks. Copy publishes
+these entries without an individual data or parent fsync. File counts and selection
+feedback still track verified publication. An interruption such as power loss
+before the final flush can lose files already visible in the destination.
+
+After metadata and staging cleanup, `Job::finish_in_place` calls the batch's
+confirmation once, even on cancellation or an error. When anything was published,
+[Linux syncfs(2)](https://man7.org/linux/man-pages/man2/sync.2.html) flushes the
+filesystem through the original open destination. This can wait for unrelated
+writes and report their errors too. It needs no list of published files or reopened
+paths. On failure the job reports unconfirmed durability and leaves the copies in
+place. The job retains its destination and namespace claim until the call returns.
+
+Replacements sync the stage before exchange, including when a conflict arises
+after readback. Recovery, Move and required modified-time preflight retain their
+individual syncs. Windows keeps its existing behavior.
+
 ### Move flushes on Linux
 
 A Move from another volume (or a Move between two mounts of one filesystem, which also
-copies) flushes the disk three times per moved file: twice on the destination's volume,
-as Copy does, and once on the source's. The flushes, in order:
+copies) flushes the disk three times per moved file: twice on the destination's volume
+and once on the source's. The flushes, in order:
 
 1. The copy's data (`fsync` of the unnamed stage), before its independent readback.
 2. The destination folder, once the copy has its name (`publish_no_replace`). If this
@@ -360,20 +391,37 @@ to an archive long after it was written, which moves only the change time; see
 modification time still count, and the plugin opens only a regular file without
 following links.
 
-On Linux a no-replace extraction within a folder can prepare one small sibling
-ahead. The bundled worker must have staged the complete compressed TAR already, and
-each file in the pair is at most 64 KiB. The copy asks the kernel to write both unnamed
-files' dirty pages before it issues their checked data flushes. Each file still has
-independent verification after its flush and before its name enters the destination.
-The sibling remains unnamed until its turn, including if its preparation failed and
-the user must decide what to do next.
+Copy recreates protocol 6 symbolic links as leaves. The provider stages the raw
+target bytes. `Source::link_representation` checks the captured mount, exact length
+and [target rules](../archive-formats.md#members-and-dates). `Job::prepare_link`
+uses the same private staging, independent link readback, conflict handling and
+publication checks as native links. It refuses a change of representation, including
+a Windows junction fallback. A link contributes one completed file and no content
+bytes. On Windows, the archive directory index determines the directory flag.
+An unknown target defaults to a file unless its text ends with a slash.
 
-The copy can hold a directory sync pending until the next stage's data flush or
-confirm two already synced and verified siblings together after their names and
-attributes are set. It explicitly syncs the same held directory and accounts for the
-files after the sync returns. It confirms any pending names at a folder boundary,
-question, pause, cancellation or worker yield. If the sync fails, the job reports
-unconfirmed durability for the files already in place and stops publishing.
+On Linux a newly extracted directory takes its archive's recorded setgid bit
+after its children are written. The permission pass checks that the bit stuck.
+The optional metadata pass keeps it when restoring the unmasked ordinary mode.
+This also preserves any setgid inherited from the destination parent. The worker
+and protocol 6 allow setgid only on directories. No member supplies ownership.
+
+On Linux a no-replace extraction within a folder can prepare up to 16 files together,
+each at most 256 KiB. The bundled worker decodes ZIP members independently and
+already holds the decoded TAR for compressed TAR archives. Copy reads one sibling
+at a time and stops reading ahead at an encrypted member, a conflict or an error.
+The files remain unnamed until their turn. Copy rechecks the archive before
+publication, including for the file that waited for its siblings.
+
+With the [final Copy flush](#final-copy-flush-on-linux), these groups issue no
+per-member writeback requests. On the fallback path the kernel writes the unnamed
+files' dirty pages before their checked data flushes and independent verification.
+Copy can confirm up to 16 published names and their attributes with one sync of the
+same held directory. It confirms pending names at a folder boundary, question,
+pause, cancellation or worker yield. If that sync fails, the job reports unconfirmed
+durability for the files already in place and stops publishing. The
+[ZIP copy measurements](../verification/2026-12-18-zip-copy.md) predate the final
+Copy flush.
 
 Progress names each member as Copy names a native file: by its path, made of the
 archive's display path (`ArchiveLocation::display_text`, which names every enclosing
@@ -573,7 +621,8 @@ Retry retains native identities and the original source/stage handles:
   for writing (a Copy source denies write sharing). A Windows folder is held with list
   and traverse access, so unlike Linux no folder lists names that cannot be opened.
   Cancellation, a changed folder binding and a broken listing remain the folder's
-  failure. Archive sources report every failure as the folder's.
+  failure. Archive sources also report unreadable children individually. An unsupported
+  link with a valid basename can be skipped whether selected directly or found in a folder.
 - In a Move, a child of a moved folder that cannot be prepared for Move (a special
   file, a mount point, an entry that vanished or that another user owns in a sticky
   folder) is likewise that child's failure (`TransferSource::next_move_child_or_failure`,
@@ -1185,10 +1234,9 @@ native parts are `transfer_preserve.rs` in each platform crate.
 | Attributes | Read-only, Hidden, System, Archive, Not content indexed (`PRESERVED_WINDOWS_ATTRIBUTES`) | Permission bits 0777, not masked by the umask (`PRESERVED_UNIX_MODE_BITS`) |
 
 Never copied: Compressed, Encrypted and Sparse, which are how the destination stores a
-file (its folder decides, as without the option); Linux set-user-ID, set-group-ID and
-sticky bits, since the copy belongs to the user who makes it and a set-ID bit would grant
-that user's or group's rights the source never granted (a folder keeps a set-group-ID
-bit it inherited from its destination parent); ownership, ACLs and extended attributes.
+file (its folder decides, as without the option), Linux set-user-ID and sticky bits,
+file set-group-ID bits, ownership, ACLs and extended attributes. New directories can
+inherit setgid at the destination or restore it during [archive extraction](#archive-members-as-a-source).
 Windows named streams are not metadata of this option: every verified copy carries them
 ([named streams](#named-streams-on-windows)).
 
@@ -1617,9 +1665,15 @@ Copy and Move (`crates/midnight-ui/src/transfer_link_option.rs`):
 | Copy the files links point to | `FollowLinks` | a followed link becomes the file or folder it points to | the same copy, verified like any copy, then only the link is removed |
 | Keep links as links | `Preserve` | each link is recreated with its exact target | each link is moved itself |
 
-The dialog sends only these two. `Reject`, the type's default, refuses links;
+The native dialog sends only these two. `Reject`, the type's default, refuses native links;
 `FollowDirectoryContents` and `EmptyDirectories` are still implemented by the adapters, but
-the dialog does not send them.
+the dialog does not send them. Immediate internal native drops and clipboard copies
+(`Command::EnqueueCopy`) use `Preserve` for selected items and descendants. For
+confirmed internal drops, `AcceptDropWithOptions` applies the dialog choices to
+the reserved sources. An incoming drop from another application retains `Reject`
+under every confirmation policy.
+[Archive extraction](#archive-members-as-a-source)
+has a separate policy and never follows links.
 
 ### The default and why
 
@@ -1931,16 +1985,20 @@ required modified time is above. Otherwise, on Linux, Copy and cross-volume Move
 each new file and folder the source's
 read, write and execute bits masked by the process umask, as `cp` without `-p`
 does: a file at publication, a folder once its contents were copied (it stays
-private until then). A source without modes, such as an archive entry, gets those
-of any new file or folder (0666 or 0777 masked by the umask). Set-user-ID,
-set-group-ID and sticky bits are not copied, and a merged existing folder keeps
+private until then). A source without modes, such as a synthetic archive folder, gets
+those of any new file or folder (0666 or 0777 masked by the umask). Of the special
+bits, only directory setgid from an archive is restored. A merged existing folder keeps
 its permissions ([staging rules](../../SECURITY.md)).
 Ownership, ACLs, extended attributes, Linux creation times and a kept link's own times
 are not preserved; Windows named streams beyond 64 or 16 MiB, or on a destination
 without them, are left behind ([named streams](#named-streams-on-windows)). Without an explicit link
-policy (`CopyLinkPolicy::Reject`) existing source link/special entries are refused;
+policy (`CopyLinkPolicy::Reject`) native source link/special entries are refused;
 the Copy/Move dialog always sends one, see [links](#links-in-copy-and-move).
-Special entries stay unsupported. A link cleanup failure or an uncertain link
+Linux admits a named pipe under Preserve and FollowLinks through the same staged
+publication as a symbolic link. A positive FIFO representation is required for
+`EntryKind::Other`. Its entire payload is the ordinary permission bits, masked
+by umask on creation. A pipe has no target text and no transferable bytes.
+Sockets and device nodes stay unsupported. A link cleanup failure or an uncertain link
 publication (durability unconfirmed or recovery required) asks whether to go on
 (Skip, Skip all errors, Cancel), never Retry.
 Recursive directory Move uses the per-file proof and postorder empty-directory

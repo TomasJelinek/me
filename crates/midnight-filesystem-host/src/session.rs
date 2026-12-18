@@ -1219,6 +1219,7 @@ impl Mount {
 }
 /// A protocol-4 node's encryption and unreadability; older protocols report none.
 fn access(
+    kind: api::Kind,
     encryption: api::Encryption,
     contains_encrypted: bool,
     unreadable: Option<api::Unreadable>,
@@ -1238,6 +1239,7 @@ fn access(
         unreadable: unreadable.map(|reason| match reason {
             api::Unreadable::Encryption => U::Encryption,
             api::Unreadable::Compression(method) => U::Compression(method),
+            api::Unreadable::Link if kind == api::Kind::SymbolicLink => U::SymbolicLink,
             api::Unreadable::Link => U::Link,
             api::Unreadable::UnsafeName => U::UnsafeName,
             api::Unreadable::AmbiguousName => U::AmbiguousName,
@@ -1490,14 +1492,19 @@ impl ArchiveMount for Mount {
                     kind: match node.kind {
                         api::Kind::Directory => EntryKind::Directory,
                         api::Kind::File => EntryKind::File,
-                        api::Kind::Link => EntryKind::Symlink,
+                        api::Kind::Link | api::Kind::SymbolicLink => EntryKind::Symlink,
                         api::Kind::Other => EntryKind::Other,
                     },
                     size: node.size,
                     readable: node.readable,
                     unix_mode: node.attributes.unix_mode.map(u32::from),
                     windows_attributes: node.attributes.windows,
-                    access: access(node.encryption, node.contains_encrypted, node.unreadable),
+                    access: access(
+                        node.kind,
+                        node.encryption,
+                        node.contains_encrypted,
+                        node.unreadable,
+                    ),
                 };
                 retained = retained.saturating_add(budget::retained_bytes(&node));
                 if result.len() >= budget.listing_entries || retained > budget.listing_bytes {

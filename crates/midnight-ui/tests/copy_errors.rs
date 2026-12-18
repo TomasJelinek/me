@@ -97,22 +97,37 @@ fn copy_error_retry_preserves_refused_token_and_jobs_resolve_restores_deferred_e
     let mut h = Harness::new();
     h.start(1);
     h.failure(1, 7, true, true);
+    h.ui.resize(700, 200);
     h.ui.snapshot("copy-error-normal");
+    let mut previous: Option<(f32, f32)> = None;
+    for label in [
+        "Retry",
+        "Skip",
+        "Skip all errors of this kind",
+        "Cancel job",
+        "Decide later",
+    ] {
+        let button = h.ui.item(label, AccessibleRole::Button);
+        let rect = button.geometry();
+        let origin = button.map_to_native_window(rect.origin);
+        let right = origin.x + rect.size.width;
+        assert!(origin.x >= 0.0 && right <= 701.0, "{label} fits the footer");
+        if let Some((end, top)) = previous {
+            assert!(
+                origin.x >= end && (origin.y - top).abs() <= 1.0,
+                "{label} shares the row"
+            );
+        }
+        previous = Some((right, origin.y));
+    }
     h.ui.resize(320, 200);
     h.ui.snapshot("copy-error-compact");
     h.ui.resize(1340, 820);
     assert!(h.ui.window.get_copy_is_failure());
-    // The decision shows each path's folder and file name on separate lines.
-    assert!(
-        h.ui.window
-            .get_copy_body()
-            .contains("\n\nSource\nsource\n資料.txt")
-    );
-    assert!(
-        h.ui.window
-            .get_copy_body()
-            .contains("\n\nDestination\ndestination\n資料.txt")
-    );
+    assert!(!h.ui.window.get_copy_body().contains("Operation:"));
+    h.ui.item("Writing the destination", AccessibleRole::Text);
+    h.ui.item("source/資料.txt", AccessibleRole::Text);
+    h.ui.item("destination/資料.txt", AccessibleRole::Text);
     h.ui.item("Error", AccessibleRole::Text);
     // The job's progress window stays visible beside its error decision.
     assert_eq!(h.ui.visible_count(), 2);

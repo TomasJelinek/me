@@ -308,16 +308,16 @@ checksum = "cf8baf1c55e62ffcace7a9f06f4bd9cd3f0c4beb022d3b367256b91b87513d98"
 
 [[package]]
 name = "midnight-filesystem-api"
-version = "0.6.0"
+version = "0.7.0"
 source = "registry+https://midnight-explorer.invalid/api-index"
-checksum = "d85f2bb820191f7dab9aff8c09be5bd4575937623b0c698cfeb9819161bd27e3"
+checksum = "8304f1017cc5378cc6c004ee9933b0e5b4a0cd5a58fd2bc9bba6297e89f89eaf"
 dependencies = [
  "zeroize",
 ]
 
 [[package]]
 name = "midnight-fs-archive"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "bzip2",
  "flate2",

@@ -1,5 +1,8 @@
 //! Visible identities and bounded Slint image handles. No source access or decoding occurs here.
-use crate::{Presenter, ThumbnailContent, presenter::Pane};
+use crate::{
+    Presenter, ThumbnailContent,
+    presenter::{Pane, find::feed::FeedPane},
+};
 #[cfg(test)]
 use midnight_core::PanelViewMode;
 use midnight_core::{Entry, EntryKind, PaneId, StorageKind};
@@ -106,7 +109,46 @@ pub(crate) fn identity(pane: &Pane, entry: &Entry, side: PaneId) -> String {
         )
     }
 }
+
+/// A viewport indexes either the panel's folder (with a possible parent row)
+/// or its flat results folder. The same source resolves targets and repaints.
+#[derive(Clone, Copy)]
+pub(crate) enum PreviewRows<'a> {
+    Folder(&'a Pane),
+    Results(&'a FeedPane, bool),
+}
+
+impl<'a> PreviewRows<'a> {
+    pub(crate) fn entry(self, row: usize) -> Option<&'a Entry> {
+        match self {
+            Self::Folder(pane) => pane.display_entry(row.checked_sub(pane.parent_offset())?),
+            Self::Results(feed, _) => feed.entries.get(row),
+        }
+    }
+
+    pub(crate) fn key(self, side: PaneId, entry: &Entry) -> String {
+        match self {
+            Self::Folder(pane) => identity(pane, entry, side),
+            // Sorting keeps the entry ID. A new search or refresh retires the
+            // serial, and a policy change must retire the previous pixels.
+            Self::Results(feed, network) => format!(
+                "{}:results:{}:{}:{network}",
+                side.index(),
+                feed.rows_serial,
+                entry.id.0
+            ),
+        }
+    }
+}
+
 impl Presenter {
+    pub(crate) fn preview_rows(&self, side: PaneId) -> PreviewRows<'_> {
+        match self.feed(side) {
+            Some(feed) => PreviewRows::Results(feed, self.preferences.values.thumbnails_network),
+            None => PreviewRows::Folder(&self.panes[side.index()]),
+        }
+    }
+
     fn panel_thumbnails_allowed(&self, side: PaneId) -> bool {
         self.panel_previews(side) == PanelPreviews::Allowed
     }
@@ -139,8 +181,14 @@ impl Presenter {
         hovered: [&str; 2],
         conflict: &str,
     ) -> Vec<ThumbnailTarget> {
-        for (pane, range) in self.panes.iter_mut().zip(ranges) {
-            pane.set_tree_viewport(range);
+        for side in [PaneId::Left, PaneId::Right] {
+            let slot = side.index();
+            let range = if self.feed(side).is_some() {
+                (0, 0)
+            } else {
+                ranges[slot]
+            };
+            self.panes[slot].set_tree_viewport(range);
         }
         // Explicitly configured command artwork uses the same isolated decoder
         // and disk cache, independently of the panel-thumbnail display option.
@@ -155,10 +203,13 @@ impl Presenter {
             if !self.panel_thumbnails_allowed(side) {
                 continue;
             }
-            let pane = &self.panes[slot];
-            let archive_address = pane
-                .thumbnail_archive_location()
-                .map(|location| std::sync::Arc::new(location.address.clone()));
+            let rows = self.preview_rows(side);
+            let archive_address = match rows {
+                PreviewRows::Folder(pane) => pane
+                    .thumbnail_archive_location()
+                    .map(|location| std::sync::Arc::new(location.address.clone())),
+                PreviewRows::Results(..) => None,
+            };
             let (first, end) = ranges[slot];
             let icon_edge = u32::from(self.preferences.values.thumbnail_size);
             // A stale smaller edge, while a larger thumbnail size reaches the window,
@@ -168,36 +219,49 @@ impl Presenter {
             // applied below, after both panes' actual candidates are known.
             let targets = &mut candidates[slot];
             for row in first..end {
-                let Some(index) = row.checked_sub(pane.parent_offset()) else {
-                    continue;
-                };
-                let Some(entry) = pane.display_entry(index) else {
+                let Some(entry) = rows.entry(row) else {
                     continue;
                 };
                 if entry.kind != EntryKind::File {
                     continue;
                 }
-                let Some(content) = thumbnail_content(
-                    pane,
-                    entry,
-                    self.preferences.values.thumbnails_network,
-                    archive_address.as_ref(),
-                ) else {
-                    continue;
+                let (content, selected, row_identity, confirmed_ssd) = match rows {
+                    PreviewRows::Folder(pane) => {
+                        let Some(content) = thumbnail_content(
+                            pane,
+                            entry,
+                            self.preferences.values.thumbnails_network,
+                            archive_address.as_ref(),
+                        ) else {
+                            continue;
+                        };
+                        let ssd = matches!(content, ThumbnailContent::Native(_))
+                            && pane.visible_storage_kind() == StorageKind::LocalSsd;
+                        (
+                            content,
+                            pane.selection_visible(entry),
+                            pane.row_identity(entry),
+                            ssd,
+                        )
+                    }
+                    PreviewRows::Results(feed, network) => {
+                        let Some(content) = result_content(entry, network) else {
+                            continue;
+                        };
+                        (content, feed.selected[row], feed.row_identity(entry), false)
+                    }
                 };
-                let key = identity(pane, entry, side);
                 let edge = if matches!(content, ThumbnailContent::FileIcon(_)) {
                     icon_edge
                 } else {
                     preview_edge
                 };
                 targets.push(ThumbnailTarget {
-                    hovered: pane.row_identity(entry) == hovered[slot],
-                    identity: key,
-                    confirmed_ssd: matches!(content, ThumbnailContent::Native(_))
-                        && pane.visible_storage_kind() == StorageKind::LocalSsd,
+                    hovered: row_identity == hovered[slot],
+                    identity: rows.key(side, entry),
+                    confirmed_ssd,
                     content,
-                    selected: pane.selection_visible(entry),
+                    selected,
                     edge,
                 });
             }
@@ -495,7 +559,7 @@ impl Presenter {
         if entry.kind != EntryKind::File || !self.panel_thumbnails_allowed(side) {
             return None;
         }
-        let key = identity(&self.panes[side.index()], entry, side);
+        let key = self.preview_rows(side).key(side, entry);
         if entry.virtual_node.is_some()
             && self.thumbnails.archive_network_policy.get(&key)
                 != Some(&self.preferences.values.thumbnails_network)
@@ -529,6 +593,23 @@ impl ThumbnailState {
             .is_some_and(|frames| frames.get(frame).is_some_and(Option::is_some));
         let coverage = self.coverage.get(identity).copied().unwrap_or_default();
         present && (frame == 0 || coverage[frame] >= coverage[0])
+    }
+}
+
+/// Results have no common storage classification. The worker checks the parent
+/// of each LocalOnly capture. FileIcon has no such check, so a program keeps its
+/// generic icon unless network reads are allowed.
+fn result_content(entry: &Entry, network_allowed: bool) -> Option<ThumbnailContent> {
+    let path = entry.native_path()?.to_owned();
+    if !path.is_absolute() {
+        return None;
+    }
+    if file_icons::carries_own_artwork(path.extension()) {
+        network_allowed.then_some(ThumbnailContent::FileIcon(path))
+    } else if network_allowed {
+        Some(ThumbnailContent::Native(path))
+    } else {
+        Some(ThumbnailContent::LocalOnly(path))
     }
 }
 

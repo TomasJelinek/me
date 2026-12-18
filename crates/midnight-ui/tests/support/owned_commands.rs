@@ -218,6 +218,7 @@ impl FixtureScope {
             Command::SetCommandIconView { .. }
             | Command::SetFileIconView { .. }
             | Command::SetIconEdges(_)
+            | Command::SetConflictIcons(_)
             | Command::ConfirmFileList { .. }
             | Command::CancelFileList { .. }
             | Command::CancelUserCommand(_)
@@ -259,6 +260,7 @@ impl FixtureScope {
             | Command::StartDrag { .. }
             | Command::CancelDrag(_)
             | Command::AcceptDrop { .. }
+            | Command::AcceptDropWithOptions(_)
             | Command::RejectDrop(_)
             | Command::CancelSearch { .. }
             | Command::ShowHiddenEntries(_)

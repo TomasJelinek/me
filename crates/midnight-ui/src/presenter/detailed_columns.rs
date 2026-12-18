@@ -25,7 +25,8 @@ impl Presenter {
     fn detailed_columns_scope(&self, pane: PaneId) -> Option<Scope> {
         let panel = &self.panes[pane.index()];
         let values = &self.preferences.values;
-        if self.operations.closing
+        if self.feed(pane).is_some()
+            || self.operations.closing
             || !(values.show_creation_time_column || values.show_link_target_column)
             || values.panel_view_modes[pane.index()] != PanelViewMode::Detailed
             || panel.loading

@@ -78,6 +78,7 @@ pub(super) struct EditedFields {
     striped_rows: bool,
     show_system_folders: bool,
     keep_replaced_files: bool,
+    drop_confirmation: bool,
     pub(super) show_attributes_column: bool,
     show_creation_time_column: bool,
     show_file_type_column: bool,
@@ -256,6 +257,11 @@ impl Presenter {
             2 => PanelViewMode::Thumbnails,
             _ => return,
         };
+        if let Some(feed) = self.feed_mut(pane) {
+            feed.view_mode = mode;
+            self.panes[pane.index()].reveal_cursor.set(true);
+            return;
+        }
         self.preferences.edited.panel_view_modes[pane.index()] = true;
         let mut values = self.preferences.values.clone();
         values.panel_view_modes[pane.index()] = mode;
@@ -420,6 +426,9 @@ impl Presenter {
                 }
                 if edited.keep_replaced_files {
                     loaded.keep_replaced_files = local.keep_replaced_files;
+                }
+                if edited.drop_confirmation {
+                    loaded.drop_confirmation = local.drop_confirmation;
                 }
                 if edited.show_attributes_column {
                     loaded.show_attributes_column = local.show_attributes_column;
@@ -808,6 +817,36 @@ impl Presenter {
             .keep_replaced_files
     }
 
+    /// Keep using the committed policy while Options shows a draft.
+    pub(crate) fn drop_confirmation(&self) -> DropConfirmation {
+        self.preferences
+            .options
+            .baseline
+            .as_deref()
+            .unwrap_or(&self.preferences.values)
+            .drop_confirmation
+    }
+
+    pub(crate) fn change_drop_confirmation(&mut self, index: i32, send: &dyn Fn(Command) -> bool) {
+        let options = &self.preferences.options;
+        if options.baseline.is_none() || options.accepting || options.saving {
+            return;
+        }
+        let drop_confirmation = match index {
+            0 => DropConfirmation::Never,
+            1 => DropConfirmation::WhenAdvisable,
+            2 => DropConfirmation::Always,
+            _ => return,
+        };
+        self.update_preferences(
+            UserPreferences {
+                drop_confirmation,
+                ..self.preferences.values.clone()
+            },
+            send,
+        );
+    }
+
     pub(crate) fn change_keep_replaced_files(
         &mut self,
         keep: bool,
@@ -1097,6 +1136,7 @@ impl Presenter {
         edited.show_system_folders |= system_folders_changed;
         edited.keep_replaced_files |=
             preferences.keep_replaced_files != previous.keep_replaced_files;
+        edited.drop_confirmation |= preferences.drop_confirmation != previous.drop_confirmation;
         edited.show_attributes_column |=
             preferences.show_attributes_column != previous.show_attributes_column;
         edited.show_creation_time_column |=

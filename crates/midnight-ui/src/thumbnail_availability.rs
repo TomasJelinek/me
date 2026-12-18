@@ -91,10 +91,13 @@ fn location_previews(pane: &Pane, network_allowed: bool, archives_allowed: bool)
 impl Presenter {
     pub(crate) fn panel_previews(&self, side: PaneId) -> PanelPreviews {
         let values = &self.preferences.values;
-        if !values.thumbnails_enabled
-            || values.panel_view_modes[side.index()] != PanelViewMode::Thumbnails
-        {
+        if !values.thumbnails_enabled || self.panel_view_mode(side) != PanelViewMode::Thumbnails {
             return PanelPreviews::Off;
+        }
+        // The results may span several volumes. Each target carries its own
+        // locality check instead of inheriting the panel folder's permission.
+        if self.feed(side).is_some() {
+            return PanelPreviews::Allowed;
         }
         location_previews(
             &self.panes[side.index()],

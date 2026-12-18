@@ -201,7 +201,7 @@ unassigned Alt+number shortcut leaves the filename search query as it is.
 | Ctrl+X in files | Publish a Cut clipboard for captured native files and folders. Paste opens the same Move confirmation as F6 (up to 1,000,000 selected items; links as its link choice says); archive Move is unavailable |
 | F5 | Copy the captured selection or focused item, including selected nested native/archive folders in expanded trees; edit the destination folder, initially the other panel. Tab reaches the **Links** choice, where Up and Down choose between copying the files links point to and keeping links as links. Enter queues the copy; Escape cancels the dialog |
 | F6 | Move captured native files or folders, including selected nested directories in expanded native trees, to an editable destination initially set to the other panel. Same-volume native rename reads no content; copied files are verified before source removal. Links move as links, or (Copy the files links point to) their files are copied and only the links removed. Archive Move is unavailable |
-| Ctrl+F / Alt+F7 | Open a separate Find window for the active native folder: masks, multiple roots, subfolders and optional UTF-8 content text or per-line regular expression, optionally inside archives (every archive and member, however large, until the search ends or Stop). [Feed to panel](glossary.md#feed-to-panel) shows the results as a list in the panel: the panel keys (F3, F4, F5, F6, F8, Shift+F8, Insert, Space, Enter) act on the results, Backspace returns to the folder. Up/Down moves through the results; Ctrl+click, Shift+click, Shift with the cursor keys, Space, Insert, Ctrl+A and Ctrl+D select several (see [Find result actions](#find-result-actions)); Enter or Go to file validates the result and locates it in its originating panel; F1 shows or hides syntax help for the chosen match mode and moves the keyboard into it (Up/Down and Page Up/Page Down scroll it); Escape first closes the help or the Add folder entry, and otherwise closes that Find window. In a viewer, Ctrl+F searches the opened file instead. |
+| Ctrl+F / Alt+F7 | Open a separate Find window for the active native folder: masks, multiple roots, subfolders and optional UTF-8 content text or per-line regular expression, optionally inside archives (every archive and member, however large, until the search ends or Stop). [Feed to panel](glossary.md#feed-to-panel) opens the native results in a temporary virtual folder. Backspace or Alt+Left returns to the previous folder. In the Find window, Up/Down moves through the results; Ctrl+click, Shift+click, Shift with the cursor keys, Space, Insert, Ctrl+A and Ctrl+D select several (see [Find result actions](#find-result-actions)); Enter or Go to file validates the result and locates it in its originating panel; F1 shows or hides syntax help for the chosen match mode and moves the keyboard into it (Up/Down and Page Up/Page Down scroll it); Escape first closes the help or the Add folder entry, and otherwise closes that Find window. In a viewer, Ctrl+F searches the opened file instead. |
 | Ctrl+R / Ctrl+F9 | Refresh everything: both panels read their folders again, with their free space, and the drive list and its free space are listed again (also the toolbar's Refresh and the menu's Refresh everything). The other panel keeps Find results and a folder it is still loading |
 | Ctrl+F3 / Ctrl+F4 / Ctrl+F5 / Ctrl+F6 | Sort the active panel by name / extension / modified time / size; repeat to reverse the order. Each detailed panel also has a clickable Ext header next to Name, with the current sort arrow; repeat-click reverses the order. The drive-bar sort dropdown offers Extension in every view mode. |
 | Ctrl+F7 | Open the same metadata editor with filename case conversion enabled |
@@ -330,32 +330,42 @@ dialog opens, the outline and drag label go away, selection and cursor stay, and
 4 seconds the source panel's status line shows "Drag cancelled: released within
 0.4 s". The time counts from the press, so holding the button before moving counts
 too.
-The source panel rejects the drop everywhere, including on folder rows and
-after a drag leaves the window and returns. In the other panel, drop on an
-outlined folder to target that folder. In flat panels, empty list
-content and ordinary file rows/image tiles target the panel's current folder;
-the panel outline and drag label show that destination. The default Copy/Move
+Drop on another folder in the same panel to put the items inside it, or on `..`
+to take them one level up. **Ctrl + drag** copies the folder with its symbolic
+links and leaves the original in place. At the root of an archive,
+dragging onto `..` extracts beside the archive. Archive items can also drop
+onto a native panel's `..` row. Both gestures extract a copy and refuse Shift. In the other panel, drop on an
+outlined folder to target that folder. When that panel is flat, empty list
+content and ordinary file rows or image tiles target its current folder.
+The panel outline and drag label show that destination. The default Copy/Move
 choice follows the volumes ([Copy or Move by default](#copy-or-move-by-default)). Editors, toolbars, dialogs and the
 hidden panel do not receive file drops.
+
+Inside Midnight Explorer, drag with the **right mouse button** to choose
+**Copy here**, **Move here**, **Options…** or **Cancel** on release. The menu
+shows which dialog Options opens. Use Ctrl for Copy or Shift for Move during
+the drag. The arrow keys select a command, Enter runs it and Escape cancels.
+Under **Options › General › Drag and drop**, **Ask before copying or moving**
+controls when the initial dialog opens automatically.
 
 ### Dragging to and from other applications
 
 Dragging out to Windows applications offers Copy and Move; Explorer as the target
 moves on the same volume and copies to another one, Ctrl copies and Shift moves, as
 Explorer decides. Dragging out under X11, XWayland or native Wayland offers Copy only.
-A drag goes to the application under the pointer as soon as it leaves the window; a
+A left-button drag goes to the application under the pointer as soon as it leaves the window; a
 release there less than 0.4 s after the press still cancels it (the other application
 sees the drag leave, or under Wayland receives an empty list), and the source panel
 says so. Drops from other applications are not timed. Rows of an archive or the Network
-view cannot be dragged. External dragging is on by default on GNOME Wayland.
+view cannot be dragged outside the application. External dragging is on by default on GNOME Wayland.
 Start Midnight Explorer with `MIDNIGHT_WAYLAND_DND=0` to disable it or
 `MIDNIGHT_WAYLAND_DND=1` to enable it on other Wayland desktops.
 
 Drops from other applications always copy; in a source application that offers only
 Move, hold its Copy key (usually Ctrl). Legacy X11 sources without XDND proxy support
-cannot drop into the application. Incoming drops share the verified copy queue and its
-conflict prompts. A three-second floating message reports the drop, and Jobs keeps
-its progress and result. On Windows, X11/XWayland and Wayland, an incoming drop refused after the Copy
+cannot drop into the application. Incoming drops use the same progress window and
+conflict prompts as F5. Jobs keeps the result. On Windows, X11/XWayland and
+Wayland, an incoming drop refused after the Copy
 cursor was shown (for example more than 1,000,000 items, a full copy queue, a destination
 that changed, or a source that does not deliver its file list) shows its reason in the
 status line instead of ending silently; a drop that never showed the Copy cursor ends
@@ -447,8 +457,8 @@ sign-in, so a folder on one is refused with that reason before any prompt. The
 command directory ends with `>`.
 Command history recalls a draft without
 running it; only the configured Execute command shortcut or Run submits it.
-Options › General groups its settings under Panels, File operations, Disk
-operations, Command line, Updates and Settings file, including readable or exact-byte sizes,
+Options › General groups its settings under Panels, Disk operations, Drag and
+drop, Command line, Updates and Settings file, including readable or exact-byte sizes,
 history persistence and Clear. Appearance and Keyboard are separate pages.
 History keeps the latest 100 distinct exact command strings across shells,
 newest first, with a 1MiB aggregate text budget. Elevation is never recalled.
@@ -804,6 +814,17 @@ and **Edit** (**F4**) use the current configured file-action bindings. Their but
 hints update from the same map. **Enter** and a double-click run **Go to file**;
 **Open** is an explicit button because the system association may execute the file.
 
+In the viewer, **Next file** and **Previous file** step through the native files in
+the order Find showed when the viewer opened. Folders and archive members are skipped.
+**Select** and **Insert** toggle the file currently shown in the viewer.
+
+In the Find result list, **F8** or **Delete** requests Move to Trash.
+**Shift+F8** or **Shift+Delete** requests permanent deletion, which cannot be undone.
+Both use the configured panel shortcuts and ask for confirmation in the main window.
+They act on the selected files and folders, or the cursor's result when nothing is
+selected. Deselect archive members first. If the Trash is unavailable, check the
+warning before confirming permanent deletion.
+
 The list selects several results, as the Checksums results do:
 
 - a click selects one result, **Ctrl+click** toggles one, **Shift+click** selects the
@@ -816,13 +837,21 @@ The list selects several results, as the Checksums results do:
 - **Ctrl+C** copies the full paths of the selection (or of the cursor's result when it
   is not selected);
 - the context menu (right click, **Shift+F10** or the **Menu** key) offers Go to file,
-  View, Edit, Open, Copy names, Copy full paths, Copy row details, Select all and
-  Deselect all; its copy entries take the whole selection when it holds the menu's
-  row.
+  View, Edit, Open, Copy names, Copy full paths, Copy row details, Delete,
+  Permanently delete, Select all and Deselect all. Copy and both delete actions
+  apply to the whole selection when you open the menu on a selected row.
+  Right-clicking outside the selection selects that row alone.
 
-F3, F4, Enter and the footer actions act on the cursor's result only, as in a panel;
-Feed to panel marks the selected results in the panel's list, where F5, F6 and F8 act
-on them. The status line counts the selected results and the size of their files.
+F3, F4, Enter and the footer actions act on the cursor's result only.
+**Feed to panel** carries explicit marks into the virtual folder. F5, F6 and F8
+act on the originals. Enter opens a file without leaving the results or enters a
+folder. Ctrl+Page Down reveals a file in its parent or enters a directory.
+**Show in other panel** reveals the item beside the results. Ctrl+R checks the
+captured paths again.
+From a folder opened in the results, Backspace or Alt+Left returns to the list.
+Alt+Right revisits the folder. From the list itself, Backspace or Alt+Left closes
+the results and returns to the original folder.
+The status line counts the selected results and the size of their files.
 Footer actions that do not fit beside **Close** with their captions show their icons
 alone, still buttons that **Tab** reaches and **Space** or **Enter** runs; their tooltips
 name them.
@@ -830,9 +859,9 @@ name them.
 **Tab** moves from the result list to its column headings (Name, Extension, Path,
 Size, Modified), each shown with a focus frame and scrolled into view; **Enter** or
 **Space** sorts by the focused heading, as a click does (repeat to reverse).
-Actions require a regular native result and fresh identity validation; a stopped
-search retains its results, while a closed or restarted search revokes pending
-actions. See the [Find contract](developer/find.md).
+Stopping a search keeps its results available. Closing or restarting it revokes
+pending file opens and further viewer navigation. An accepted Delete has its own
+confirmation and progress. See the [Find contract](developer/find.md).
 
 ## Panel view and sort menus
 

@@ -449,8 +449,10 @@ pub trait TransferSource: Send {
     ) -> Result<Option<Arc<dyn TransferNamespacePin>>, FsError> {
         Ok(None)
     }
-    /// Independently read the retained native link's exact bounded representation
-    /// without opening its target. Success must revalidate the ORIGINAL retained
+    /// Read the link's exact bounded representation without opening its target.
+    /// Archive sources validate the container, member identity and recorded target
+    /// before returning a relative symbolic link for extraction. For native sources,
+    /// success must independently revalidate the ORIGINAL retained
     /// parent/ancestor bindings and raw source name against the captured object,
     /// not merely certify that a retained descriptor/handle still refers to it.
     /// Compare its current revision/payload against the original capture: an
@@ -675,8 +677,8 @@ pub trait TransferSource: Send {
             "retained source read retry is unsupported",
         ))
     }
-    /// Whether a cached next child is a small regular file whose content is ready
-    /// to read. A copy can stage it while its preceding sibling awaits data sync.
+    /// Whether the next listed child is a small regular file that can be read
+    /// independently. Copy can stage it while earlier siblings await data sync.
     fn has_ready_file_child(&self, _max_bytes: u64) -> bool {
         false
     }
@@ -761,7 +763,21 @@ pub trait TransferSource: Send {
     }
 }
 
+/// Destination scoped to one verified copy job. New entries can become visible
+/// before durability is confirmed. The owner must sync after the last mutation,
+/// including on cancellation, before reporting overall success. Replacements
+/// still sync individually so that recovery never depends on a later flush.
+pub struct TransferCopyBatch {
+    pub directory: Arc<dyn TransferDirectory>,
+    pub sync: Box<dyn TransferCopyDirectorySync>,
+}
+
 pub trait TransferDirectory: Send + Sync {
+    /// Opt in only when the pinned directory and all copy descendants can be
+    /// flushed together. The original directory keeps its normal sync policy.
+    fn begin_copy_batch(&self) -> Option<TransferCopyBatch> {
+        None
+    }
     /// Exact prospective native child slot and optional future subtree, under this pinned
     /// parent. Qualify native lookup aliases/case rules; None requires conservative exclusion.
     /// This metadata capability never creates, stages, merges or grants mutation authority.
@@ -949,6 +965,16 @@ pub trait TransferDirectory: Send + Sync {
     ) -> Result<(), FsError> {
         Ok(())
     }
+    /// Publish a newly extracted directory. Linux can additionally restore
+    /// the archive's setgid bit for group inheritance. This never applies to
+    /// regular files or to directories already present at the destination.
+    fn set_archive_permissions(
+        &self,
+        unix_mode: u32,
+        cancel: &Cancellation,
+    ) -> Result<(), FsError> {
+        self.set_published_permissions(unix_mode & 0o777, cancel)
+    }
     /// Give a folder this job created its source folder's times and attributes
     /// (`TransferMetadataPolicy::PreserveTimesAndAttributes`). The caller applies it once
     /// the folder's contents are written and its staging is finished, so that nothing the
@@ -1081,8 +1107,8 @@ impl TransferCopyPublication {
     }
 }
 
-/// Sync all published names in the exact retained destination directory, even if the
-/// job is cancelled. One confirmation can cover two links in that same directory.
+/// Confirm the pending writes covered by the retained destination handle, even
+/// on cancellation. A copy batch also covers file data and descendant directories.
 pub trait TransferCopyDirectorySync: Send {
     fn sync(self: Box<Self>) -> Result<(), FsError>;
 }

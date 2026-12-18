@@ -6,8 +6,10 @@
 //! one opens the archive, and the archives inside it, again.
 use super::*;
 
-#[derive(Clone, Debug)]
+#[derive(Debug)]
 pub(crate) enum HistoryEntry {
+    /// At most one transient return point per active pane.
+    Results(Box<find::feed::FeedPane>),
     Native(PathBuf),
     Archive(ArchiveLocation),
 }
@@ -24,7 +26,7 @@ impl HistoryEntry {
     pub(crate) fn native(&self) -> Option<&Path> {
         match self {
             Self::Native(path) => Some(path),
-            Self::Archive(_) => None,
+            Self::Archive(_) | Self::Results(_) => None,
         }
     }
 
@@ -33,6 +35,7 @@ impl HistoryEntry {
         match self {
             Self::Native(path) => path.to_string_lossy().into_owned(),
             Self::Archive(location) => location.display_text(),
+            Self::Results(feed) => feed.history_label(),
         }
     }
 
@@ -55,7 +58,7 @@ impl HistoryEntry {
 pub(super) fn archives(history: &[HistoryEntry]) -> impl Iterator<Item = &ArchiveLocation> {
     history.iter().filter_map(|entry| match entry {
         HistoryEntry::Archive(location) => Some(location),
-        HistoryEntry::Native(_) => None,
+        HistoryEntry::Native(_) | HistoryEntry::Results(_) => None,
     })
 }
 
@@ -64,7 +67,7 @@ pub(super) fn archives_mut(
 ) -> impl Iterator<Item = &mut ArchiveLocation> {
     history.iter_mut().filter_map(|entry| match entry {
         HistoryEntry::Archive(location) => Some(location),
-        HistoryEntry::Native(_) => None,
+        HistoryEntry::Native(_) | HistoryEntry::Results(_) => None,
     })
 }
 
@@ -219,10 +222,19 @@ impl Presenter {
         delta: isize,
         send: &dyn Fn(Command) -> bool,
     ) -> bool {
+        if delta == -1
+            && self.panes[pane.index()]
+                .pending
+                .as_ref()
+                .is_some_and(|request| request.from_results.is_some())
+        {
+            return self.cancel_opened_result(pane, send);
+        }
         if self.panes[pane.index()].network.is_some() {
             return self.network_history(pane, delta, send);
         }
         if delta == -1
+            && !self.panes[pane.index()].up_returns_to_results()
             && let Some(previous) = &self.panes[pane.index()].network_return
             && previous.root == self.panes[pane.index()].display_path()
         {
@@ -252,11 +264,18 @@ impl Presenter {
         send: &dyn Fn(Command) -> bool,
     ) -> bool {
         let p = &self.panes[pane.index()];
-        let Some(entry) = p.history.get(index).cloned() else {
+        let Some(entry) = p.history.get(index) else {
             return false;
         };
         match entry {
+            HistoryEntry::Results(_) => self.restore_results(pane, index, send),
             HistoryEntry::Native(path) => {
+                let path = path.clone();
+                if self.feed(pane).is_some()
+                    && p.history_index.is_some_and(|current| index > current)
+                {
+                    return self.navigate_result_target(pane, path, Some(index), send);
+                }
                 let container = p.archive.as_ref().map(|a| -> PathBuf {
                     a.location
                         .outermost()
@@ -284,7 +303,7 @@ impl Presenter {
                 true
             }
             HistoryEntry::Archive(location) => {
-                if !self.archive_navigate(pane, ArchiveAction::List(location), send) {
+                if !self.archive_navigate(pane, ArchiveAction::List(location.clone()), send) {
                     return false;
                 }
                 self.panes[pane.index()].archive_history_request = Some(index);
@@ -377,5 +396,181 @@ impl Presenter {
                 self.open_member_archive_in(pane, shown, node, format, send);
             }
         }
+    }
+}
+
+impl Pane {
+    /// A successful visit inserts a temporary step between the origin and the
+    /// visited folder, even when both paths are the same. A failed visit does
+    /// not touch history. A Forward visit keeps any later steps.
+    pub(super) fn record_native_history(
+        &mut self,
+        request: &mut Request,
+        retired: &mut Vec<DeferredDrop>,
+    ) {
+        if let Some(results) = request.from_results.take() {
+            let step = HistoryEntry::Results(results);
+            if let Some(index) = &mut request.history {
+                let after = self.history_index.map_or(0, |i| i + 1);
+                self.history.insert(after, step);
+                if self.history.len() > MAX_HISTORY {
+                    retired.push(Box::new(self.history.remove(0)));
+                } else {
+                    *index += 1;
+                }
+            } else {
+                self.record_history(step, None, retired);
+            }
+        }
+        self.record_history(
+            HistoryEntry::Native(self.path.clone()),
+            request.history,
+            retired,
+        );
+    }
+
+    /// Failure to enter a folder restores its results. Failure to re-read the
+    /// original location on Back leaves the results over the last usable folder.
+    pub(super) fn restore_results_after_failure(
+        &mut self,
+        request: &mut Request,
+        feed: &mut Option<find::feed::FeedPane>,
+    ) {
+        if let Some(results) = request.from_results.take() {
+            *feed = Some(*results);
+        }
+        if let Some(index) = request.results_fallback {
+            self.history_index = Some(index);
+        }
+        if let Some(feed) = feed {
+            feed.location.clone_from(&self.path);
+        }
+    }
+
+    pub(super) fn up_returns_to_results(&self) -> bool {
+        self.native_capabilities()
+            && (self
+                .pending
+                .as_ref()
+                .is_some_and(|request| request.from_results.is_some())
+                || self
+                    .history_index
+                    .and_then(|i| i.checked_sub(1))
+                    .is_some_and(|i| matches!(self.history.get(i), Some(HistoryEntry::Results(_)))))
+    }
+
+    /// Retire the only retained snapshot when replacing the search or parking
+    /// this tab. The tab's real paths keep their positions relative to each other.
+    pub(super) fn forget_results(&mut self, retired: &mut Vec<DeferredDrop>) {
+        if let Some(request) = &mut self.pending
+            && let Some(previous) = request.from_results.take()
+        {
+            retired.push(previous);
+        }
+        let Some(index) = self
+            .history
+            .iter()
+            .position(|entry| matches!(entry, HistoryEntry::Results(_)))
+        else {
+            return;
+        };
+        retired.push(Box::new(self.history.remove(index)));
+        for current in self
+            .history_index
+            .iter_mut()
+            .chain(self.pending.iter_mut().filter_map(|r| r.history.as_mut()))
+        {
+            if *current > index {
+                *current -= 1;
+            }
+        }
+    }
+}
+
+impl Presenter {
+    /// Move the live results into the pending navigation. The same owner returns
+    /// on failure or Back. No extra copy of the directory or a synthetic path.
+    pub(super) fn navigate_result_target(
+        &mut self,
+        pane: PaneId,
+        path: PathBuf,
+        history: Option<usize>,
+        send: &dyn Fn(Command) -> bool,
+    ) -> bool {
+        let slot = pane.index();
+        let former = self.finds.feeds[slot].take();
+        if !self.navigate(pane, path, history, send) {
+            self.finds.feeds[slot] = former;
+            return false;
+        }
+        let request = self.panes[slot]
+            .pending
+            .as_mut()
+            .expect("accepted navigation");
+        // A missing result or origin must leave the panel where it was.
+        // Following a suggested ancestor would discard the restored list.
+        request.fallback_remaining = Some(0);
+        if let Some(mut feed) = former {
+            feed.projection.cancel();
+            feed.sizes.cancel();
+            feed.rectangle = None;
+            request.from_results = Some(Box::new(feed));
+        }
+        true
+    }
+
+    fn cancel_opened_result(&mut self, pane: PaneId, send: &dyn Fn(Command) -> bool) -> bool {
+        let slot = pane.index();
+        let p = &mut self.panes[slot];
+        let Some(feed) = p
+            .pending
+            .as_mut()
+            .and_then(|request| request.from_results.take())
+        else {
+            return false;
+        };
+        let current = p.history_index;
+        if !self.navigate_result_target(pane, feed.location.clone(), current, send) {
+            self.panes[slot]
+                .pending
+                .as_mut()
+                .expect("original request")
+                .from_results = Some(feed);
+            return false;
+        }
+        self.finds.feeds[slot] = Some(*feed);
+        true
+    }
+
+    fn restore_results(
+        &mut self,
+        pane: PaneId,
+        index: usize,
+        send: &dyn Fn(Command) -> bool,
+    ) -> bool {
+        let slot = pane.index();
+        let p = &self.panes[slot];
+        let Some(HistoryEntry::Results(feed)) = p.history.get(index) else {
+            return false;
+        };
+        let origin = feed.location.clone();
+        let previous = index.checked_sub(1).filter(|i| p.history[*i] == origin);
+        if !self.navigate_result_target(pane, origin, previous, send) {
+            return false;
+        }
+        let p = &mut self.panes[slot];
+        let HistoryEntry::Results(feed) = p.history.remove(index) else {
+            unreachable!()
+        };
+        if let Some(request) = &mut p.pending {
+            request.results_fallback = p
+                .history_index
+                .map(|current| current - usize::from(current > index));
+        }
+        p.history_index = previous;
+        self.finds.feeds[slot] = Some(*feed);
+        // Files could have been changed or deleted in the visited folder.
+        self.refresh_feed(pane);
+        true
     }
 }

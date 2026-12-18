@@ -302,6 +302,7 @@ fn worker(services: FileIcons) -> Worker {
             icons: receiver,
             commands: watch::channel(super::super::command_icons::View::default()).1,
             files,
+            conflicts: watch::channel(Vec::new()).1,
             edges: watch::channel(IconEdges::default()).1,
         },
     ));
@@ -461,6 +462,7 @@ async fn file_artwork_takes_turns_with_type_icons() {
             icons: receiver,
             commands: watch::channel(super::super::command_icons::View::default()).1,
             files,
+            conflicts: watch::channel(Vec::new()).1,
             edges: watch::channel(IconEdges::default()).1,
         },
     ));

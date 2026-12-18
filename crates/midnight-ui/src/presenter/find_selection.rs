@@ -66,29 +66,24 @@ impl<'a> Shown<'a> {
 impl ListOrder for Shown<'_> {
     fn len(&self) -> usize {
         self.results
+            .saturating_sub(self.order.map_or(0, FindOrder::removed))
     }
     fn slot_at(&self, index: usize) -> Option<usize> {
-        if index >= self.results {
+        if index >= self.len() {
             return None;
         }
-        let id = self
-            .order
-            .and_then(|order| order.ids.get(index))
-            .map_or(index as u64 + 1, |id| id.0);
-        usize::try_from(id.checked_sub(1)?)
-            .ok()
-            .filter(|slot| *slot < self.results)
+        let slot = match self.order {
+            Some(order) => slot(order.id_at(index))?,
+            None => index,
+        };
+        (slot < self.results).then_some(slot)
     }
     fn index_of(&self, slot: usize) -> Option<usize> {
         if slot >= self.results {
             return None;
         }
-        let index = self
-            .order
-            .and_then(|order| order.positions.get(slot))
-            .copied()
-            .unwrap_or(slot);
-        (index < self.results).then_some(index)
+        let index = self.order.map_or(Some(slot), |order| order.row_of(slot))?;
+        (index < self.len()).then_some(index)
     }
 }
 
@@ -105,6 +100,7 @@ fn token_slot(s: &FindSession, token: &str) -> Option<usize> {
         return None;
     }
     let slot = slot(FindResultId(result.parse().ok()?))?;
+    Shown::of(s).index_of(slot)?;
     s.results
         .get(slot)
         .is_some_and(|found| found.id.0 == slot as u64 + 1)
@@ -112,26 +108,37 @@ fn token_slot(s: &FindSession, token: &str) -> Option<usize> {
 }
 
 impl FindSession {
+    pub(crate) fn visible_count(&self) -> usize {
+        Shown::of(self).len()
+    }
+
     /// The result with this ID. Results are numbered from 1 in their order, so its slot
     /// is found directly instead of by a scan of up to 100,000 results; a result out of
     /// that order is still found by the scan.
     pub(super) fn result(&self, id: FindResultId) -> Option<&Arc<FindResult>> {
+        if let Some(order) = &self.order {
+            order.row_of(slot(id)?)?;
+        }
         slot(id)
             .and_then(|index| self.results.get(index))
             .filter(|found| found.id == id)
             .or_else(|| self.results.iter().find(|found| found.id == id))
     }
 
-    /// Insert in a viewer of the result `id` at `path`: whether it is selected, after
+    pub(super) fn visible_ids(&self) -> impl Iterator<Item = FindResultId> + '_ {
+        let shown = Shown::of(self);
+        (0..shown.len()).filter_map(move |index| Some(self.results.get(shown.slot_at(index)?)?.id))
+    }
+
+    /// Insert in a viewer of the result at `path`: whether it is selected, after
     /// toggling its mark when `toggle` is set. The cursor and the anchor stay.
-    pub(crate) fn viewer_mark(
-        &mut self,
-        id: FindResultId,
-        path: &Path,
-        toggle: bool,
-    ) -> Option<bool> {
-        self.result(id).filter(|found| found.entry.path == path)?;
-        let slot = slot(id)?;
+    pub(crate) fn viewer_mark(&mut self, path: &Path, toggle: bool) -> Option<bool> {
+        let slot = self.results.iter().position(|found| {
+            found.archive.is_none()
+                && found.entry.kind == EntryKind::File
+                && found.entry.path == path
+        })?;
+        Shown::of(self).index_of(slot)?;
         let selected = self.selection.is_selected(slot);
         if toggle && self.selection.set(slot, !selected) {
             self.summarize_selection();
@@ -154,19 +161,26 @@ impl FindSession {
     pub(super) fn reset_selection(&mut self) {
         self.selection.reset();
         self.selection_bytes = 0;
+        self.selection_has_archive = false;
         self.selection_revision = self.selection_revision.wrapping_add(1);
     }
 
-    /// The bytes of the selected files, for the status line; folders have no size here.
-    fn summarize_selection(&mut self) {
-        let results = &self.results;
-        self.selection_bytes = self
+    /// Summarize the selection for the status line and the Delete menu item in one pass.
+    pub(super) fn summarize_selection(&mut self) {
+        self.selection_bytes = 0;
+        self.selection_has_archive = false;
+        for result in self
             .selection
             .slots()
-            .filter_map(|slot| results.get(slot))
-            .filter(|result| result.entry.kind == EntryKind::File)
-            .filter_map(|result| result.entry.metadata.size)
-            .fold(0u64, u64::saturating_add);
+            .filter_map(|slot| self.results.get(slot))
+        {
+            self.selection_has_archive |= result.archive.is_some();
+            if result.entry.kind == EntryKind::File
+                && let Some(size) = result.entry.metadata.size
+            {
+                self.selection_bytes = self.selection_bytes.saturating_add(size);
+            }
+        }
     }
 
     /// Whether the selection is more than the cursor's result: Feed to panel then marks
@@ -312,6 +326,9 @@ impl Presenter {
             },
             FindSelect::All => {
                 s.selection.select_all(&shown);
+                if s.selection.cursor().is_none() {
+                    s.selection.set_cursor(shown.slot_at(0));
+                }
                 true
             }
             FindSelect::Clear => {

@@ -1,10 +1,5 @@
-//! Feed to panel: a Find's results as a temporary list in a panel, a virtual
-//! "search results" location over the panel's own folder. Viewing, editing,
-//! copying, moving, deleting and the clipboard act on the real native files
-//! through the ordinary backend flows; nothing can be created or renamed in the
-//! list. Leaving it (or any navigation of that panel) shows the folder again.
-//! The folder under the list is never acted on: every entry point that would
-//! act on a panel's folder asks `feed_refuses` (or routes to the list) first.
+//! A temporary search-results filesystem in the normal file panel. Rows retain
+//! native paths. The tab keeps its real location and history for Back and saving.
 use super::*;
 #[path = "find_feed_mutations.rs"]
 mod mutations;
@@ -35,14 +30,18 @@ pub(crate) struct FeedPane {
     pub(crate) selected_count: usize,
     pub(crate) selected_bytes: u64,
     pub(crate) cursor: usize,
+    pub(in crate::presenter) range_anchor: Option<EntryId>,
     /// Rows a page key moves; the list reports what it shows.
     pub(crate) page: usize,
     /// What the Find searched for, shown as the list's location.
-    pub(crate) title: String,
+    roots: String,
     /// Results that cannot be shown here: archive members.
     pub(crate) omitted: usize,
     /// The panel's location when it was fed; showing another location leaves the list.
-    pub(crate) location: String,
+    pub(in crate::presenter) location: PathBuf,
+    pub(crate) session_id: u64,
+    pub(crate) view_mode: PanelViewMode,
+    pub(crate) rectangle: Option<(SelectionRanges, SelectionMode)>,
     /// Changes whenever rows, marks or folder sizes change (a cursor move alone does not:
     /// the cursor reaches the list through `FeedView::cursor`).
     pub(crate) revision: u64,
@@ -60,23 +59,74 @@ pub(in crate::presenter) fn next_rows_serial() -> u64 {
     SERIAL.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
 }
 
+impl std::fmt::Debug for FeedPane {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("FeedPane")
+            .field("session", &self.session_id)
+            .field("rows", &self.entries.len())
+            .finish_non_exhaustive()
+    }
+}
+
 impl FeedPane {
+    pub(in crate::presenter) fn history_label(&self) -> String {
+        format!("Search results · {}", self.roots)
+    }
+
+    pub(crate) fn title(&self, presenter: &Presenter) -> String {
+        format!(
+            "Search results ({}) · {}",
+            presenter
+                .number_locale
+                .format_u64(self.projection.total() as u64),
+            self.roots
+        )
+    }
+
     pub(in crate::presenter) fn changed(&mut self) {
         self.revision = self.revision.wrapping_add(1);
     }
 
-    /// The marks changed: a pending sort, filter or mask was made for the old marks and
-    /// is made again. A cursor move alone does not call this (a projection keeps the
-    /// cursor's entry when it lands), so moving through the rows never restarts one.
+    /// Even a Clear that leaves the bits unchanged supersedes a pending mask.
+    /// A pending sort or filter is rebased on the new marks.
     pub(in crate::presenter) fn selection_changed(&mut self) {
+        self.projection.supersede_mask();
+        self.rebase_selection();
+    }
+
+    pub(in crate::presenter) fn rebase_selection(&mut self) {
         self.selection_revision = self.selection_revision.wrapping_add(1);
+    }
+
+    pub(crate) fn focus_matches_search(&self) -> bool {
+        self.projection.desired.query.is_empty()
+            || (!self.projection.search_pending()
+                && self
+                    .projection
+                    .matches
+                    .binary_search_by_key(&self.cursor, |m| m.0)
+                    .is_ok())
     }
 
     pub(crate) fn focused(&self) -> Option<&Entry> {
         self.entries.get(self.cursor)
     }
 
-    fn set_mark(&mut self, row: usize, mark: bool) {
+    pub(crate) fn row_identity(&self, entry: &Entry) -> String {
+        format!(
+            "results:{}:{}:{}",
+            self.rows_serial, self.projection.view_revision, entry.id.0
+        )
+    }
+
+    pub(crate) fn marked(&self, row: usize) -> bool {
+        let selected = self.selected[row];
+        self.rectangle.as_ref().map_or(selected, |(ranges, mode)| {
+            mode.selected(ranges.contains(row), selected)
+        })
+    }
+
+    pub(in crate::presenter) fn set_mark(&mut self, row: usize, mark: bool) {
         let Some(old) = self.selected.get(row) else {
             return;
         };
@@ -114,6 +164,9 @@ impl FeedPane {
 
     /// The list as a captured selection for the backend's path-based flows.
     pub(crate) fn files(&self) -> Option<SelectedFiles> {
+        if self.projection.selection_pending() {
+            return None;
+        }
         let mut bits = vec![0u64; self.entries.len().div_ceil(64)];
         for (entry, selected) in self.entries.iter().zip(self.selected.iter()) {
             if *selected {
@@ -224,13 +277,7 @@ impl Presenter {
                 return None;
             }
         };
-        let title = format!(
-            "Search results ({}) · {}",
-            self.number_locale.format_u64(built.entries.len() as u64),
-            roots
-        );
-        let location = self.panes[pane.index()].display_location_text();
-        self.install_built_feed(pane, built, title, location, sort);
+        self.install_built_feed(pane, built, roots, sort);
         Some(pane)
     }
 
@@ -238,14 +285,15 @@ impl Presenter {
         &mut self,
         pane: PaneId,
         built: FindFeedBuilt,
-        title: String,
-        location: String,
+        roots: String,
         sort: FindSortSpec,
     ) {
         let projection = crate::presenter::find_feed_projection::FeedProjectionState::new(
             built.entries.clone(),
             sort,
         );
+        self.panes[pane.index()].forget_results(&mut self.retired);
+        let session_id = next_rows_serial();
         let feed = FeedPane {
             entries: built.entries,
             index: built.index,
@@ -255,16 +303,20 @@ impl Presenter {
             selected_count: built.selected_count,
             selected_bytes: built.selected_bytes,
             cursor: built.cursor,
+            range_anchor: None,
             page: match self.finds.feed_pages[pane.index()] {
                 0 => 20,
                 rows => rows,
             },
-            title,
+            roots,
             omitted: built.omitted,
-            location,
+            location: self.panes[pane.index()].display_path().to_owned(),
+            session_id,
+            view_mode: self.preferences.values.panel_view_modes[pane.index()],
+            rectangle: None,
             revision: 0,
             selection_revision: 0,
-            rows_serial: next_rows_serial(),
+            rows_serial: session_id,
             deleting: None,
             mutation: None,
         };
@@ -277,15 +329,22 @@ impl Presenter {
         self.active = pane;
     }
 
+    pub(crate) fn panel_view_mode(&self, pane: PaneId) -> PanelViewMode {
+        self.feed(pane).map_or(
+            self.preferences.values.panel_view_modes[pane.index()],
+            |feed| feed.view_mode,
+        )
+    }
+
     /// The results the panel shows, while it still shows the location it was fed in.
     pub(crate) fn feed(&self, pane: PaneId) -> Option<&FeedPane> {
         self.finds.feeds[pane.index()]
             .as_ref()
-            .filter(|feed| feed.location == self.panes[pane.index()].display_location_text())
+            .filter(|feed| feed.location == self.panes[pane.index()].display_path())
     }
 
     pub(in crate::presenter) fn feed_mut(&mut self, pane: PaneId) -> Option<&mut FeedPane> {
-        let location = self.panes[pane.index()].display_location_text();
+        let location = self.panes[pane.index()].display_path();
         self.finds.feeds[pane.index()]
             .as_mut()
             .filter(|feed| feed.location == location)
@@ -311,8 +370,31 @@ impl Presenter {
         }
     }
 
-    /// A click: plain moves the cursor; Ctrl marks the row; Shift marks the range
-    /// from the cursor.
+    /// Navigate only matching rows, even with unmatched names still displayed.
+    pub(crate) fn move_feed_match(&mut self, pane: PaneId, key: i32, page: usize) {
+        let Some(feed) = self.feed_mut(pane) else {
+            return;
+        };
+        let matches = &feed.projection.matches;
+        if matches.is_empty() || feed.projection.search_pending() {
+            return;
+        }
+        let at = matches.partition_point(|m| m.0 < feed.cursor);
+        let last = matches.len() - 1;
+        let next = match key {
+            2 => at.saturating_sub(1),
+            3 => (at + usize::from(matches.get(at).is_some_and(|m| m.0 == feed.cursor))).min(last),
+            4 => at.saturating_sub(page),
+            5 => (at + page).min(last),
+            6 => 0,
+            7 => last,
+            _ => return,
+        };
+        feed.range_anchor = None;
+        feed.cursor = matches[next].0;
+    }
+
+    /// A plain click moves the cursor, Ctrl toggles and Shift marks a range.
     pub(crate) fn feed_click(&mut self, pane: PaneId, row: usize, control: bool, shift: bool) {
         self.active = pane;
         let Some(feed) = self.feed_mut(pane) else {
@@ -322,18 +404,42 @@ impl Presenter {
             return;
         }
         if shift {
-            let (first, last) = (feed.cursor.min(row), feed.cursor.max(row));
-            for index in first..=last {
-                feed.set_mark(index, true);
+            let anchor = feed
+                .range_anchor
+                .and_then(|id| feed.index.by_id.get(&id).copied())
+                .unwrap_or(feed.cursor);
+            feed.range_anchor = Some(feed.entries[anchor].id);
+            let range = anchor.min(row)..=anchor.max(row);
+            for index in 0..feed.entries.len() {
+                feed.set_mark(
+                    index,
+                    range.contains(&index) || (control && feed.selected[index]),
+                );
             }
-        } else if control {
-            let mark = !feed.selected[row];
-            feed.set_mark(row, mark);
+        } else {
+            feed.range_anchor = Some(feed.entries[row].id);
+            if control {
+                feed.set_mark(row, !feed.selected[row]);
+            }
         }
         feed.cursor = row;
         if shift || control {
             feed.selection_changed();
         }
+    }
+
+    pub(in crate::presenter) fn feed_selection_waiting(&mut self, pane: PaneId) -> bool {
+        if self
+            .feed(pane)
+            .is_some_and(|feed| feed.projection.selection_pending())
+        {
+            self.desktop.report(
+                "Selection pending",
+                "Wait for the results selection to update and try again.".into(),
+            );
+            return true;
+        }
+        false
     }
 
     pub(crate) fn feed_action(
@@ -347,13 +453,25 @@ impl Presenter {
             return;
         }
         self.active = pane;
+        if matches!(
+            action,
+            A::Transfer(_) | A::Delete(_) | A::Clipboard { .. } | A::Properties | A::MakeFileList
+        ) && self.feed_selection_waiting(pane)
+        {
+            return;
+        }
         match action {
             A::Leave => self.feed_close(pane),
-            A::GoTo => self.feed_go_to(pane, send),
+            A::GoTo => {
+                if self.feed(pane).is_some_and(FeedPane::focus_matches_search) {
+                    self.show_feed_location(pane, pane, send);
+                }
+            }
             A::Move(step) => {
                 let feed = self.feed_mut(pane).expect("shown feed");
                 let last = feed.entries.len().saturating_sub(1);
                 let page = feed.page.max(1);
+                feed.range_anchor = None;
                 feed.cursor = match step {
                     M::Up => feed.cursor.saturating_sub(1),
                     M::Down => (feed.cursor + 1).min(last),
@@ -379,6 +497,7 @@ impl Presenter {
                 let measured = (!advance).then(|| feed.entries[row].clone());
                 let mark = !feed.selected[row];
                 feed.set_mark(row, mark);
+                feed.range_anchor = None;
                 feed.cursor = (row + 1).min(feed.entries.len().saturating_sub(1));
                 feed.selection_changed();
                 if let Some(entry) = measured {
@@ -390,10 +509,13 @@ impl Presenter {
             A::View(basic) => self.feed_view(pane, basic),
             A::Edit => self.feed_edit(pane, send),
             A::Transfer(intent) => self.feed_transfer(pane, intent),
-            A::Delete(mode) => self.feed_delete(pane, mode, send),
+            A::Delete(mode) => self.feed_delete(pane, mode, false, send),
             A::Clipboard { cut } => self.feed_clipboard(pane, cut, send),
             A::Properties => self.feed_properties(pane, send),
             A::MakeFileList => self.open_feed_file_list(pane, send),
+        }
+        if !matches!(action, A::Leave | A::Move(_) | A::GoTo) && self.feed(pane).is_some() {
+            self.request_quick_search_close(pane, send);
         }
     }
 
@@ -402,6 +524,7 @@ impl Presenter {
         let Some(feed) = self.feed_mut(pane) else {
             return;
         };
+        feed.range_anchor = None;
         for row in 0..feed.entries.len() {
             let directory = matches!(
                 feed.entries[row].kind,
@@ -449,65 +572,96 @@ impl Presenter {
         }
     }
 
-    /// Enter: the panel goes to the focused result, leaving the list. A folder is
-    /// opened; a file is shown in its folder with the cursor on it.
-    fn feed_go_to(&mut self, pane: PaneId, send: &dyn Fn(Command) -> bool) {
-        let Some(entry) = self.feed(pane).and_then(|feed| feed.focused()).cloned() else {
+    /// Enter and double click open the result just like a native row.
+    pub(crate) fn open_feed_row(
+        &mut self,
+        pane: PaneId,
+        row: usize,
+        send: &dyn Fn(Command) -> bool,
+    ) {
+        let Some(entry) = self
+            .feed(pane)
+            .and_then(|feed| feed.entries.get(row))
+            .cloned()
+        else {
             return;
         };
-        let (target, wanted) = if entry.kind == EntryKind::Directory {
-            (entry.path.clone(), None)
+        self.feed_click(pane, row, false, false);
+        if entry.kind == EntryKind::Directory {
+            self.show_feed_location(pane, pane, send);
         } else {
-            let Some(parent) = entry.path.parent() else {
-                return;
-            };
-            (parent.to_owned(), Some(entry.path.clone()))
+            // Even an archive file goes through the desktop association here.
+            // Only explicit location commands leave a file's results folder.
+            self.open_native_entry(pane, entry.path, send);
+            self.request_quick_search_close(pane, send);
+        }
+    }
+
+    /// Go to file enters a folder in place. Show in other panel always reveals
+    /// the item in its parent, keeping the results and their marks in the source.
+    pub(crate) fn show_feed_location(
+        &mut self,
+        source: PaneId,
+        destination: PaneId,
+        send: &dyn Fn(Command) -> bool,
+    ) -> bool {
+        let Some(entry) = self.feed(source).and_then(FeedPane::focused) else {
+            return false;
         };
-        if self.navigate(pane, target, None, send) {
-            self.feed_close(pane);
-            if let Some(pending) = &mut self.panes[pane.index()].pending {
-                pending.wanted_cursor = wanted;
+        let hidden = path_target::hidden_result(entry);
+        let (target, wanted) = match entry.path.parent() {
+            Some(parent) if source != destination || entry.kind != EntryKind::Directory => {
+                (parent.to_owned(), Some(entry.path.clone()))
             }
-        } else {
+            _ => (entry.path.clone(), None),
+        };
+        let opened = self.navigate_result_target(destination, target, None, send);
+        if !opened {
             self.desktop.report(
-                "Go to file",
+                if source == destination {
+                    "Go to file"
+                } else {
+                    "Show in other panel"
+                },
                 "Panel navigation queue is busy. Try again.".into(),
             );
+            return false;
         }
+        // Same-directory navigation normally preserves the quick search.
+        // It could hide the very item we are trying to reveal.
+        self.close_quick_search(destination, send);
+        if let Some(path) = wanted {
+            self.set_file_target(destination, path, hidden);
+        }
+        self.panes[destination.index()].reveal_cursor.set(true);
+        true
     }
 
     fn feed_view(&mut self, pane: PaneId, basic: bool) {
         let Some(feed) = self.feed(pane) else {
             return;
         };
-        let Some(entry) = feed.focused().filter(|entry| entry.kind == EntryKind::File) else {
+        if feed
+            .focused()
+            .is_none_or(|entry| entry.kind != EntryKind::File)
+        {
             self.desktop.report(
                 "View",
                 "Focus a file in the search results to view it.".into(),
             );
             return;
         };
-        let Some(disabled_plugins) = self.viewer_plugins.startup_disabled.clone() else {
+        let Some(launch) = self.viewer_launch(pane, basic) else {
             let reason = self.viewer_plugins.policy_unavailable().to_owned();
             self.desktop.report("Cannot open viewer", reason);
             return;
         };
-        // The viewer walks the results with Space and Backspace, like a folder.
-        let launch = ViewerLaunch {
-            find: None,
-            associations: self.viewer_plugins.startup_associations.clone(),
-            tree: None,
-            generated: None,
-            preferences: Arc::new(self.preferences.values.viewer.clone()),
-            archive: None,
-            entries: feed.entries.clone(),
-            view: feed.index.clone(),
-            focused: entry.path.clone(),
-            basic,
-            disabled_plugins,
-        };
-        self.retired
-            .push(Box::new(self.finds.feed_viewer.replace(launch)));
+        // The timer taking this launch can run after a new projection has
+        // replaced the row array. Capture the session while it is still known.
+        if let Some(source) = self.viewer_source(pane) {
+            self.retired
+                .push(Box::new(self.finds.feed_viewer.replace((launch, source))));
+        }
     }
 
     fn feed_edit(&mut self, pane: PaneId, send: &dyn Fn(Command) -> bool) {
@@ -587,22 +741,32 @@ impl Presenter {
 
     /// F8/Shift+F8: the ordinary Delete confirmation and progress. Each target must
     /// still be the file or folder the search found.
-    fn feed_delete(&mut self, pane: PaneId, mode: DeleteMode, send: &dyn Fn(Command) -> bool) {
+    pub(in crate::presenter) fn feed_delete(
+        &mut self,
+        pane: PaneId,
+        mode: DeleteMode,
+        focus_only: bool,
+        send: &dyn Fn(Command) -> bool,
+    ) {
         if self.operations.closing {
             return;
         }
         let Some(feed) = self.feed(pane) else {
             return;
         };
-        if feed.deleting.is_some() || feed.mutation.is_some() {
+        if feed.deleting.is_some() || feed.mutation.is_some() || feed.projection.paths_pending() {
             self.desktop.report(
                 "Delete",
                 "A file change from these search results is still running.".into(),
             );
             return;
         }
-        let targets: Vec<CapturedPath> = feed
-            .targets()
+        let targets = if focus_only {
+            feed.focused().into_iter().collect()
+        } else {
+            feed.targets()
+        };
+        let targets: Vec<CapturedPath> = targets
             .into_iter()
             .map(|entry| CapturedPath {
                 path: entry.path.clone(),
@@ -610,41 +774,13 @@ impl Presenter {
                 size: entry.metadata.size,
             })
             .collect();
-        let Some(serial) = self.finds.feed_serial.checked_add(1) else {
-            return;
-        };
-        let sources = match CapturedPathsDelete::new(pane, serial, mode, targets) {
-            Ok(sources) => Arc::new(sources),
-            Err(message) => {
-                self.desktop.report("Delete", message.into());
-                return;
+        match self.prepare_result_delete(pane, mode, targets, send) {
+            Ok(pending) => {
+                if let Some(feed) = self.feed_mut(pane) {
+                    feed.deleting = Some(pending);
+                }
             }
-        };
-        let paths: Vec<PathBuf> = sources
-            .targets()
-            .iter()
-            .map(|target| target.path.clone())
-            .collect();
-        let Some(id) = self.next_operation_id(send) else {
-            self.retired.push(Box::new(sources));
-            return;
-        };
-        let source_directory = self.panes[pane.index()].path.clone();
-        // Keep an owner for worker reclamation even if the sender drops a refused command.
-        self.retired.push(Box::new(sources.clone()));
-        if send(Command::PrepareCapturedDelete(PrepareCapturedDelete {
-            id,
-            sources,
-            source_directory: source_directory.clone(),
-        })) {
-            self.finds.feed_serial = serial;
-            self.register_preparing_operation(id, MutationKind::Delete(mode), source_directory);
-            if let Some(feed) = self.feed_mut(pane) {
-                feed.deleting = Some((id, paths));
-            }
-        } else {
-            self.desktop
-                .report("Operation queue busy", "Try again.".into());
+            Err(message) => self.desktop.report("Delete", message.into()),
         }
     }
 
@@ -698,10 +834,8 @@ impl Presenter {
             } else {
                 PaneId::Right
             };
-            if let Some(paths) = self.completed_feed_mutation_paths(pane) {
-                self.remove_feed_projection_paths(pane, paths);
-            }
-            let location = self.panes[slot].display_location_text();
+            self.finish_feed_mutation(pane);
+            let location = self.panes[slot].display_path();
             if self.finds.feeds[slot]
                 .as_ref()
                 .is_some_and(|feed| feed.location != location)
@@ -734,10 +868,12 @@ impl Presenter {
                         paths,
                     );
                 }
-                // Cancelled, failed or forgotten: the rows stay; acting on a
-                // removed file reports that it is gone.
                 _ => {
+                    // A partial delete can have removed some roots.
                     feed.deleting = None;
+                    if state.is_some() {
+                        self.refresh_feed(pane);
+                    }
                 }
             }
         }

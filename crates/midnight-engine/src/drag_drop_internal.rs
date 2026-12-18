@@ -277,21 +277,13 @@ pub(super) fn execute(
         if let Some(service) = work.service.as_deref() {
             super::preview::validate(service, &work.files, &destination, &work.cancel)?;
         }
-        let intent = resolve_intent(
+        let (intent, confirm_move) = release_intent(
             work.request.intent,
             work.service.as_deref(),
             &work.files,
             &destination,
             &work.cancel,
         )?;
-        if intent == TransferIntent::Move {
-            admit_move(
-                work.service.as_deref(),
-                &work.files,
-                &destination,
-                &work.cancel,
-            )?;
-        }
         let files = (*work.files).clone();
         files.validate()?;
         let mut staged = work.host.sink.capacity.stage_drop()?;
@@ -356,6 +348,7 @@ pub(super) fn execute(
             item_count: files.paths.len(),
             destination: destination.clone(),
             intent,
+            confirm_move,
             verification: Some(work.request.verification),
         };
         let mut pending = work
@@ -367,6 +360,9 @@ pub(super) fn execute(
         pending.insert(
             token,
             Accepted {
+                // The user dragged native entries. Keep their links intact
+                // regardless of the panel or row chosen as the destination.
+                links: CopyLinkPolicy::Preserve,
                 files,
                 destination,
                 intent,
@@ -422,29 +418,57 @@ pub(super) fn execute(
 #[path = "drag_drop_retirement_tests.rs"]
 mod retirement_tests;
 
+/// A forced Move needs the same device evidence as an automatic drop to
+/// skip confirmation. Only check at release, and never query that evidence
+/// twice for an automatic Move.
+pub(super) fn release_intent(
+    requested: InternalDropIntent,
+    service: Option<&dyn TransferService>,
+    files: &FileClipboard,
+    destination: &Path,
+    cancel: &Cancellation,
+) -> Result<(TransferIntent, bool), FsError> {
+    let intent = resolve_intent(requested, service, files, destination, cancel)?;
+    if intent == TransferIntent::Copy {
+        return Ok((intent, false));
+    }
+    let network = admit_move(service, files, destination, cancel)?;
+    let confirm = network
+        || (requested == InternalDropIntent::Move
+            && resolve_intent(
+                InternalDropIntent::Auto,
+                service,
+                files,
+                destination,
+                cancel,
+            )? != TransferIntent::Move);
+    Ok((intent, confirm))
+}
+
 /// Whether a drop that moves may start: not from another drive to a destination that
 /// refuses such a Move (a network location, a drive that cannot keep a replaced file
 /// recoverable), decided as the Copy/Move dialog
 /// and a Move job decide it (`transfer_destination::move_refusal`). Decided before the
 /// drop is accepted, so no job starts. Where the destination's facts are unknown, the job
-/// decides.
+/// decides. On success, returns whether the destination is a network folder.
 pub(super) fn admit_move(
     service: Option<&dyn TransferService>,
     files: &FileClipboard,
     destination: &Path,
     cancel: &Cancellation,
-) -> Result<(), FsError> {
+) -> Result<bool, FsError> {
     let Some(service) = service else {
-        return Ok(());
+        return Ok(false);
     };
-    match crate::transfer_destination::move_refusal(
+    let admission = crate::transfer_destination::move_admission(
         service,
         files.paths.iter().map(|path| path.as_path()),
         destination,
         cancel,
-    )? {
+    )?;
+    match admission.refusal {
         Some(refusal) => Err(error(io::ErrorKind::Unsupported, refusal)),
-        None => Ok(()),
+        None => Ok(admission.network),
     }
 }
 

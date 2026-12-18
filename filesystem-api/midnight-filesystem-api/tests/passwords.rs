@@ -25,6 +25,62 @@ fn round_trip(protocol: Protocol, message: &Message) -> io::Result<Message> {
 use std::io;
 
 #[test]
+fn symbolic_targets_require_protocol_six_and_a_bounded_unreadable_link() {
+    let protocol = Protocol::try_from(6).unwrap();
+    assert!(protocol.supports_staging() && protocol.cancels_members());
+    assert!(protocol.supports_passwords() && protocol.supports_attributes());
+    let listing = |node| Message::Entries {
+        request: 1,
+        entries: vec![node],
+        more: false,
+    };
+    let mut link = node(Kind::SymbolicLink);
+    link.unreadable = Some(Unreadable::Link);
+    for size in [1, MAX_LINK_TARGET] {
+        link.size = Some(size);
+        let message = listing(link.clone());
+        assert_eq!(round_trip(protocol, &message).unwrap(), message);
+        for version in 1..=5 {
+            assert!(round_trip(Protocol::try_from(version).unwrap(), &message).is_err());
+        }
+        let mut bytes = Vec::new();
+        write_message_with_protocol(&mut bytes, protocol, &message).unwrap();
+        bytes[4] = 5; // Protocol 5 has the same layout but no kind 5.
+        assert!(read_message_with_protocol(&mut bytes.as_slice(), Protocol::V5).is_err());
+    }
+
+    // Send malformed kind-5 records even though the writer rejects them. Encode
+    // the same fields as a file, then change only the kind tag.
+    let reject = |mut bad: Node| {
+        assert!(
+            write_message_with_protocol(&mut Vec::new(), protocol, &listing(bad.clone())).is_err()
+        );
+        bad.kind = Kind::File;
+        let kind_offset = 4 + 2 + 1 + 8 + 4 + 16 + 4 + bad.name.len() + 4 + bad.display.len();
+        let mut bytes = Vec::new();
+        write_message_with_protocol(&mut bytes, protocol, &listing(bad)).unwrap();
+        assert_eq!(bytes[kind_offset], 2);
+        bytes[kind_offset] = 5;
+        assert!(read_message_with_protocol(&mut bytes.as_slice(), protocol).is_err());
+    };
+    for size in [None, Some(0), Some(MAX_LINK_TARGET + 1)] {
+        reject(Node {
+            size,
+            ..link.clone()
+        });
+    }
+    reject(Node {
+        unreadable: Some(Unreadable::UnsafeName),
+        ..link.clone()
+    });
+    reject(Node {
+        readable: true,
+        unreadable: None,
+        ..link
+    });
+}
+
+#[test]
 fn protocol_four_lists_encryption_and_reasons_and_unlocks() {
     let protocol = Protocol::try_from(4).unwrap();
     assert!(protocol.supports_staging() && protocol.cancels_members());

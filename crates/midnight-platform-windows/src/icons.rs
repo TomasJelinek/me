@@ -107,23 +107,19 @@ impl IconService for WindowsFileSystem {
         let Some(image) = native_image(key) else {
             return Ok(None);
         };
-        let Some(rgba) = lists::render(image, key.size) else {
+        let Some(mut artwork) = lists::render(image, key.size) else {
             return Ok(None);
         };
         // Some host versions return a transparent placeholder for a documented
         // stock id. Report it as unavailable so the semantic UI fallback remains.
-        let pixels = rgba.as_chunks::<4>().0;
+        let pixels = artwork.rgba.as_chunks::<4>().0;
         if !pixels.iter().any(|pixel| pixel[3] != 0) || opaque_black_placeholder(key.kind, pixels) {
             return Ok(None);
         }
         // The Shell's default document stands for every type without artwork of
         // its own; both share its entry in the system image lists.
-        let generic = key.kind == IconKind::File && stock_image(SIID_DOCNOASSOC) == Some(image);
-        let edge = u32::from(key.size);
-        Ok(IconPixels::new(edge, edge, rgba).ok().map(|mut pixels| {
-            pixels.generic = generic;
-            pixels
-        }))
+        artwork.generic = key.kind == IconKind::File && stock_image(SIID_DOCNOASSOC) == Some(image);
+        Ok(Some(artwork))
     }
 }
 

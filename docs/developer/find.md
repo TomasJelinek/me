@@ -6,8 +6,8 @@ compact aligned row per entry. The mode applies to names and metadata; the
 separate content query is literal text or, with **Regular expression**, a bounded
 regular expression matched within each line (see
 [Content regular expressions](#content-regular-expressions)). **Search inside
-archives** also matches archive members, and **Feed to panel** shows the results as
-a list in a panel (see the sections at the end). The design record is
+archives** also matches archive members, and **Feed to panel** opens the native results
+in a virtual folder (see the sections at the end). The design record is
 [panel/viewer follow-up requirements](../superpowers/specs/2026-11-07-panel-viewer-followups.md).
 
 `midnight-core::FindService` is an internal Rust backend capability, not a stable
@@ -347,9 +347,12 @@ session's last search like any panel's.
 
 The viewer backend validates the capability before and after capture through the
 installed native filesystem provider and matches its captured stable identity and
-revision. Only the selected result enters the viewer; no panel path or unrelated
-panel ordering is substituted. The ordinary bounded viewer pipelines handle
-content; Find does not read an arbitrary file into memory. Native Open/Edit
+revision. `FindViewer` pairs the focused capture with the visible result IDs at
+launch. The worker resolves native files through the same session and generation,
+skipping folders and archive members. The viewer keeps its usual 8 MiB window
+around the focused result. Previous and Next capture each file on demand, even on
+a return visit, so a restart or Close revokes further navigation. Insert and Select
+mark the currently viewed file in the originating search. Native Open/Edit
 validate immediately before launch on the existing desktop workers, reuse the
 ordinary launch/process limits and pass the captured raw path as a literal target.
 External applications still consume a live native pathname: validation is not an
@@ -499,14 +502,16 @@ again. Selection changes refresh the Find windows only, not the whole applicatio
 status line adds how many results are selected and the size of their files ("· 3 selected
 · 12 B"; folders count without a size).
 
-An action acts on the selection when the row it acts on is part of the selection, and
-otherwise on that row alone:
+Each action uses the cursor and selection as follows.
 
 - **Ctrl+C** copies the full paths of the selection that holds the cursor's row, else of
   that row. The **context menu** (right click, Shift+F10 or the Menu key) offers Go to file,
   View, Edit, Open, Copy names, Copy full paths, Copy row details (the columns separated by
-  tabs, the identical-files group first in a duplicate search), Select all and Deselect all;
-  its copy actions name how many results they copy. A right click on a row outside the
+  tabs, the identical-files group first in a duplicate search), Delete, Permanently
+  delete, Select all and Deselect all. Copy and both delete actions show the number
+  of selected results when more than one is selected. Both delete actions are disabled
+  while a Delete or Feed to panel is pending or when any selected result is an archive
+  member. A right click on a row outside the
   selection selects that row alone first, so the menu acts on what is shown selected.
   Copies use the raw names and paths, one line per result in the order shown, built in one
   pass over the shown order.
@@ -520,8 +525,19 @@ otherwise on that row alone:
   on them there. A
   selection that only follows the cursor marks nothing; the list's cursor starts on the
   Find's cursor result either way.
-- The Find window itself offers no delete and no copy or move: those go through Feed to
-  panel. Results cannot be dragged, from the Find window or from the list fed to a panel.
+- **F8**, **Delete** (`files.trash`) and the menu's Delete action request the Trash.
+  **Shift+F8**, **Shift+Delete** (`files.delete`) and the menu's **Permanently delete**
+  action request permanent deletion.
+  Both modes prepare the selected native files and folders, falling back to the
+  cursor only for an empty selection. An archive member refuses
+  the entire request. Find and Feed to panel share `CapturedPathsDelete` and the
+  main window's confirmation. A successful Delete removes the targets and their
+  descendants from the originating results. The discovery slots stay stable, with
+  removed slots excluded from later sorts, viewer launches and Feed to panel.
+  Cancellation or a failed operation leaves the snapshot intact. A new search
+  detaches the old operation from the window.
+- Copy and Move go through Feed to panel. Dragging starts in the panel once the
+  results are there.
 
 Two ignored measurement tests, `find_selection_measures_100k_results` and
 `find_window_marks_measure_100k_results` (run with `--ignored`), time the selection with
@@ -653,20 +669,29 @@ lists generated archives of millions of members through the sandboxed worker.
 
 ## Feed to panel
 
-**Feed to panel** (on the More options line, right above the results; enabled when a
-finished or stopped search has
-results) shows the results as a list over the panel that opened the Find, like Total
-Commander's feed to listbox, and closes the Find window. The list is a virtual
-"search results" location: the panel's own folder stays loaded underneath, and
-leaving the list (Backspace, Back to folder, Alt+Left or the parent and root
-commands) shows it again unchanged. Any navigation of that panel to another location
-(a path, a drive, a bookmark, a tab, history) also leaves the list. The rows are the
-native results in the Find window's sort order; archive members are left out and
-counted in the status line ("1 archive member not shown", "2 archive members not
-shown"). The results selected in the Find window arrive marked, unless only the cursor's
-result was selected, and the list's cursor starts on the Find's cursor result (see
-[Selecting several results](#selecting-several-results)). The list is a snapshot of the
-results: it is not updated by later file changes.
+After a search stops or finishes, **Feed to panel** opens a temporary virtual
+folder in the panel that launched Find and closes the Find window. The **Virtual**
+label, search roots and **Back to folder** button occupy the path bar. The tab
+retains its native location. From the list itself Backspace, Alt+Left, toolbar
+Back and parent or root commands discard the results and return there, even
+when history is empty. A Find window stays open if its panel has since entered
+an archive or Network Neighborhood. Return to a native folder to feed it.
+
+Opening a result directory or using Go to file moves the snapshot into the
+pending navigation. Failure restores the list. Success inserts a temporary
+**Search results** step into that tab's Back menu. Back, Alt+Left, Backspace
+or opening the parent row in the visited folder restores the same session,
+including marks, cursor, sort, view and filter. The worker refreshes captured
+paths on return. Forward revisits the folder. Switching tabs or feeding a new
+list retires the snapshot. Each pane retains at most one. A virtual location
+cannot be bookmarked and never enters saved tabs or panel preferences.
+
+The folder contains the distinct native files and directories in Find order.
+The cursor and explicit selection follow the Find results. A single implicit
+cursor selection arrives unmarked. The status counts omitted archive members.
+Native paths remain the addresses of the entries. Equal names in different
+directories stay distinct. The Folder column shows their parents in Detailed
+view and the row tooltip identifies the parent in any view.
 
 Initial entry conversion, deduplication and directory indexing run on a cancellable
 backend worker. The existing panel stays visible until preparation completes and
@@ -674,24 +699,18 @@ the source Find session accepts Close. A newer feed request, restarted search or
 panel navigation discards obsolete preparation. A busy command queue keeps the
 Find window open and retries admission.
 
-Keys keep their configured meaning: Up/Down, Page Up/Down, Home/End move; Insert
-marks and moves; Space also measures the focused folder before moving. The bulk
-selection keys mark with a panel's
-rules (`SelectionOperation`): Ctrl+A, Ctrl+D and Ctrl+I select, clear and invert
-files and folders; select files only (Ctrl+Shift+A) replaces the marks with the files,
-and deselect and invert files only (Ctrl+Shift+D, Ctrl+Shift+I) keep folder marks;
-Ctrl+click and Shift+click
-mark with the pointer. Enter (or a double click) goes to the focused result: a
-folder is opened, a file is shown in its folder with the cursor on it, and the list
-is left. The visible **Go to file** button does the same. Refused navigation keeps
-the list, cursor and marks available for retry. Column separators resize Name,
-Folder, Size and Modified independently, with shared header/row widths and
-horizontal scrolling. A heading sorts the fed results by its column and a second click
-turns the direction (`FeedPresentation.sort`); the headings show the sort the panel asks
-for (`FeedView.sort-column` and `descending`, from the feed's desired sort) with its
-arrow, also while the worker's projection is pending. The status shows focused-file metadata separately from
-selection counts and total selected file bytes. Rows load lazily from the
-retained results rather than formatting the whole list during each refresh.
+The file panel shares its row model, view picker, selection rectangle, keyboard
+navigation, resizable columns and scrolling across Detailed, Brief and Thumbnails.
+Thumbnail requests use the original paths and respect network preview settings.
+Enter or a double click enters a directory or issues the desktop Open command for
+a file, including an archive file. **Show in other panel** navigates the opposite
+panel to the parent with the cursor on the result, preserving the source folder,
+marks and cursor. A zoomed panel returns to split view. In a compact window the
+destination becomes active. **Go to file** or Ctrl+Page Down opens a folder or
+reveals a file in its parent in the current panel. Typing searches the displayed names
+using the panel's prefix matcher and quick search filter setting. The worker
+returns the matching rows and highlight ranges with each projection.
+
 The actions act on the real files through the ordinary backend flows:
 
 - View (F3) and plain view (Alt+F3) open the focused file in the viewer, whose Space
@@ -715,8 +734,8 @@ The actions act on the real files through the ordinary backend flows:
 - **F2** renames the focused result independently of marks. Attributes/times and
   filename-case edits capture the marked native rows, or focus when unmarked,
   with the existing 256-target bound and confirmation flow. Preparation rechecks
-  each captured path, kind and file size. Changed roots and descendants leave the
-  static search snapshot, so it never retains their old names or metadata.
+  each captured path, kind and file size. A confirmed rename updates the row
+  and paths under a renamed directory. Metadata changes request a refresh.
 - Custom commands capture fed paths and marks. Directory variables use the
   focused result's parent; the other panel supplies its native folder, or its
   focused result's parent when it also shows a feed. **Ctrl+Enter** inserts the
@@ -729,29 +748,34 @@ The actions act on the real files through the ordinary backend flows:
   scan (`Command::MeasureFindFeedEntry`, up to 64 at once per list): it cancels
   neither the scan nor an earlier Space, and the folder-sizes command starts or
   cancels only the scan.
-- Headers and ordinary sort shortcuts sort the results. The panel filter,
+- Headers and ordinary sort shortcuts sort the results. The optional Attributes
+  and File type columns use the panel's attribute bits and type names. The panel filter,
   Show hidden files, and Select/Deselect by mask also act on the list. Matching,
   sorting and index construction run on coalescing backend workers. Captured
   source, view and selection revisions reject late results; newer explicit marks
-  supersede a pending mask. The selection revision counts marks only: holding a
+  supersede a pending mask, including Clear on an empty selection. Commands
+  that act on marks wait for the mask to settle. Holding a
   cursor key does not restart a pending sort or filter, and the result puts the
   cursor back on the entry it has reached since, when that entry is still shown.
   Filtered-out source rows remain available when the filter is cleared, while rows
   removed after file changes cannot reappear.
 
-Not available in the list, and explained with a notice instead of acting on the
-folder hidden underneath: create folder or file, paste, and Compare directories.
-These require a single directory destination, which a mixed-folder result list
-does not supply. The toolbar and menus follow the same target rules as the keys.
-Keypad * (and its F10 Selection entry) inverts as in a panel: the files only, like
-Ctrl+Shift+I, or the folders too when Select by mask last included folders
-(`Presenter::mask_invert_operation`). The hidden rows start
-no drag, and nothing is dropped onto a panel that shows results. After Move
-the list still shows the old locations (their actions report that the file changed
-or is gone); feed the search again to refresh it. At most 4096 items are deleted at
-once.
+Drag a result or the marked group to a real destination. The backend prepares
+the captured native paths. The panel menu also operates on captured paths and
+rejects stale targets. Paste into one folder from that folder's menu. The results
+root has no single destination for Paste, drops, New file, Create folder or
+Compare directories. The toolbar, menus and keyboard never use the underlying
+folder as a substitute. Delete accepts at most 4096 targets at once.
 
-The list lives in `presenter/find_feed.rs` (state and actions) and `find_feed.rs`
-with `ui/find-feed.slint` (models, routing and the overlay). The panel's ordinary key
-routing (`file_key_bridge::dispatch`) hands a shown list its actions first, so the
-function bar and remapped shortcuts reach the results as well.
+Refresh (Ctrl+R) reads the captured paths again, including rows hidden by a filter.
+It updates metadata and drops vanished entries or entries that changed kind.
+A move requests the same check. New matches require a new search. The backend
+checks native paths under the shared I/O budget. The presenter accepts only
+the latest request for this view and discards results of cancelled work.
+
+The internal filesystem lives in `midnight-engine/src/search_results.rs`.
+`feed_projection.rs` builds the sorted and filtered directory and index.
+`presenter/find_feed.rs` owns the temporary panel state and actions.
+`find_feed.rs` and `ui/find-feed.slint` connect the search-specific controls
+to the normal panel. The key routing in `file_key_bridge::dispatch` also
+handles the function bar and remapped shortcuts.

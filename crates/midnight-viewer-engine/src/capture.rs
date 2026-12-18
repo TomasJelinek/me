@@ -24,7 +24,7 @@ pub(crate) type CaptureEntry = Arc<dyn Fn(usize, &Arc<AtomicBool>) -> Captured +
 pub(crate) const ORDER_BUDGET: usize = 8 * 1024 * 1024;
 /// Charged per native entry in addition to its encoded path bytes: the retained `PathBuf`
 /// header, its allocation and slack for the per-entry slot.
-const NATIVE_ENTRY: usize = 64;
+pub(crate) const NATIVE_ENTRY: usize = 64;
 
 pub(crate) struct Order {
     /// Native paths or provider labels in visible row order.

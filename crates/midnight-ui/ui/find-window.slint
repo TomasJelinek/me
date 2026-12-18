@@ -103,7 +103,7 @@ export component FindWindow inherits ToolWindow {
     }
     in property <bool> running;
     in property <bool> search-finished;
-    in property <bool> feeding;
+    in property <bool> results-busy;
     in property <bool> stopping;
     in property <bool> duplicate-results;
     in property <string> progress;
@@ -188,9 +188,12 @@ export component FindWindow inherits ToolWindow {
     callback copy-results(string, int);
     in property <string> view-hint;
     in property <string> edit-hint;
-    // The current bindings of View and Edit, shown in the context menu.
+    // The current bindings shown in the context menu.
     in property <string> view-keys;
     in property <string> edit-keys;
+    in property <string> delete-keys;
+    in property <string> permanent-delete-keys;
+    in property <bool> selection-has-archive;
     // Archive members open from their archive (Go to file), never directly. View, Edit
     // and Open of a folder show it in the panel, as Go to file does.
     private property <bool> selected-native: root.selected-row >= 0
@@ -576,7 +579,7 @@ export component FindWindow inherits ToolWindow {
                             // the footer's control height.
                             row-height: root.single-action-row ? root.query-height : Theme.control-height;
                             text: "Feed to panel"; fallback-icon: FallbackIcons.make-file-list;
-                            enabled: !root.running && !root.feeding && root.rows.length > 0;
+                            enabled: !root.running && !root.results-busy && root.rows.length > 0;
                             hint: "Show the results as a list in the panel that opened this Find, and close this window. Selected results arrive marked there. View, Edit, Copy, Move, Delete and selection there act on the real files; Backspace returns to the folder.";
                             clicked => { root.feed-panel(); }
                         }
@@ -588,7 +591,7 @@ export component FindWindow inherits ToolWindow {
                   x: 0px; y: parent.height - self.height; width: parent.width;
                   height: root.query-status-height - 3px;
                   text: root.progress; count: root.found-count; error: root.attention; font-size: Theme.small-font;
-                  keep-count: root.feeding; available-width: parent.width;
+                  keep-count: root.results-busy; available-width: parent.width;
                   messages: root.log-count;
                   details => { root.show-log(); }
               }
@@ -603,6 +606,9 @@ export component FindWindow inherits ToolWindow {
                     generation: root.generation;
                     surface-width: root.width; surface-height: root.height;
                     view-keys: root.view-keys; edit-keys: root.edit-keys;
+                    delete-keys: root.delete-keys;
+                    permanent-delete-keys: root.permanent-delete-keys;
+                    can-delete: !root.results-busy && !root.selection-has-archive;
                     duplicates: root.duplicate-results;
                     show-header: root.rows.length > 0
                         || self.height >= Theme.column-height + Theme.font-size + 8px;
@@ -662,7 +668,7 @@ export component FindWindow inherits ToolWindow {
                 // than the font size and 4 px).
                 height: root.status-line-height;
                 text: root.progress; count: root.found-count; error: root.attention; font-size: Theme.small-font;
-                keep-count: root.feeding; available-width: parent.width;
+                keep-count: root.results-busy; available-width: parent.width;
                 messages: root.log-count;
                 details => { root.show-log(); }
             }

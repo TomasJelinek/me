@@ -198,6 +198,9 @@ fn find_member(
     if matches.next().is_some() {
         return Err(error("Saved archive member locator is ambiguous"));
     }
+    if node.kind != EntryKind::File || !node.readable {
+        return Err(error(node.unreadable_reason()));
+    }
     Ok(node)
 }
 

@@ -2,72 +2,18 @@
 //! of panel actions (keys and the function bar) to the results. No filesystem
 //! access or ordering work happens here.
 use crate::{
-    FeedPresentation, FeedRow, FeedView, MainWindow, Presenter,
+    FeedPresentation, FeedView, MainWindow, Presenter,
     file_keys::FileKey,
     presenter::find::feed::{FeedAction, FeedMove},
     shown_text,
 };
 use midnight_core::*;
-use slint::{ComponentHandle, Model, ModelNotify, ModelRc, ModelTracker};
-use std::{
-    cell::{Cell, RefCell},
-    rc::{Rc, Weak},
-};
-
-struct PaneModel {
-    rows: Rc<FeedRows>,
-    /// The rows serial and revision last shown.
-    shown: Cell<Option<(u64, u64)>>,
-    format: RefCell<Option<(SizeDisplay, NumberLocale)>>,
-    open: Cell<bool>,
-}
-
-// The backend owns complete entries and indexes. Slint asks only for viewport
-// rows; refreshing a 100,000-row feed never formats or copies every row in a callback.
-struct FeedRows {
-    state: Weak<RefCell<Presenter>>,
-    pane: PaneId,
-    notify: ModelNotify,
-}
-impl Model for FeedRows {
-    type Data = FeedRow;
-    fn row_count(&self) -> usize {
-        self.state.upgrade().map_or(0, |state| {
-            state
-                .borrow()
-                .feed(self.pane)
-                .map_or(0, |feed| feed.entries.len())
-        })
-    }
-    fn row_data(&self, index: usize) -> Option<FeedRow> {
-        let state = self.state.upgrade()?;
-        let presenter = state.borrow();
-        let feed = presenter.feed(self.pane)?;
-        let entry = feed.entries.get(index)?;
-        let mut shown = row(entry, *feed.selected.get(index)?, &presenter);
-        if let Some(size) = feed.sizes.folder_size_text(entry, &presenter) {
-            shown.size = size.into();
-        }
-        Some(shown)
-    }
-    fn model_tracker(&self) -> &dyn ModelTracker {
-        &self.notify
-    }
-}
-
-pub(crate) struct FeedModels {
-    panes: [PaneModel; 2],
-}
+use slint::ComponentHandle;
+use std::{cell::RefCell, rc::Rc};
 
 // Codes of `FeedPresentation.action`, sent by `dispatch`.
 const LEAVE: i32 = 0;
 const GO_TO: i32 = 1;
-const UP: i32 = 2;
-const DOWN: i32 = 3;
-const PAGE_UP: i32 = 4;
-const PAGE_DOWN: i32 = 5;
-const FIRST: i32 = 6;
-const LAST: i32 = 7;
 const PREVIOUS_SELECTED: i32 = 8;
 const NEXT_SELECTED: i32 = 9;
 const TOGGLE: i32 = 10;
@@ -90,12 +36,6 @@ fn action(code: i32) -> Option<FeedAction> {
     Some(match code {
         LEAVE => FeedAction::Leave,
         GO_TO => FeedAction::GoTo,
-        UP => FeedAction::Move(FeedMove::Up),
-        DOWN => FeedAction::Move(FeedMove::Down),
-        PAGE_UP => FeedAction::Move(FeedMove::PageUp),
-        PAGE_DOWN => FeedAction::Move(FeedMove::PageDown),
-        FIRST => FeedAction::Move(FeedMove::First),
-        LAST => FeedAction::Move(FeedMove::Last),
         PREVIOUS_SELECTED => FeedAction::Move(FeedMove::PreviousSelected),
         NEXT_SELECTED => FeedAction::Move(FeedMove::NextSelected),
         TOGGLE => FeedAction::Toggle { advance: false },
@@ -149,15 +89,10 @@ pub(crate) fn dispatch(window: &MainWindow, pane: i32, key: &FileKey) -> Option<
     };
     let code = match key {
         FileKey::Panel(0) => return None,
-        FileKey::Panel(1 | 10) => GO_TO,
-        FileKey::Panel(2) => UP,
-        FileKey::Panel(3) => DOWN,
-        FileKey::Panel(4) => PAGE_UP,
-        FileKey::Panel(5) => PAGE_DOWN,
-        FileKey::Panel(6) => FIRST,
-        FileKey::Panel(7) => LAST,
+        FileKey::Panel(10) => GO_TO,
+        FileKey::Panel(1..=7 | 11 | 12) => return None,
         FileKey::Panel(8) => TOGGLE,
-        FileKey::Panel(9) | FileKey::ClearAndInsert => TOGGLE_ADVANCE,
+        FileKey::Panel(9) => TOGGLE_ADVANCE,
         FileKey::Panel(13) => PREVIOUS_SELECTED,
         FileKey::Panel(14) => NEXT_SELECTED,
         FileKey::Panel(_) => return Some(1),
@@ -168,7 +103,7 @@ pub(crate) fn dispatch(window: &MainWindow, pane: i32, key: &FileKey) -> Option<
         FileKey::Bulk(8) => MASK_INVERT,
         FileKey::Bulk(operation) => BULK + operation,
         FileKey::Action(0 | 2 | 4) => LEAVE,
-        FileKey::Action(5) => return None,
+        FileKey::Action(1 | 3 | 5) => return None,
         FileKey::Action(_) => return Some(1),
         FileKey::View(basic) => {
             if *basic {
@@ -203,9 +138,11 @@ pub(crate) fn dispatch(window: &MainWindow, pane: i32, key: &FileKey) -> Option<
             return Some(1);
         }
         FileKey::Filter => return None,
-        FileKey::Native | FileKey::Consumed | FileKey::ClearSearch | FileKey::ErasePrevious => {
-            return Some(1);
-        }
+        FileKey::Native
+        | FileKey::Consumed
+        | FileKey::ClearSearch
+        | FileKey::ErasePrevious
+        | FileKey::ClearAndInsert => return None,
         FileKey::FocusPath
         | FileKey::Find
         | FileKey::DriveInfo
@@ -222,26 +159,8 @@ pub(crate) fn install(
     state: &Rc<RefCell<Presenter>>,
     send: &Rc<dyn Fn(Command) -> bool>,
     begin_owned: &crate::BeginOwned,
-) -> Rc<FeedModels> {
-    let models = Rc::new(FeedModels {
-        panes: std::array::from_fn(|slot| PaneModel {
-            rows: Rc::new(FeedRows {
-                state: Rc::downgrade(state),
-                pane: if slot == 0 {
-                    PaneId::Left
-                } else {
-                    PaneId::Right
-                },
-                notify: ModelNotify::default(),
-            }),
-            shown: Cell::new(None),
-            format: RefCell::new(None),
-            open: Cell::new(false),
-        }),
-    });
+) {
     let feeds = main.global::<FeedPresentation>();
-    feeds.set_left_rows(ModelRc::from(models.panes[0].rows.clone()));
-    feeds.set_right_rows(ModelRc::from(models.panes[1].rows.clone()));
     // Like the panel's own callbacks: a Copy/Move draft or a delete capture is built
     // inside the host's owned-command scope, so its owners reach reclamation.
     macro_rules! callback {
@@ -267,163 +186,49 @@ pub(crate) fn install(
             });
         }};
     }
-    callback!(on_click, |p, _send, pane, row, control, shift| {
-        if let Ok(row) = usize::try_from(row) {
-            p.feed_click(crate::pane(pane), row, control, shift);
-        }
-    });
-    callback!(on_open_row, |p, send, pane, row| {
-        if let Ok(row) = usize::try_from(row) {
-            p.feed_click(crate::pane(pane), row, false, false);
-            p.feed_action(crate::pane(pane), FeedAction::GoTo, send);
-        }
-    });
-    callback!(on_leave, |p, send, pane| {
-        p.feed_action(crate::pane(pane), FeedAction::Leave, send);
-    });
-    {
-        // Only the page size for Page Up/Down: nothing to show or send. Both lists
-        // exist while hidden and report on every resize and font change, so a window
-        // refresh here would re-apply the saved appearance and repaint everything.
-        let state = state.clone();
-        feeds.on_page_rows(move |pane, rows| {
-            if let Ok(mut p) = state.try_borrow_mut() {
-                p.feed_page_rows(crate::pane(pane), usize::try_from(rows).unwrap_or(1));
-            }
-        });
-    }
     callback!(on_action, |p, send, pane, code| {
         if let Some(action) = action(code) {
             p.feed_action(crate::pane(pane), action, send);
-        }
-    });
-    callback!(on_sort, |p, send, pane, column| {
-        let Some(&column) = usize::try_from(column)
-            .ok()
-            .and_then(|column| COLUMNS.get(column))
-        else {
-            return;
-        };
-        let pane = crate::pane(pane);
-        if let Some(feed) = p.feed(pane) {
-            let sort = FindSortSpec {
-                column,
-                descending: feed.projection.desired.sort.column == column
-                    && !feed.projection.desired.sort.descending,
-            };
-            p.request_feed_sort(pane, sort, send);
         }
     });
     callback!(on_refuse, |p, _send, pane, label| {
         let _ = pane;
         p.feed_refuse(&label);
     });
-    models
 }
 
-impl FeedModels {
-    pub(crate) fn refresh(&self, main: &MainWindow, presenter: &Presenter) {
-        let feeds = main.global::<FeedPresentation>();
-        for (slot, pane) in [PaneId::Left, PaneId::Right].into_iter().enumerate() {
-            let model = &self.panes[slot];
-            let view = match presenter.feed(pane) {
-                Some(feed) => {
-                    let key = (feed.rows_serial, feed.revision);
-                    let format_changed =
-                        model.format.borrow().as_ref().is_none_or(|(size, locale)| {
-                            *size != presenter.preferences.values.size_display
-                                || locale != &presenter.number_locale
-                        });
-                    if format_changed {
-                        *model.format.borrow_mut() = Some((
-                            presenter.preferences.values.size_display,
-                            presenter.number_locale.clone(),
-                        ));
-                    }
-                    if model.shown.get() != Some(key) || format_changed {
-                        model.rows.notify.reset();
-                    }
-                    model.shown.set(Some(key));
-                    FeedView {
-                        open: true,
-                        title: shown_text(&feed.title),
-                        status: shown_text(&status(feed, presenter)),
-                        cursor: i32::try_from(feed.cursor).unwrap_or(i32::MAX),
-                        sort_column: sort_index(feed.projection.desired.sort.column),
-                        descending: feed.projection.desired.sort.descending,
-                    }
-                }
-                None => {
-                    if model.shown.take().is_some() {
-                        model.rows.notify.reset();
-                    }
-                    FeedView::default()
-                }
-            };
-            let open = view.open;
-            if slot == 0 {
-                feeds.set_left(view);
-            } else {
-                feeds.set_right(view);
-            }
-            // Opening takes the keyboard to the list; leaving gives it back to the folder.
-            if model.open.replace(open) != open && main.get_active_pane() == slot as i32 {
-                main.invoke_focus_files();
-            }
-        }
-    }
-}
-
-/// The list's columns, by heading: Name, Folder, Size and Modified.
-const COLUMNS: [FindSortColumn; 4] = [
-    FindSortColumn::Name,
-    FindSortColumn::Path,
-    FindSortColumn::Size,
-    FindSortColumn::Modified,
-];
-
-/// The heading of the column the results are sorted by; -1 for one the list does not
-/// show (Extension, which the Find window offers).
-fn sort_index(column: FindSortColumn) -> i32 {
-    COLUMNS
-        .iter()
-        .position(|&shown| shown == column)
-        .map_or(-1, |index| index as i32)
-}
-
-fn row(entry: &Entry, selected: bool, presenter: &Presenter) -> FeedRow {
-    let directory = entry.kind == EntryKind::Directory;
-    let folder = shown_text(
-        &entry
-            .path
-            .parent()
-            .map(|parent| parent.to_string_lossy())
-            .unwrap_or_default(),
-    );
-    FeedRow {
-        name: shown_text(&entry.display_name),
-        folder_tail: crate::path_tail(&folder),
-        folder,
-        size: if directory {
-            "<DIR>".into()
-        } else {
-            entry.metadata.size.map_or_else(
-                || "—".into(),
-                |bytes| {
-                    crate::size_presentation::file_size(
-                        bytes,
-                        presenter.preferences.values.size_display,
-                        &presenter.number_locale,
-                    )
-                    .into()
+pub(crate) fn refresh(main: &MainWindow, presenter: &Presenter) {
+    let feeds = main.global::<FeedPresentation>();
+    for pane in [PaneId::Left, PaneId::Right] {
+        let view = presenter.feed(pane).map_or_else(FeedView::default, |feed| {
+            let sort = feed.projection.desired.sort;
+            FeedView {
+                open: true,
+                title: shown_text(&feed.title(presenter)),
+                status: shown_text(&status(feed, presenter)),
+                cursor: if feed.entries.is_empty() {
+                    -1
+                } else {
+                    feed.cursor as i32
                 },
-            )
-        },
-        modified: crate::time_presentation::modified(&entry.metadata)
-            .map(|time| format!("{} {}", time.date, time.time).into())
-            .unwrap_or_default(),
-        directory,
-        selected,
+                sort_column: match sort.column {
+                    FindSortColumn::Name => 0,
+                    FindSortColumn::Size => 1,
+                    FindSortColumn::Modified => 2,
+                    FindSortColumn::Extension => 3,
+                    FindSortColumn::Attributes => 4,
+                    FindSortColumn::FileType => 6,
+                    FindSortColumn::Path => 8,
+                },
+                descending: sort.descending,
+                show_hidden: feed.projection.desired.show_hidden,
+            }
+        });
+        if pane == PaneId::Left {
+            feeds.set_left(view);
+        } else {
+            feeds.set_right(view);
+        }
     }
 }
 
@@ -459,7 +264,7 @@ pub(crate) fn status(
             }
         ));
     }
-    text.push_str(" · Enter: go to file · Backspace: back to folder");
+    text.push_str(" · Enter: open · Backspace: back to folder");
     let Some(entry) = feed.focused() else {
         return text;
     };

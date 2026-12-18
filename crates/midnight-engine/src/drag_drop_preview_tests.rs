@@ -60,6 +60,17 @@ impl TransferService for Service {
         assert_ne!(self.owner, std::thread::current().id());
         self.native.prepare_transfer_source(path, cancel)
     }
+    fn prepare_transfer_source_with_links(
+        &self,
+        path: &Path,
+        links: CopyLinkPolicy,
+        cancel: &Cancellation,
+    ) -> Result<Box<dyn TransferSource>, FsError> {
+        assert_ne!(self.owner, std::thread::current().id());
+        assert_eq!(links, CopyLinkPolicy::Preserve);
+        self.native
+            .prepare_transfer_source_with_links(path, links, cancel)
+    }
     fn prepare_transfer_destination(
         &self,
         path: &Path,

@@ -308,6 +308,7 @@ impl CopyDraft {
                 ..
             } => *directory_links_available,
             CopyDraftInput::Native(_) | CopyDraftInput::Clipboard(_) => true,
+            CopyDraftInput::Drop { internal, .. } => *internal,
         }
     }
 
@@ -334,7 +335,7 @@ impl CopyDraft {
                                 .is_some_and(|id| files.view.is_directory(*id))
                         }))
             }
-            CopyDraftInput::Clipboard(_) => true,
+            CopyDraftInput::Clipboard(_) | CopyDraftInput::Drop { .. } => true,
             CopyDraftInput::Archive(_) => false,
             CopyDraftInput::Tree { capture, .. } => capture.metadata_available,
         }
@@ -346,6 +347,12 @@ pub(super) enum CopyDraftInput {
     Native(SelectedFiles),
     Archive(Box<ArchiveCopyRequest>),
     Clipboard(Arc<FileClipboard>),
+    // The engine keeps the exact paths, intent and reservation behind this token.
+    Drop {
+        token: DropToken,
+        count: usize,
+        internal: bool,
+    },
     Tree {
         capture: TreeTransferCapture,
         directory_links_available: bool,
@@ -371,7 +378,7 @@ fn native_options(request: MetadataTransferRequest, links: Option<CopyLinkPolicy
 }
 
 impl CopyDraftInput {
-    fn roots(&self) -> usize {
+    pub(super) fn roots(&self) -> usize {
         match self {
             Self::Native(files) => files
                 .selection
@@ -382,6 +389,7 @@ impl CopyDraftInput {
                 .len()
                 .max(usize::from(files.fallback.is_some())),
             Self::Clipboard(files) => files.paths.len(),
+            Self::Drop { count, .. } => *count,
             Self::Tree { capture, .. } => capture.root_count,
         }
     }
@@ -392,6 +400,7 @@ impl CopyDraftInput {
         destination: PathBuf,
         intent: TransferIntent,
         options: DraftTransferOptions,
+        name: Option<destination::NewName>,
     ) -> Command {
         let DraftTransferOptions {
             metadata,
@@ -405,7 +414,20 @@ impl CopyDraftInput {
         let plain = links.is_none()
             && metadata == TransferMetadataPolicy::ContentOnly
             && extras == midnight_core::TransferExtras::default();
-        match self {
+        let transfer = match self {
+            Self::Drop { token, .. } => {
+                return Command::AcceptDropWithOptions(Box::new(DropTransferOptions {
+                    token,
+                    id,
+                    destination,
+                    verification,
+                    start_policy,
+                    metadata,
+                    links,
+                    extras,
+                    name: name.map(|n| (n.name, n.mask)),
+                }));
+            }
             Self::Tree { capture, .. } => {
                 let request = CapturedTransferRequest {
                     start_policy,
@@ -478,6 +500,16 @@ impl CopyDraftInput {
                     Command::EnqueueClipboardMove(request)
                 }
             }
+        };
+        match name {
+            Some(destination::NewName { name, mask }) => {
+                Command::EnqueueTransferAs(Box::new(TransferAsRequest {
+                    name,
+                    mask,
+                    transfer,
+                }))
+            }
+            None => transfer,
         }
     }
 }
@@ -853,21 +885,10 @@ impl Presenter {
             roots,
             intent,
             options.verification,
-            move |id| {
-                let transfer = input.command(id, target, intent, options);
-                match name {
-                    Some(destination::NewName { name, mask }) => {
-                        Command::EnqueueTransferAs(Box::new(TransferAsRequest {
-                            name,
-                            mask,
-                            transfer,
-                        }))
-                    }
-                    None => transfer,
-                }
-            },
+            move |id| input.command(id, target, intent, options, name),
             send,
         ) {
+            self.finish_drop_draft(Some(OperationId(self.operations.next_id)));
             self.retire_copy_draft();
             if let Some(verification) = choices.verification {
                 self.remember_copy_dialog_choices(choices.metadata, verification, send);
@@ -939,7 +960,7 @@ impl Presenter {
     }
 
     fn request_archive_copy_dialog(&mut self, pane: PaneId) {
-        let Some(draft) = self.archive_copy_draft(pane) else {
+        let Some(draft) = self.archive_copy_draft(pane, None) else {
             return;
         };
         // Encrypted members of a locked archive: its password is asked for once first,
@@ -962,10 +983,14 @@ impl Presenter {
         self.copies.draft = Some(draft);
     }
 
-    /// The Copy dialog of the archive selection that F5 names now, whether or not its
-    /// password is entered: without it the copy skips the protected members with that
+    /// Capture the archive selection for F5 or the dragged row. Without the
+    /// password the copy skips the protected members with that
     /// reason. `None` when there is nothing to copy; a notice then says why.
-    fn archive_copy_draft(&mut self, pane: PaneId) -> Option<CopyDraft> {
+    pub(super) fn archive_copy_draft(
+        &mut self,
+        pane: PaneId,
+        dragged: Option<EntryId>,
+    ) -> Option<CopyDraft> {
         let p = &self.panes[pane.index()];
         let archive = p.archive.as_ref()?;
         if p.loading || archive.selection_unsettled() || !p.rows_settled() {
@@ -978,18 +1003,26 @@ impl Presenter {
         // Without its session there is nothing to copy from.
         archive.location.mount.as_ref()?;
         // The focused row only while the panel shows it (a filter may hide it).
-        let focused = (!p.parent_cursor && p.focus_actionable())
-            .then_some(p.cursor)
-            .flatten()
+        let focused = dragged
+            .or_else(|| {
+                (!p.parent_cursor && p.focus_actionable())
+                    .then_some(p.cursor)
+                    .flatten()
+            })
             .and_then(|id| p.entry_by_id(id));
-        if archive.selected.is_empty() && focused.is_none() {
+        let selected = if dragged.is_some_and(|id| !archive.selected.contains(&id)) {
+            Arc::default()
+        } else {
+            archive.selected.clone()
+        };
+        if selected.is_empty() && focused.is_none() {
             self.note_filter_hides_focus(pane);
             return None;
         }
         // The panel's own counts of the marked members (settled: the selection is not
         // pending here).
         let items = match focused {
-            Some(entry) if archive.selected.is_empty() => DraftItems::entry(entry),
+            Some(entry) if selected.is_empty() => DraftItems::entry(entry),
             _ => {
                 let (files, folders, bytes, _) =
                     p.archive_selection_summary().unwrap_or((0, 0, None, false));
@@ -1005,7 +1038,7 @@ impl Presenter {
             location: archive.location.clone(),
             entries: p.entries.clone(),
             view: p.display_index().clone(),
-            selected: archive.selected.clone(),
+            selected,
             fallback: focused.map(|entry| entry.id),
             destination: destination.clone(),
             metadata: midnight_core::TransferMetadataPolicy::ContentOnly,
@@ -1119,6 +1152,7 @@ impl Presenter {
 
     /// Only the post-window drain may bypass the live callback's ownership claim.
     pub(super) fn force_retire_copy_draft(&mut self) {
+        self.finish_drop_draft(None);
         self.copies.destination_picker = None;
         self.copies.picked_destination = None;
         self.retire_tree_transfer(None);

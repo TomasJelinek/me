@@ -24,6 +24,17 @@ impl Presenter {
         let Some(session) = self.finds.sessions.get(&id) else {
             return false;
         };
+        // Find is modeless. The originating pane may since have switched
+        // providers. Its navigation, drag and return context must be native.
+        if !self.panes[session.origin.index()].native_capabilities() {
+            if let Some(session) = self.finds.session_mut(&id) {
+                session.error = "Return the original panel to a filesystem folder, then choose Feed to panel again.".into();
+            }
+            return false;
+        }
+        if session.deleting.is_some() {
+            return false;
+        }
         if session.running {
             if let Some(session) = self.finds.session_mut(&id) {
                 session.error="Wait for the search to finish, or stop it, before feeding its results to a panel.".into();
@@ -188,16 +199,10 @@ impl Presenter {
             if pending.ready.is_some() {
                 if self.close_find(pending.request.session, send) {
                     if let Some(built) = pending.ready.take() {
-                        let title = format!(
-                            "Search results ({}) · {}",
-                            self.number_locale.format_u64(built.entries.len() as u64),
-                            pending.roots
-                        );
                         self.install_built_feed(
                             pane,
                             built,
-                            title,
-                            pending.location.clone(),
+                            std::mem::take(&mut pending.roots),
                             pending.sort,
                         );
                         self.finds.feed_focus.set(Some(pane));

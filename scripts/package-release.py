@@ -538,7 +538,7 @@ def copy_worker_files(stage, source_root, prefix, files, executables, *, project
 
 # The filesystem worker protocols the host accepts: filesystem-api's `Protocol`
 # (`TryFrom<u16>`); test_worker_packages checks that both agree.
-FILESYSTEM_WORKER_PROTOCOLS = (1, 2, 3, 4, 5)
+FILESYSTEM_WORKER_PROTOCOLS = (1, 2, 3, 4, 5, 6)
 
 
 def copy_filesystem_packages(stage, source, target, require_native=False, require_network=False,

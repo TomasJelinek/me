@@ -27,10 +27,11 @@ fn threshold_drag_uses_stable_identity_in_every_layout_and_suppresses_click() {
     test.window.set_left_rows(ModelRc::from(rows));
     let drags = Rc::new(RefCell::new(Vec::new()));
     let captured = drags.clone();
-    test.window.on_row_drag(move |pane, row, identity, _, _| {
-        captured.borrow_mut().push((pane, row, identity));
-        true
-    });
+    test.window
+        .on_row_drag(move |pane, row, identity, _, _, _| {
+            captured.borrow_mut().push((pane, row, identity));
+            true
+        });
     let clicks = Rc::new(RefCell::new(Vec::new()));
     let captured = clicks.clone();
     test.window
@@ -166,7 +167,7 @@ fn installed_drag_feedback_shows_pending_copy_move_rejection_and_escape_cancels(
         .unwrap();
     assert!(
         test.window
-            .invoke_row_drag(0, row as i32, identity, source.x, source.y)
+            .invoke_row_drag(0, row as i32, identity, source.x, source.y, false)
     );
     assert_eq!(test.window.get_drag_feedback_state(), 1);
     assert_eq!(test.window.get_drag_label(), "Preparing drag…");
@@ -187,14 +188,28 @@ fn installed_drag_feedback_shows_pending_copy_move_rejection_and_escape_cancels(
     });
     let same_panel = ui::root_position(&test.window, "same panel", AccessibleRole::ListItem);
     test.window.invoke_drag_moved(same_panel.x, same_panel.y);
-    assert_eq!(test.window.get_drag_feedback_state(), 5);
-    assert!(
-        !commands
-            .borrow()
-            .iter()
-            .any(|command| matches!(command, Command::PreviewInternalDrop(_)))
-    );
+    assert_eq!(test.window.get_drag_feedback_state(), 2);
+    let local = commands
+        .borrow()
+        .iter()
+        .find_map(|command| match command {
+            Command::PreviewInternalDrop(request)
+                if matches!(
+                    request.destination,
+                    InternalDropDestination::PanelEntry {
+                        pane: PaneId::Left,
+                        entry: EntryId(2),
+                        ..
+                    }
+                ) =>
+            {
+                Some(request.cancel.clone())
+            }
+            _ => None,
+        })
+        .unwrap();
     test.window.invoke_drag_moved(target.x, target.y);
+    assert!(local.is_cancelled());
     assert_eq!(test.window.get_drag_feedback_state(), 2);
     let first = commands
         .borrow()

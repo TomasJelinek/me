@@ -128,6 +128,7 @@ fn job_progress_updates_its_row_in_place_and_keeps_the_jobs_model() {
         let destination = std::env::temp_dir().join("refresh-churn-jobs");
         h.presenter.borrow_mut().apply_with_sender(
             Event::DragDrop(DragDropEvent::DropAccepted {
+                confirm_move: false,
                 drag: None,
                 token: DropToken(id),
                 pane: PaneId::Right,

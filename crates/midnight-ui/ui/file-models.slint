@@ -6,6 +6,9 @@ export struct FileRow {
     tree-expanded: bool,
     tree-error: string,
     name: string,
+    // Parent of a result in a virtual search folder. Presentation only.
+    folder: string,
+    folder-tail: string,
     // The final dot suffix of a file, with the byte offset used by prefix highlighting.
     thumbnail-stem: string,
     thumbnail-extension: string,
@@ -60,9 +63,10 @@ export struct BriefSample {
 }
 
 export global BriefLayout {
-    // Right edges in grid coordinates. Each page uses the same columns.
+    // Right edges in grid coordinates, or a single repeated width for large lists.
     pure callback edges([BriefSample], int, int, length, length, length) -> [length];
     pure callback column-at([length], length) -> int;
+    pure callback name-tail(string, int) -> string;
 }
 
 export global FileColumnLayout {

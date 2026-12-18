@@ -217,7 +217,8 @@ pub(super) struct Job {
     /// before its next step (`failures::Context::Warning`).
     warning: Option<failures::Committed>,
     archive_publication: Option<archive_durability::Pending>,
-    archive_lookahead: Option<archive_lookahead::Next>,
+    copy_sync: Option<Box<dyn TransferCopyDirectorySync>>,
+    archive_lookahead: archive_lookahead::Queue,
     /// `TransferMetadataPolicy::PreserveTimesAndAttributes`, frozen with the request.
     preserve: bool,
     /// The dialog's switches (`TransferExtras`), frozen with the request.
@@ -322,6 +323,19 @@ impl Job {
     pub(super) fn take_drop_retention(&mut self) -> Option<Arc<crate::drag_drop::Retention>> {
         self.drop_retention.take()
     }
+    pub(super) fn begin_copy_batch(&mut self) {
+        // Move requires durable publication before removal. Required-metadata
+        // copies already own their preflight stages and sync them individually.
+        if self.move_work.is_none()
+            && self.metadata.is_none()
+            && self.progress.intent == TransferIntent::Copy
+            && let Some(batch) = self.destination.begin_copy_batch()
+        {
+            self.destination = batch.directory;
+            self.copy_sync = Some(batch.sync);
+        }
+    }
+
     pub(super) fn set_verification(&mut self, verification: TransferVerification) {
         self.verification = verification;
         self.progress.verification = verification;
@@ -409,7 +423,7 @@ impl Job {
                             && self
                                 .current
                                 .as_ref()
-                                .is_some_and(|work| link_job::is_link_kind(work.entry.item.kind))
+                                .is_some_and(|work| link_job::is_leaf_kind(work.entry.item.kind))
                     }
                     CopyChoice::SkipAllErrors | CopyChoice::Accept { .. } => false,
                     CopyChoice::Replace { .. } => conflict.can_replace,
@@ -476,7 +490,7 @@ impl Job {
             if pending && !was_pending {
                 lookahead = std::time::Instant::now();
             }
-            // One publication can wait for the next file's stage sync. Every return
+            // Published names can wait for the next stage sync. Every return
             // to the actor still confirms it, including pause, abort and conflict.
             let batch_ended = if pending && self.warning.is_none() {
                 lookahead.elapsed() >= budget
@@ -926,11 +940,23 @@ impl Job {
                     // written; now it gets the source folder's permissions, or those of
                     // any new folder (0777 before the umask) for a source without them.
                     let frame = self.stack.last().expect("completed traversal frame");
-                    let mode = frame.source.entry().item.metadata.unix_mode;
-                    if let Err(error) = frame
-                        .destination
-                        .set_published_permissions(mode.unwrap_or(0o777), &self.cancel)
-                    {
+                    let mode = frame
+                        .source
+                        .entry()
+                        .item
+                        .metadata
+                        .unix_mode
+                        .unwrap_or(0o777);
+                    let permissions = if frame.source.virtual_identity().is_some() {
+                        frame
+                            .destination
+                            .set_archive_permissions(mode, &self.cancel)
+                    } else {
+                        frame
+                            .destination
+                            .set_published_permissions(mode, &self.cancel)
+                    };
+                    if let Err(error) = permissions {
                         self.record_decided_error(error);
                     }
                     // The job stages nothing more in this folder.
@@ -1215,7 +1241,7 @@ impl Job {
         self.reject_followed_ancestor(work)?;
         // Copy recreates a link from its representation. Move moves the link itself
         // through its own capture (a rename, or a recreation across volumes).
-        let link = link_job::is_link_kind(work.entry.item.kind);
+        let link = link_job::is_leaf_kind(work.entry.item.kind);
         if link && self.move_work.is_none() {
             return self.prepare_link(work);
         }
@@ -1223,7 +1249,7 @@ impl Job {
         // the link is still where it was.
         let link_notes = if link {
             let source = work.source.as_ref().expect("unstarted link source");
-            let representation = source.link_representation(&self.cancel)?;
+            let representation = validate_native_leaf(source.as_ref(), &self.cancel)?;
             // Across volumes the link is recreated, possibly in another form (a Windows
             // junction for a symbolic link this process may not create): say which.
             let recreated = work
@@ -1835,7 +1861,7 @@ impl Job {
             });
         drop(self.current.take());
         self.drop_parked();
-        self.cleanup_archive_sibling();
+        self.cleanup_archive_siblings();
         self.progress.current_path = None;
         // The current copied-file owner is gone; later metadata/Move cleanup
         // must not keep sampling that completed attempt as a live file.
@@ -1869,6 +1895,19 @@ impl Job {
         }
         if let Some(failure) = current_link_cleanup {
             self.record_link_cleanup(failure);
+        }
+        // Published entries survive cancellation. Confirm all their writes
+        // after cleanup and metadata, while the destination is still held.
+        if let Some(sync) = self.copy_sync.take() {
+            self.progress.phase = CopyOperationPhase::Syncing;
+            self.store_progress();
+            if let Err(mut failure) = sync.sync() {
+                failure.message = format!(
+                    "Copied items remain in place. Durability is unconfirmed. {}",
+                    failure.message
+                );
+                self.record_cleanup_error(failure);
+            }
         }
         self.finish_discovery();
         // Keep heartbeat status nonterminal until owned native resources finish

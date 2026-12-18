@@ -10,11 +10,21 @@ impl TransferService for Devices {
     ) -> Result<Option<u64>, FsError> {
         assert!(!cancel.is_cancelled());
         match path.file_name().and_then(|name| name.to_str()) {
-            Some("same" | "target") => Ok(Some(7)),
+            Some("same" | "target" | "share") => Ok(Some(7)),
             Some("other") => Ok(Some(8)),
             Some("denied") => Err(error(io::ErrorKind::PermissionDenied, "metadata denied")),
             _ => Ok(None),
         }
+    }
+    fn link_destination(
+        &self,
+        path: &Path,
+        _: &Cancellation,
+    ) -> Result<TransferLinkDestination, FsError> {
+        Ok(TransferLinkDestination {
+            network: path == Path::new("share"),
+            ..Default::default()
+        })
     }
     fn prepare_transfer_source(
         &self,
@@ -29,6 +39,33 @@ impl TransferService for Devices {
         _: &Cancellation,
     ) -> Result<Arc<dyn TransferDirectory>, FsError> {
         panic!("default-action classification must not prepare a destination")
+    }
+}
+
+#[test]
+fn release_suggests_confirmation_only_for_moves_without_a_known_shared_local_device() {
+    use InternalDropIntent::{Auto, Copy, Move};
+    let cancel = Cancellation::default();
+    for (request, source, target, expected, confirm) in [
+        (Auto, "same", "target", TransferIntent::Move, false),
+        (Move, "same", "target", TransferIntent::Move, false),
+        (Move, "other", "target", TransferIntent::Move, true),
+        (Move, "unknown", "target", TransferIntent::Move, true),
+        (Move, "same", "denied", TransferIntent::Move, true),
+        (Auto, "same", "share", TransferIntent::Move, true),
+        (Auto, "other", "share", TransferIntent::Copy, false),
+        (Copy, "same", "share", TransferIntent::Copy, false),
+    ] {
+        let files = FileClipboard {
+            paths: vec![source.into()],
+            intent: FileClipboardIntent::Copy,
+        };
+        assert_eq!(
+            internal::release_intent(request, Some(&Devices), &files, Path::new(target), &cancel)
+                .unwrap(),
+            (expected, confirm),
+            "{request:?} from {source} to {target}"
+        );
     }
 }
 

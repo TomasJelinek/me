@@ -35,6 +35,14 @@ pub struct ViewerQuery {
     pub whole_words: bool,
 }
 
+/// The focused capability and the Find window's visible order at launch. IDs
+/// describe order only. The backend resolves each file through the capability.
+#[derive(Clone, Debug)]
+pub struct FindViewer {
+    pub source: Arc<dyn crate::CapturedFindFile>,
+    pub navigation: Arc<[crate::FindResultId]>,
+}
+
 #[derive(Clone, Debug)]
 pub struct ViewerLaunch {
     /// Startup-captured routing overrides; manifests and capabilities remain authoritative.
@@ -48,7 +56,7 @@ pub struct ViewerLaunch {
     /// Exact adopted inline tree; normalized only by the viewer backend.
     pub tree: Option<TreeViewer>,
     /// Guarded native Find result. Backend validates generation and native revision before capture.
-    pub find: Option<Arc<dyn crate::CapturedFindFile>>,
+    pub find: Option<FindViewer>,
     pub entries: Arc<[Entry]>,
     pub view: Arc<DirectoryIndex>,
     pub focused: PathBuf,

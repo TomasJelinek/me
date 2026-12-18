@@ -237,9 +237,12 @@ fn execute_in(
     }
     qualify(&target)?;
     target.check_recovery_parent(cancel)?;
-    // A preserved link (its own entry kind is Symlink) can replace a file or link
+    // A preserved link or FIFO can replace a file or link
     // like a file does; the original of a followed directory link cannot.
-    if source.is_link() && replace.is_some() && entry.item.kind != EntryKind::Symlink {
+    if source.is_link()
+        && replace.is_some()
+        && !matches!(entry.item.kind, EntryKind::Symlink | EntryKind::Other)
+    {
         return Err(unsupported(
             &target.path().join(name),
             "native directory link Move requires a vacant destination name",
@@ -458,8 +461,8 @@ fn validate_target(
         ) => {
             let replaceable = match source.item.kind {
                 EntryKind::File => current.entry().item.kind == EntryKind::File,
-                // A link replaces a file or another link, never a folder.
-                EntryKind::Symlink => matches!(
+                // Only a captured FIFO can enter Move as Other.
+                EntryKind::Symlink | EntryKind::Other => matches!(
                     current.entry().item.kind,
                     EntryKind::File | EntryKind::Symlink
                 ),

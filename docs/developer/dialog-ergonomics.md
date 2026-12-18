@@ -234,8 +234,10 @@ measurement.
   The footer is not stacked. The job window is never narrower than its widest footer,
   Pause and Resolve as glyphs beside Cancel operation, so they stay whole at
   its minimum size with any font. A notice's Details and Copy details go glyph-only
-  beside Close the same way. The failure decision window is never narrower than its
-  Retry, Skip and Skip all buttons.
+  beside Close the same way. The operation error window fits all offered actions,
+  including Cancel job and Decide later, on one line. The failed step heads
+  the dialog. Its height follows the reason and wrapped paths up to a limit,
+  after which the details scroll independently of the actions.
 - A dialog can hand `DialogFooter` its actions as data (`footer-actions`, a list of
   `FooterAction`: caption, glyph, hint, shortcut, enabled, primary, a `drop` rank and
   `hidden`) instead of buttons. The footer measures each caption as `ActionButton` lays

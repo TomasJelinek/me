@@ -1,12 +1,34 @@
 use super::*;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+const SIBLING: TreeRowId = TreeRowId(12);
+
 fn loaded() -> Presenter {
     let (mut p, root) = super::tree::fixture();
+    let publication = super::tree::publication(root.clone(), 1, true, true);
+    let mut rows = publication.view.rows.to_vec();
+    let mut sibling = rows[1].clone();
+    sibling.id = SIBLING;
+    sibling.entry = Entry::new(
+        EntryId(SIBLING.0),
+        root.entries[0].path.join("sibling"),
+        EntryKind::Directory,
+    );
+    rows.push(sibling);
+    let view = Arc::new(
+        TreeProjection::new(
+            root,
+            publication.view.stamp,
+            publication.view.layout_revision,
+            rows,
+        )
+        .unwrap(),
+    );
+    let selection = Arc::new(TreeSelectionSnapshot::from_bits(view.clone(), vec![1]).unwrap());
     p.apply_with_sender(
-        Event::Tree(Box::new(TreeEvent::Published(super::tree::publication(
-            root, 1, true, true,
-        )))),
+        Event::Tree(Box::new(TreeEvent::Published(
+            TreePublication::new(view, SelectionRevision(0), selection).unwrap(),
+        ))),
         &|_| true,
     );
     p
@@ -190,13 +212,27 @@ fn ready(p: &mut Presenter) -> DragId {
     id
 }
 
-fn release_to_child(p: &mut Presenter) -> (DragId, TreeViewStamp, TreeRequestId) {
-    let id = ready(p);
+#[test]
+fn a_dragged_tree_folder_cannot_be_its_own_drop_target() {
+    let mut p = loaded();
+    ready(&mut p);
     let identity = p.panes[0].row_identity(&p.panes[0].tree_row(1).unwrap().entry);
+    assert!(
+        p.preview_internal_drag_target(PaneId::Left, Some((2, &identity)))
+            .is_none()
+    );
+}
+
+fn sibling_target(p: &Presenter) -> InternalDropDestination {
+    let identity = p.panes[0].row_identity(&p.panes[0].tree_row(2).unwrap().entry);
+    p.preview_internal_drag_target(PaneId::Left, Some((3, &identity)))
+        .expect("drop onto a sibling folder")
+}
+
+fn release_to_sibling(p: &mut Presenter) -> (DragId, TreeViewStamp, TreeRequestId) {
+    let id = ready(p);
     let before = p.panes[0].tree.request;
-    let target = p
-        .preview_internal_drag_target(PaneId::Left, Some((2, &identity)))
-        .unwrap();
+    let target = sibling_target(p);
     assert!(matches!(
         &target,
         InternalDropDestination::TreeOccurrence {
@@ -225,7 +261,7 @@ fn release_to_child(p: &mut Presenter) -> (DragId, TreeViewStamp, TreeRequestId)
     assert_eq!(request.intent, InternalDropIntent::Move);
     let InternalDropDestination::TreeOccurrence {
         view,
-        row: TreeRowId(11),
+        row: SIBLING,
         request,
     } = &request.destination
     else {
@@ -276,10 +312,10 @@ fn folder_receipt(
 #[test]
 fn tree_drop_waits_for_exact_destination_and_retries_handoff_under_backpressure() {
     let mut p = loaded();
-    let (id, stamp, request) = release_to_child(&mut p);
+    let (id, stamp, request) = release_to_sibling(&mut p);
     let drops = Arc::new(AtomicUsize::new(0));
     p.apply_with_sender(
-        folder_receipt(id, stamp, request, TreeRowId(11), drops.clone()),
+        folder_receipt(id, stamp, request, SIBLING, drops.clone()),
         &|_| false,
     );
     assert_eq!(drops.load(Ordering::SeqCst), 0);
@@ -290,7 +326,7 @@ fn tree_drop_waits_for_exact_destination_and_retries_handoff_under_backpressure(
     });
     assert!(sent.borrow().iter().any(|command| matches!(command,
         Command::CompleteInternalDrop { id: actual, target }
-        if *actual == id && target.stamp() == stamp && target.row() == TreeRowId(11))));
+        if *actual == id && target.stamp() == stamp && target.row() == SIBLING)));
     assert!(p.drag_drop.tree.destination.is_none());
     sent.borrow_mut().clear();
     reclaim(&mut p, &drops);
@@ -300,7 +336,7 @@ fn tree_drop_waits_for_exact_destination_and_retries_handoff_under_backpressure(
 fn tree_drop_rejects_stale_navigation_or_a_mismatched_capture_without_resolving_paths() {
     for navigate in [false, true] {
         let mut p = loaded();
-        let (id, stamp, request) = release_to_child(&mut p);
+        let (id, stamp, request) = release_to_sibling(&mut p);
         if navigate {
             p.clear_tree(PaneId::Left, Some(NavigationId(88)));
         }
@@ -321,10 +357,7 @@ fn tree_drop_rejects_stale_navigation_or_a_mismatched_capture_without_resolving_
 fn hover_tree_capture_is_separate_from_release_and_stale_receipts_retire_off_ui() {
     let mut p = loaded();
     let id = ready(&mut p);
-    let identity = p.panes[0].row_identity(&p.panes[0].tree_row(1).unwrap().entry);
-    let target = p
-        .preview_internal_drag_target(PaneId::Left, Some((2, &identity)))
-        .unwrap();
+    let target = sibling_target(&p);
     let sent = RefCell::new(Vec::new());
     let send = |command| {
         sent.borrow_mut().push(command);

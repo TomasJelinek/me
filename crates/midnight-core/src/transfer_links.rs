@@ -95,6 +95,8 @@ pub const MAX_TRANSFER_LINK_PAYLOAD_BYTES: usize = 64 * 1024;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum TransferLinkKind {
     LinuxSymbolicLink,
+    /// A named pipe is a metadata-only leaf, never a stream of file bytes.
+    LinuxFifo,
     WindowsFileSymbolicLink,
     WindowsDirectorySymbolicLink,
     /// Only a separately qualified local junction; never a volume mount.
@@ -106,6 +108,7 @@ pub enum TransferLinkKind {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum TransferLinkFormat {
     LinuxSymlinkBytes,
+    LinuxFifoMode,
     WindowsSymbolicLinkUtf16,
     WindowsJunctionUtf16,
 }
@@ -113,6 +116,7 @@ pub enum TransferLinkFormat {
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum LinkPayload {
     Linux(Box<[u8]>),
+    Fifo(u32),
     Windows {
         substitute: Box<[u16]>,
         print: Box<[u16]>,
@@ -145,6 +149,23 @@ impl TransferLinkRepresentation {
             flags: 0,
             payload: LinkPayload::Linux(target.into()),
         })
+    }
+
+    /// Only the ordinary permission bits describe a new, empty named pipe.
+    pub fn linux_fifo(mode: u32) -> Self {
+        Self {
+            kind: TransferLinkKind::LinuxFifo,
+            format: TransferLinkFormat::LinuxFifoMode,
+            flags: 0,
+            payload: LinkPayload::Fifo(mode & 0o777),
+        }
+    }
+
+    pub fn linux_fifo_mode(&self) -> Option<u32> {
+        match self.payload {
+            LinkPayload::Fifo(mode) => Some(mode),
+            _ => None,
+        }
     }
 
     /// Exact substitute/print names, excluding native terminators. Unpaired
@@ -211,6 +232,7 @@ impl TransferLinkRepresentation {
     pub fn payload_len(&self) -> usize {
         match &self.payload {
             LinkPayload::Linux(target) => target.len(),
+            LinkPayload::Fifo(_) => 0,
             // The checked aggregate was accepted before either immutable allocation.
             LinkPayload::Windows { substitute, print } => (substitute.len() + print.len()) * 2,
         }
@@ -219,13 +241,13 @@ impl TransferLinkRepresentation {
     pub fn linux_target(&self) -> Option<&[u8]> {
         match &self.payload {
             LinkPayload::Linux(target) => Some(target),
-            LinkPayload::Windows { .. } => None,
+            LinkPayload::Windows { .. } | LinkPayload::Fifo(_) => None,
         }
     }
 
     pub fn windows_names(&self) -> Option<(&[u16], &[u16])> {
         match &self.payload {
-            LinkPayload::Linux(_) => None,
+            LinkPayload::Linux(_) | LinkPayload::Fifo(_) => None,
             LinkPayload::Windows { substitute, print } => Some((substitute, print)),
         }
     }
@@ -253,6 +275,7 @@ impl TransferLinkRepresentation {
             false
         }
         match &self.payload {
+            LinkPayload::Fifo(_) => false,
             LinkPayload::Linux(target) => {
                 target.first() != Some(&b'/') && leaves(depth, target.split(|byte| *byte == b'/'))
             }
@@ -507,6 +530,18 @@ mod tests {
         ] {
             assert!(!legacy.recreates_links(), "{legacy:?}");
         }
+    }
+
+    #[test]
+    fn linux_fifo_has_only_permissions_and_no_link_target() {
+        let fifo = TransferLinkRepresentation::linux_fifo(0o17640);
+        assert_eq!(fifo.linux_fifo_mode(), Some(0o640));
+        assert_eq!(fifo.kind(), TransferLinkKind::LinuxFifo);
+        assert_eq!(fifo.format(), TransferLinkFormat::LinuxFifoMode);
+        assert_eq!(fifo.linux_target(), None);
+        assert_eq!(fifo.windows_names(), None);
+        assert!(!fifo.relative_text_leaves(0));
+        assert_ne!(fifo, TransferLinkRepresentation::linux_fifo(0o600));
     }
 
     #[test]

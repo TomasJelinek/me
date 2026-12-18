@@ -58,11 +58,20 @@ fn reports() -> (Hover, Refused) {
 }
 
 struct Accepted {
+    links: CopyLinkPolicy,
     files: FileClipboard,
     destination: Arc<std::path::PathBuf>,
     intent: TransferIntent,
     verification: Option<TransferVerification>,
     permit: copy_operations::Reservation,
+}
+
+impl Accepted {
+    async fn enqueue(self, options: DropTransferOptions, copies: &copy_operations::Controller) {
+        copies
+            .enqueue_drop_reserved(self.files, self.intent, self.links, options, self.permit)
+            .await;
+    }
 }
 
 /// Keep provider registrations and capture capacity through normal job cleanup.
@@ -222,12 +231,14 @@ impl FileDropSink for Sink {
             pane: request.target.pane,
             item_count: request.files.paths.len(),
             destination: request.target.directory.clone(),
+            confirm_move: false,
             intent: TransferIntent::Copy,
             verification: None,
         };
         pending.insert(
             token,
             Accepted {
+                links: CopyLinkPolicy::Reject,
                 files: request.files,
                 destination: request.target.directory,
                 intent: TransferIntent::Copy,
@@ -871,31 +882,38 @@ impl Controller {
         verification: midnight_core::TransferVerification,
         copies: &copy_operations::Controller,
     ) {
-        let accepted = self
-            .pending
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .remove(&token);
-        if let Some(accepted) = accepted {
-            let request = CopyRequest {
-                start_policy: midnight_core::TransferStartPolicy::Immediate,
-                verification: accepted.verification.unwrap_or(verification),
+        if let Some(accepted) = self.take_drop(token) {
+            let options = DropTransferOptions {
+                token,
                 id,
-                clipboard: accepted.files,
                 destination: (*accepted.destination).clone(),
+                verification: accepted.verification.unwrap_or(verification),
+                start_policy: TransferStartPolicy::Immediate,
+                metadata: TransferMetadataPolicy::ContentOnly,
+                links: None,
+                extras: TransferExtras::default(),
+                name: None,
             };
-            copies
-                .enqueue_drop_reserved(request, accepted.intent, accepted.permit)
-                .await;
+            accepted.enqueue(options, copies).await;
         }
     }
-    pub(crate) fn reject(&self, token: DropToken) {
-        let accepted = self
-            .pending
+    pub(crate) async fn accept_with_options(
+        &self,
+        options: DropTransferOptions,
+        copies: &copy_operations::Controller,
+    ) {
+        if let Some(accepted) = self.take_drop(options.token) {
+            accepted.enqueue(options, copies).await;
+        }
+    }
+    fn take_drop(&self, token: DropToken) -> Option<Accepted> {
+        self.pending
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .remove(&token);
-        if let Some(accepted) = accepted {
+            .remove(&token)
+    }
+    pub(crate) fn reject(&self, token: DropToken) {
+        if let Some(accepted) = self.take_drop(token) {
             self.state
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())

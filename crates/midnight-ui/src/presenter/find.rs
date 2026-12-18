@@ -3,6 +3,8 @@ use super::*;
 use std::{cell::RefCell, rc::Rc};
 #[path = "find_actions.rs"]
 mod actions;
+#[path = "find_delete.rs"]
+mod delete;
 #[path = "find_feed.rs"]
 pub(crate) mod feed;
 #[path = "find_selection.rs"]
@@ -61,7 +63,7 @@ pub(crate) struct FindState {
     /// window with that panel focused, once.
     pub(crate) reveal_focus: std::cell::Cell<Option<PaneId>>,
     /// A viewer requested from search results in a panel, opened by the application.
-    feed_viewer: Option<ViewerLaunch>,
+    feed_viewer: Option<(ViewerLaunch, super::ViewerSource)>,
     /// Where the viewer `take_find_viewer` handed out last came from (`viewer_marks.rs`).
     pub(crate) taken_viewer_source: Option<super::ViewerSource>,
     /// The Find text the viewer `take_find_viewer` handed out last starts with
@@ -89,6 +91,7 @@ pub(crate) struct FindSession {
     pub current_directory: Option<Arc<PathBuf>>,
     pub running: bool,
     pub feeding: bool,
+    pub(crate) deleting: Option<(OperationId, Vec<PathBuf>)>,
     pub stopping: bool,
     pub duplicates: bool,
     pub progress: FindProgress,
@@ -108,6 +111,8 @@ pub(crate) struct FindSession {
     pub selection_revision: u64,
     /// The bytes of the selected files, for the status line.
     pub selection_bytes: u64,
+    /// Archive members prevent Delete for the entire selection.
+    pub selection_has_archive: bool,
     pending: Option<FindValidationRequest>,
     pending_file: Option<actions::PendingFile>,
     /// The native folder chooser opened by Add, bound to this session.
@@ -266,6 +271,7 @@ impl Presenter {
                 current_directory: None,
                 running: false,
                 feeding: false,
+                deleting: None,
                 stopping: false,
                 duplicates: false,
                 progress: FindProgress::default(),
@@ -277,6 +283,7 @@ impl Presenter {
                 selection: Default::default(),
                 selection_revision: 0,
                 selection_bytes: 0,
+                selection_has_archive: false,
                 pending: None,
                 pending_file: None,
                 picker: None,
@@ -347,6 +354,7 @@ impl Presenter {
         s.viewer_query = viewer_query;
         s.running = true;
         s.feeding = false;
+        self.retired.push(Box::new(s.deleting.take()));
         s.duplicates = form.duplicates;
         s.stopping = false;
         s.error.clear();
@@ -560,6 +568,7 @@ impl Presenter {
 
     /// After an event: search results shown in panels, and a revealed archive member.
     pub(super) fn flush_find_panels(&mut self) {
+        self.flush_find_deletes();
         self.flush_feeds();
         self.flush_find_archive_cursor();
     }
@@ -631,6 +640,14 @@ impl Presenter {
             }
             FindUpdate::Sorted(order) => {
                 if order.revision == s.sort_revision && order.ids.len() == s.results.len() {
+                    let order = if s.visible_count() == s.results.len() {
+                        order
+                    } else {
+                        // The backend still sorts the complete discovery snapshot.
+                        let filtered = s.filtered_order(order.ids.iter().copied(), |_| true);
+                        self.retired.push(Box::new(order));
+                        filtered
+                    };
                     self.retired.push(Box::new(s.order.replace(order)));
                 } else {
                     self.retired.push(Box::new(order));

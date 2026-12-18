@@ -164,8 +164,11 @@ pub struct Archive {
     /// Member positions of each folder, in increasing ID order.
     children: HashMap<u64, Vec<usize>>,
     zip: Option<zip::ZipArchive<formats::Shared>>,
-    /// The ZIP entry index of each readable member, in increasing ID order.
+    /// The ZIP entry index of each file or symbolic link we can stage, in ID order.
     zip_members: Vec<(u64, usize)>,
+    /// TAR keeps link targets in its headers, including GNU long links and PAX
+    /// linkpath records. Only the bounded target bytes are needed after indexing.
+    tar_links: Vec<(u64, Box<[u8]>)>,
     tar_content: Option<tar::Content>,
     sevenzip_content: Option<sevenzip::Content>,
     limits: Limits,
@@ -211,6 +214,7 @@ impl Archive {
             children: HashMap::new(),
             zip: None,
             zip_members: Vec::new(),
+            tar_links: Vec::new(),
             tar_content: None,
             sevenzip_content: None,
             limits,
@@ -361,6 +365,15 @@ impl Archive {
         if length == 0 || length > MAX_READ {
             return Err(Error::limit());
         }
+        if self
+            .member(entry)
+            .is_some_and(|node| node.kind == Kind::SymbolicLink)
+        {
+            return Err(Error::new(
+                ErrorCode::Unsupported,
+                "A link has no file content",
+            ));
+        }
         let content = if let Some(content) = self.contents.get(&entry) {
             *content
         } else {
@@ -380,7 +393,8 @@ impl Archive {
         Ok((bytes, offset + u64::from(length) == content.length))
     }
 
-    /// Complete format integrity checks before publishing a sealed content range. A
+    /// Stage a regular file or a protocol 6 symbolic link's raw target, without
+    /// following it. Complete integrity checks before publishing a sealed range. A
     /// failed read of the source is reported as itself, whatever a decoder made of it.
     pub fn prepare(&mut self, entry: u64) -> Result<Content, Error> {
         self.failure.take();
@@ -419,7 +433,8 @@ impl Archive {
                 "A folder has no byte content",
             ));
         }
-        if !member.readable {
+        let symlink = member.kind == Kind::SymbolicLink;
+        if !member.readable && !symlink {
             let message = unreadable_message(member.reason, member.encryption, &self.methods);
             return Err(Error::new(ErrorCode::Unsupported, message));
         }
@@ -433,6 +448,18 @@ impl Archive {
             return Err(password_required());
         }
         if let Some(tar) = &mut self.tar_content {
+            if symlink {
+                let target = tree::find(&self.tar_links, entry)
+                    .ok_or_else(|| Error::new(ErrorCode::Corrupt, "Missing TAR link target"))?;
+                let mut stage = Stage::new(
+                    self.storage.clone(),
+                    StagePurpose::Member { entry },
+                    declared_size,
+                    target.len() as u64,
+                )?;
+                stage.append(target)?;
+                return stage.finish();
+            }
             return tar.prepare(entry, self.storage.clone());
         }
         if let Some(sevenzip) = &mut self.sevenzip_content {
@@ -599,7 +626,7 @@ pub(crate) fn encryption_name(encryption: Encryption) -> &'static str {
 /// A listing reply's bytes besides its nodes: the frame header, request, count and flag.
 const PAGE_OVERHEAD: usize = 32;
 
-/// The most bytes `node` takes in a protocol 5 `Entries` reply (`wire.rs` in the
+/// The most bytes `node` takes in a protocol 6 `Entries` reply (`wire.rs` in the
 /// filesystem API): its two names, a compression method's name and the fixed fields at
 /// their largest. A page is cut by this, so its frame never exceeds `MAX_FRAME`.
 fn encoded_len(node: &Node) -> usize {

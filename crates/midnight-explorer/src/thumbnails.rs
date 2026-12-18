@@ -489,6 +489,8 @@ impl Bridge {
             busy = true;
         }
         let (rows, ranges) = window_targets(&window, &self.presenter);
+        let conflict_edge = window.invoke_visible_conflict_edge();
+        let conflict_token = window.get_copy_token();
         self.ranges_moved = ranges != self.ranges;
         self.ranges = ranges;
         let presenter = self.presenter.clone();
@@ -496,6 +498,11 @@ impl Bridge {
         // Native command artwork shares visible admission, but never enters an image decoder.
         // Retry a rejected send on the next pulse, even when the visible rows are unchanged.
         let refused = Cell::new(false);
+        state.sync_conflict_icons(&conflict_token, conflict_edge, &|command| {
+            let sent = (self.send)(command);
+            refused.set(!sent);
+            sent
+        });
         state.refresh_command_icons(&rows, &|command| {
             let sent = (self.send)(command);
             refused.set(refused.get() || !sent);

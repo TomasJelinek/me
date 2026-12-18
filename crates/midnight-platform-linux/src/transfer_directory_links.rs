@@ -3,6 +3,7 @@
 
 use super::destination::recovery::Revision;
 use super::*;
+use midnight_core::TransferLinkRepresentation;
 use rustix::{
     fs::{Access, AtFlags, Dir, FileType, PROC_SUPER_MAGIC, accessat, fstat, fstatfs, readlinkat},
     io::Errno,
@@ -246,8 +247,7 @@ pub(super) struct Probe {
     pub(super) leaf: Option<Leaf>,
 }
 
-/// A link transferred as a link: authority over the link itself and, under
-/// FollowLinks, why its target was not followed.
+/// A symbolic link or FIFO transferred without opening it for content.
 #[derive(Clone)]
 pub(super) struct Leaf {
     pub(super) original: Arc<OriginalLink>,
@@ -278,9 +278,27 @@ pub(super) fn probe(
     let mut snapshot = entry(&file, &path)?;
     let mut projected_link = None;
     let mut leaf = None;
+    if snapshot.item.kind == EntryKind::Other {
+        let kind = FileType::from_raw_mode(snapshot.item.metadata.unix_mode.unwrap_or_default());
+        let reason = match kind {
+            FileType::Fifo if traversal.as_ref().is_some_and(|t| t.recreates_links()) => None,
+            FileType::Fifo => Some("This operation cannot read a named pipe as a file."),
+            FileType::Socket => Some(
+                "A Unix socket belongs to a running service. Skip it and let the service recreate it.",
+            ),
+            FileType::CharacterDevice | FileType::BlockDevice => {
+                Some("Device nodes cannot be transferred. Skip this entry.")
+            }
+            _ => Some("This special file cannot be transferred. Skip this entry."),
+        };
+        if let Some(reason) = reason {
+            return Err(unsupported(&path, reason));
+        }
+    }
     if let Some(traversal) = traversal {
-        if snapshot.item.kind == EntryKind::Symlink {
+        if matches!(snapshot.item.kind, EntryKind::Symlink | EntryKind::Other) {
             let followed = match traversal.mode {
+                _ if snapshot.item.kind == EntryKind::Other => Followed::Not(None),
                 // The link itself is the whole transfer; its target is never opened.
                 DirectoryLinkMode::Preserve => Followed::Not(None),
                 DirectoryLinkMode::FollowLinks => follow(
@@ -710,7 +728,12 @@ pub(super) struct OriginalLink {
     stub: Arc<File>,
     entry: TransferEntry,
     revision: Revision,
-    payload: OsString,
+    payload: Payload,
+}
+
+enum Payload {
+    Symlink(OsString),
+    Fifo(u32),
 }
 
 impl Binding {
@@ -747,8 +770,11 @@ impl Binding {
         // belongs to the same target through NO_MAGICLINKS. A folder is opened as a
         // folder, which mounts an automount point of its own filesystem (an NFS
         // submount); the target's filesystem is checked on what is held.
-        let (target, reach) = open_target(&original, &original.payload, target_kind, false, None)?;
         let path = &original.entry.item.path;
+        let Payload::Symlink(text) = &original.payload else {
+            return Err(invalid(path, "Only a symbolic link has a target"));
+        };
+        let (target, reach) = open_target(&original, text, target_kind, false, None)?;
         if let Some(filesystem) = system_filesystem(&target, path)? {
             return Err(on_system_filesystem(path, filesystem));
         }
@@ -862,11 +888,11 @@ impl OriginalLink {
             stub,
             entry,
             revision,
-            payload,
+            payload: Payload::Symlink(payload),
         })
     }
 
-    /// A link kept as a link: its no-follow entry, revision and exact payload.
+    /// A preserved link or FIFO, with its no-follow entry, revision and payload.
     /// The payload is checked against the representation budget here, so a link
     /// that cannot be represented fails before anything is staged.
     pub(super) fn leaf(
@@ -877,12 +903,19 @@ impl OriginalLink {
         entry: TransferEntry,
     ) -> Result<Self, FsError> {
         let revision = Revision::of(&stub, &entry.item.path)?;
-        let payload = read_payload(&stub, &entry.item.path)?;
-        midnight_core::TransferLinkRepresentation::linux_symbolic_link(payload.as_bytes())
-            .map_err(|mut failure| {
-                failure.path = entry.item.path.clone();
-                failure
-            })?;
+        let payload = match entry.item.metadata.unix_mode {
+            Some(mode) if FileType::from_raw_mode(mode) == FileType::Fifo => Payload::Fifo(mode),
+            _ => {
+                let text = read_payload(&stub, &entry.item.path)?;
+                TransferLinkRepresentation::linux_symbolic_link(text.as_bytes()).map_err(
+                    |mut failure| {
+                        failure.path = entry.item.path.clone();
+                        failure
+                    },
+                )?;
+                Payload::Symlink(text)
+            }
+        };
         Ok(Self {
             parent: parent.clone(),
             parent_path: parent_path.to_owned(),
@@ -904,9 +937,24 @@ impl OriginalLink {
         &self.name
     }
 
-    /// The exact link text captured at preparation.
-    pub(super) fn payload(&self) -> &[u8] {
-        self.payload.as_bytes()
+    pub(super) fn representation(&self) -> Result<TransferLinkRepresentation, FsError> {
+        match &self.payload {
+            Payload::Symlink(text) => TransferLinkRepresentation::linux_symbolic_link(
+                text.as_bytes(),
+            )
+            .map_err(|mut failure| {
+                failure.path = self.entry.item.path.clone();
+                failure
+            }),
+            Payload::Fifo(mode) => Ok(TransferLinkRepresentation::linux_fifo(*mode)),
+        }
+    }
+
+    fn matches_type_and_mode(&self, metadata: &std::fs::Metadata) -> bool {
+        match self.payload {
+            Payload::Symlink(_) => metadata.is_symlink(),
+            Payload::Fifo(mode) => metadata.mode() == mode,
+        }
     }
 
     pub(super) fn native_file(&self) -> Arc<File> {
@@ -941,13 +989,20 @@ impl OriginalLink {
             .stub
             .metadata()
             .map_err(|failure| error(path, failure))?;
-        if !stat.file_type().is_symlink()
+        if !self.matches_type_and_mode(&stat)
             || stat.uid() != rustix::process::geteuid().as_raw()
             || stat.nlink() != 1
         {
             return Err(unsupported(
                 path,
-                "Moving a link requires a link that you own and that has one name",
+                match self.payload {
+                    Payload::Symlink(_) => {
+                        "Moving a link requires a link that you own and that has one name"
+                    }
+                    Payload::Fifo(_) => {
+                        "Moving a named pipe requires a pipe that you own and that has one name"
+                    }
+                },
             ));
         }
         Ok(())
@@ -1044,12 +1099,12 @@ impl OriginalLink {
         } else {
             self.revision == revision
         };
-        if !metadata.file_type().is_symlink()
+        if !self.matches_type_and_mode(&metadata)
             || identity_of(&metadata) != self.entry.identity
             || !revision_matches
-            || read_payload(&visible, path)? != self.payload
+            || matches!(&self.payload, Payload::Symlink(text) if read_payload(&visible, path)? != *text)
         {
-            return Err(invalid(path, "directory link binding or payload changed"));
+            return Err(invalid(path, "the original entry or its metadata changed"));
         }
         checked(cancel, path)
     }
@@ -1471,8 +1526,10 @@ fn discover_at(
 ) -> Result<(), FsError> {
     let path = &snapshot.item.path;
     checked(cancel, path)?;
-    // A link leaf is transferred as a link: count it, never open its target.
-    if snapshot.item.kind == EntryKind::Symlink && traversal.recreates_links() {
+    // Probe accepts only FIFOs among special entries. Count leaves without opening them.
+    if matches!(snapshot.item.kind, EntryKind::Symlink | EntryKind::Other)
+        && traversal.recreates_links()
+    {
         visit(&snapshot.item);
         return Ok(());
     }

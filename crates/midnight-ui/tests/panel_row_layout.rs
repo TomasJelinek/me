@@ -9,7 +9,7 @@ use i_slint_core::{
     window::WindowInner,
 };
 use midnight_ui::FileRow;
-use slint::{ComponentHandle, ModelRc, VecModel, platform::WindowAdapter};
+use slint::{ComponentHandle, Model, ModelRc, VecModel, platform::WindowAdapter};
 use std::{rc::Rc, sync::Arc};
 
 fn list_entries(
@@ -106,10 +106,39 @@ fn brief_fits_filenames_and_reflows_with_the_font_and_panel() {
     test.window.invoke_view_mode(1, 1);
     test.window.invoke_view_mode(0, 1);
     test.draw();
-    let columns = test.window.get_left_view_columns();
+    let columns = test.window.get_left_page_columns();
     assert!(columns >= 2);
-    assert!(test.window.get_right_view_columns() > columns);
-    let name = rendered_text(&test, "Quarterly report – Zürich 000.pdf");
+    assert!(test.window.get_right_page_columns() > columns);
+    assert_name_fits(&test, "Quarterly report – Zürich 000.pdf");
+    render::snapshot(&test, "brief-reports");
+    test.window.invoke_scroll_selection(0, -600.0);
+    test.draw();
+    assert!(test.window.get_left_visible_row_start() > 0);
+    assert_eq!(test.window.get_left_page_columns(), columns);
+
+    test.window.invoke_key(0, 7); // End
+    test.draw();
+    let rows = test.window.get_left_view_rows();
+    assert_eq!(test.window.get_left_view_columns(), (256 + rows - 1) / rows);
+    assert_eq!(test.window.get_left_list_content_y(), 0.0);
+    assert_eq!(test.window.get_left_visible_row_end(), 256);
+    assert_name_fits(&test, "Quarterly report – Zürich 255.pdf");
+    render::snapshot(&test, "brief-last-column");
+    test.resize(2400, 820);
+    let wide = test.window.get_left_page_columns();
+    assert!(wide > columns);
+    test.window.invoke_apply_fonts("".into(), 24, 24);
+    test.draw();
+    assert!(test.window.get_left_page_columns() < wide);
+    test.window.invoke_key(0, 6); // Home, irrespective of total column width.
+    test.draw();
+    assert_name_fits(&test, "Quarterly report – Zürich 000.pdf");
+    test.resize(500, 600);
+    assert_eq!(test.window.get_left_page_columns(), 1);
+}
+
+fn assert_name_fits(test: &ui::TestUi, caption: &str) {
+    let name = rendered_text(test, caption);
     let adapter: Rc<dyn WindowAdapter> = test.native.clone();
     let natural = name
         .borrow()
@@ -121,29 +150,95 @@ fn brief_fits_filenames_and_reflows_with_the_font_and_panel() {
             &name,
         )
         .preferred;
-    assert!(name.geometry().width() >= natural, "filename elided");
-    render::snapshot(&test, "brief-reports");
-    test.window.invoke_scroll_selection(0, -600.0);
-    test.draw();
-    assert!(test.window.get_left_visible_row_start() > 0);
-    assert_eq!(test.window.get_left_view_columns(), columns);
-
-    test.resize(2400, 820);
-    let wide = test.window.get_left_view_columns();
-    assert!(wide > columns);
-    test.window.invoke_apply_fonts("".into(), 24, 24);
-    test.draw();
-    assert!(test.window.get_left_view_columns() < wide);
     assert!(
-        test.window.get_left_view_columns() >= 3,
-        "width must be capped"
+        name.geometry().width() >= natural,
+        "filename elided: {caption}"
     );
-    test.resize(500, 600);
-    assert_eq!(test.window.get_left_view_columns(), 1);
 }
 
 #[test]
-fn brief_spends_spare_space_only_on_the_column_with_a_long_name() {
+fn brief_shows_a_partial_second_column_and_scrolls_it_into_view() {
+    use midnight_core::{Entry, EntryId, EntryKind, PaneId};
+    let mut test = ui::TestUi::new();
+    test.resize(1560, 940);
+    let path = std::path::PathBuf::from(std::path::MAIN_SEPARATOR_STR);
+    let filename =
+        |i| format!("tests-python-omni.physx.clashdetection.viewport.integration-{i:02}.sh");
+    let entries = (0..54)
+        .map(|i| {
+            let (name, kind) = if i < 8 {
+                (format!("dir-{i}"), EntryKind::Directory)
+            } else {
+                (filename(i), EntryKind::File)
+            };
+            Entry::new(EntryId(i + 1), path.join(name), kind)
+        })
+        .collect();
+    list_entries(&mut test, [(PaneId::Left, entries)]);
+    test.window.invoke_view_mode(0, 1);
+    test.draw();
+    render::snapshot(&test, "brief-shared-prefix");
+    assert_eq!(test.window.get_left_view_columns(), 2);
+    let panel = test.window.get_left_list_width();
+    let grid = test.window.get_left_list_grid_width();
+    let first = test.window.get_left_brief_edges().row_data(0).unwrap();
+    assert!(first < panel && grid > panel);
+    assert_eq!(test.window.get_left_list_content_x(), 0.0);
+    assert_name_fits(&test, &filename(8));
+    assert_name_fits(&test, &filename(9));
+    let second = filename(test.window.get_left_view_rows() as u64);
+    let row = ui::root_item(&test.window, &second, AccessibleRole::ListItem);
+    assert_eq!(
+        row.map_to_native_window(row.geometry().origin).x,
+        test.window.get_left_list_left() + first
+    );
+
+    // Drag the actual horizontal thumb underneath the last row.
+    let x = test.window.get_left_list_left() + 40.0;
+    let y = test.window.get_left_list_top() + test.window.get_left_list_height() + 7.0;
+    for (x, pressed) in [(x, true), (x + panel - 70.0, false)] {
+        ui::pointer_button(
+            &test.window,
+            slint::LogicalPosition::new(x, y),
+            slint::platform::PointerEventButton::Left,
+            pressed,
+        );
+        test.draw();
+    }
+    assert!(test.window.get_left_list_content_x() + grid <= panel);
+    render::snapshot(&test, "brief-scrolled");
+    test.window.invoke_key(0, 6); // Home
+    test.draw();
+    assert_eq!(test.window.get_left_list_content_x(), 0.0);
+    test.window.invoke_key(0, 12); // Right
+    test.draw();
+    assert!(test.window.get_left_list_content_x() + grid <= panel);
+    test.window.invoke_key(0, 11); // Left
+    test.draw();
+    assert_eq!(test.window.get_left_list_content_x(), 0.0);
+    test.resize(2800, 940);
+    assert_eq!(test.window.get_left_view_columns(), 2);
+    assert_name_fits(&test, &filename(53));
+
+    test.resize(720, 940);
+    render::snapshot(&test, "brief-narrow");
+    for i in [8, 9] {
+        let name = filename(i);
+        let row = ui::root_item(&test.window, &name, AccessibleRole::ListItem);
+        let ending = format!("-{i:02}.sh");
+        let labels = ui::visible_text_values(row);
+        assert!(
+            labels.iter().any(|label| {
+                let tail = label.trim_matches(['\u{2066}', '\u{2069}']);
+                tail != name && tail.ends_with(&ending) && name.ends_with(tail)
+            }),
+            "missing distinguishing ending in {labels:?}"
+        );
+    }
+}
+
+#[test]
+fn brief_keeps_short_columns_compact_despite_an_isolated_long_name() {
     use midnight_core::{Entry, EntryId, EntryKind, PaneId};
     let mut test = ui::TestUi::new();
     let path = std::path::PathBuf::from(std::path::MAIN_SEPARATOR_STR);
@@ -176,18 +271,17 @@ fn brief_spends_spare_space_only_on_the_column_with_a_long_name() {
     let short = test.window.get_right_list_grid_width() / columns as f32;
     assert!(short < 120.0, "short columns spread to {short}px");
     let row = ui::root_item(&test.window, &long, AccessibleRole::ListItem);
-    let wide = row.geometry().width();
-    assert!(wide > short && wide <= 320.0);
+    assert_eq!(row.geometry().width(), short);
     assert_eq!(
         test.window.get_left_list_grid_width(),
-        wide + (columns - 1) as f32 * short
+        test.window.get_right_list_grid_width()
     );
     let next = format!("{:02}.txt", test.window.get_left_view_rows());
     let second = ui::root_item(&test.window, &next, AccessibleRole::ListItem);
     assert_eq!(second.geometry().width(), short);
     assert_eq!(
         second.map_to_native_window(second.geometry().origin).x,
-        test.window.get_left_list_left() + wide
+        test.window.get_left_list_left() + short
     );
     render::snapshot(&test, "brief-outlier");
 }

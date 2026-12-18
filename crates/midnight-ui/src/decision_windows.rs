@@ -72,18 +72,23 @@ struct Record {
 }
 impl Record {
     fn refresh_previews(&self, presenter: &Presenter) {
-        if !self.key.token.starts_with("copy:") {
+        let Some(conflict) = presenter.overwrite_conflict(&self.key.token) else {
             return;
-        }
+        };
+        let edge = self.window.get_picture_edge();
+        let source_icon = presenter.conflict_icon(&conflict.source, edge);
+        let target_icon = presenter.conflict_icon(&conflict.target, edge);
         let source = presenter.conflict_preview(&self.key.token, true);
         let target = presenter.conflict_preview(&self.key.token, false);
         let mut details = self.window.get_source_details();
-        if details.preview != source {
+        if details.preview != source || details.icon != source_icon {
+            details.icon = source_icon;
             details.preview = source;
             self.window.set_source_details(details);
         }
         let mut details = self.window.get_target_details();
-        if details.preview != target {
+        if details.preview != target || details.icon != target_icon {
+            details.icon = target_icon;
             details.preview = target;
             self.window.set_target_details(details);
         }
@@ -177,6 +182,15 @@ pub(crate) fn install(
     jobs: JobWindows,
 ) {
     let ctx = context(main, &state, send, jobs);
+    let context = ctx.clone();
+    main.on_visible_conflict_edge(move || {
+        context.windows.borrow().records[0]
+            .as_ref()
+            .filter(|record| {
+                !record.window.get_failure_mode() && record.window.window().is_visible()
+            })
+            .map_or(0, |record| record.window.get_picture_edge())
+    });
     let context = ctx.clone();
     main.on_visible_copy_conflict(move || {
         context.windows.borrow().records[0]
@@ -343,6 +357,12 @@ fn open(
     // The alternate name stays raw in the editor. Its tooltip is display text.
     window.on_shown_name(|name| crate::shown_text(&name));
     crate::preview_fit::install_icons(&window);
+    let weak = main.as_weak();
+    window.on_picture_scale_changed(move || {
+        if let Some(main) = weak.upgrade() {
+            main.invoke_presentation_changed();
+        }
+    });
     dialog_presentation::apply(&window, p);
     window.set_token(key.token.as_str().into());
     if key.metadata {
@@ -375,9 +395,12 @@ fn open(
         window.set_can_skip(main.get_copy_can_skip());
         window.set_source_details(main.get_copy_source_details());
         window.set_target_details(main.get_copy_target_details());
+        if key.token.starts_with("copy-error:") {
+            window.set_failure_title(main.get_copy_failure_title());
+        }
         // A Copy/Move warning: the item was copied; Continue keeps it as it is.
         if p.copy_failure_is_warning(&key.token) {
-            window.set_failure_title("Copy/Move warning".into());
+            window.set_failure_title("Item copied with a warning".into());
             window.set_skip_text("Continue".into());
             window.set_skip_hint(
                 "Keep the copy without these times or attributes and continue this job.".into(),
@@ -572,6 +595,7 @@ mod tests {
         });
         let apply = |event| state.borrow_mut().apply_with_sender(event, send.as_ref());
         apply(Event::DragDrop(DragDropEvent::DropAccepted {
+            confirm_move: false,
             drag: None,
             token: DropToken(1),
             pane: PaneId::Right,

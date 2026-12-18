@@ -6,6 +6,11 @@ import { PathText } from "path-text.slint";
 import { NativeActionImage, FallbackIcons } from "action-icons.slint";
 import { DialogHeader, DialogWindowStyle } from "dialog-frame.slint";
 import { DialogText } from "dialog-text.slint";
+import { PreviewFit } from "preview-fit.slint";
+
+global ConflictPicture {
+    out property <length> size: 64px;
+}
 
 export struct ConflictDetails {
     icon: image,
@@ -52,7 +57,7 @@ component TransferArrow inherits Rectangle {
     private property <length> button-size: max(34px, Theme.control-height, Theme.icon-size + 12px);
     // Side by side, the button is centred on the cards' heading rows (ConflictItem's
     // 10px padding and half its 64px picture); stacked, it sits just above the arrow.
-    private property <length> heading-centre: 10px + 64px / 2;
+    private property <length> heading-centre: 10px + ConflictPicture.size / 2;
     private property <length> side-button-y: max(0px, root.heading-centre - root.button-size / 2);
     private property <length> centred-arrow: (root.height - 28px) / 2;
     private property <length> button-y: root.down
@@ -120,10 +125,15 @@ component ConflictItem inherits Rectangle {
             spacing: 6px; cross-axis-alignment: center;
             Image {
                 private property <bool> ready: root.details.preview.width > 0;
-                width: 64px; height: self.width; image-fit: contain;
-                source: self.ready ? root.details.preview : root.details.icon.width > 0 ? root.details.icon
+                // Never stretch the listing's small raster while the host loads the
+                // dialog icon. Keep the original preview for the hover popup.
+                private property <int> edge: round(self.width / 1phx);
+                private property <bool> sharp-icon: max(root.details.icon.width, root.details.icon.height) >= self.edge;
+                width: ConflictPicture.size; height: self.width; image-fit: contain;
+                source: self.ready || self.sharp-icon
+                    ? PreviewFit.icon(self.ready ? root.details.preview : root.details.icon, self.edge, self.edge)
                     : root.details.kind == "Folder" ? FallbackIcons.browse : FallbackIcons.documents;
-                colorize: self.ready || root.details.icon.width > 0 ? transparent : Theme.text;
+                colorize: self.ready || self.sharp-icon ? transparent : Theme.text;
                 PreviewTip { preview: root.details.preview; }
             }
             Text {
@@ -183,7 +193,24 @@ component ActionDivider inherits Rectangle {
     }
 }
 
+// Full paths can wrap at any character, including a long single component.
+component FailurePath inherits HorizontalLayout {
+    in property <string> label;
+    in property <string> value;
+    spacing: 8px;
+    Text {
+        text: root.label; width: Theme.font-size * 6.5;
+        font-size: Theme.font-size; color: Theme.secondary-text;
+        vertical-alignment: top; wrap: char-wrap;
+    }
+    Text {
+        text: root.value; color: Theme.text; font-size: Theme.font-size;
+        min-width: 0px; horizontal-stretch: 1; wrap: char-wrap;
+    }
+}
+
 export component CopyConflictDialog inherits Rectangle {
+    out property <int> picture-edge: round(ConflictPicture.size / 1phx);
     in property <bool> can-compare;
     callback compare();
     pure callback shown-name(string) -> string;
@@ -199,7 +226,7 @@ export component CopyConflictDialog inherits Rectangle {
     in property <bool> can-skip;
     // A Delete failure shares this prompt with its own heading and Skip all scope; a
     // Copy/Move warning with its own heading and Skip wording.
-    in property <string> failure-title: "Copy/Move needs attention";
+    in property <string> failure-title: "Transfer error";
     in property <string> skip-text: "Skip";
     in property <string> skip-hint: "Skip this failed item and continue this job.";
     in property <string> skip-all-text: "Skip all errors of this kind";
@@ -222,6 +249,13 @@ export component CopyConflictDialog inherits Rectangle {
         : header.regular-height + decision-content.preferred-height
             + max(Theme.text-line, Theme.font-size * 1.4) + Theme.dialog-field-height
             + max(32px, Theme.control-height, actions.min-height) + 50px;
+    // Use the actual caption widths and one footer for every failure decision.
+    // Two 12px insets and two 8px gaps surround the heading, details and footer.
+    out property <length> failure-width: root.failure-mode ? actions.min-width + later-button.min-width + 32px : 0px;
+    private property <length> failure-frame: header.compact-height + max(32px, Theme.control-height, actions.min-height, later-button.min-height) + 40px;
+    out property <length> failure-min-height: root.failure-frame + 3 * Theme.text-line + 12px;
+    out property <length> failure-height: root.failure-frame
+        + clamp(decision-content.preferred-height, 3 * Theme.text-line + 12px, max(260px, 13 * Theme.text-line));
     private property <bool> side-by-side: root.width >= max(560px, Theme.font-size * 43);
     private property <image> action-icon: root.moving ? FallbackIcons.move-item : FallbackIcons.copy;
     callback decide(int, string);
@@ -244,8 +278,8 @@ export component CopyConflictDialog inherits Rectangle {
         VerticalLayout {
             // Width determines wrapping and therefore the preferred window height.
             // Keep the side insets independent of the current window height.
-            padding: root.failure-mode ? 8px : root.comparing ? 12px : 16px;
-            spacing: root.compact ? 4px : root.failure-mode || root.comparing ? 6px : 10px;
+            padding: root.failure-mode || root.comparing ? 12px : 16px;
+            spacing: root.failure-mode ? 8px : root.compact ? 4px : root.comparing ? 6px : 10px;
             header := DialogHeader {
                 title: root.failure-mode ? root.failure-title
                     : root.comparing ? root.target-details.kind + " already exists"
@@ -253,7 +287,7 @@ export component CopyConflictDialog inherits Rectangle {
                 error: root.failure-mode; native-icon: root.native-icon; fallback-icon: root.action-icon;
                 compact: root.compact || root.failure-mode;
                 available-height: root.failure-mode ? 0px : root.height;
-                text-size: Theme.font-size * (root.failure-mode ? 1.0 : 1.2);
+                text-size: Theme.font-size * 1.2;
                 // The native title bar's X, Escape and Decide later defer; no second X.
                 closable: false;
             }
@@ -273,7 +307,7 @@ export component CopyConflictDialog inherits Rectangle {
                         x: 0px; y: 0px; width: content.content-width;
                         height: self.preferred-height;
                         padding-right: root.failure-mode || root.comparing ? 12px : 0px;
-                        spacing: root.comparing ? 6px : root.failure-mode ? 4px : 10px; alignment: start;
+                        spacing: root.comparing ? 6px : root.failure-mode ? 8px : 10px; alignment: start;
                         if root.comparing && root.side-by-side : HorizontalLayout {
                             spacing: 6px;
                             ConflictItem { heading: "Source"; incoming: true; details: root.source-details; other: root.target-details; horizontal-stretch: 1; }
@@ -295,6 +329,15 @@ export component CopyConflictDialog inherits Rectangle {
                         if root.failure-mode : Text {
                             text: root.body; color: Theme.text; font-size: Theme.font-size;
                             min-width: 0px; wrap: char-wrap;
+                        }
+                        if root.failure-mode && (root.source-details.full-path != "" || root.target-details.full-path != "") : VerticalLayout {
+                            spacing: 4px;
+                            if root.source-details.full-path != "" : FailurePath {
+                                label: "Source"; value: root.source-details.full-path;
+                            }
+                            if root.target-details.full-path != "" : FailurePath {
+                                label: "Destination"; value: root.target-details.full-path;
+                            }
                         }
                         if root.comparing : Text {
                             text: root.body; color: Theme.text; font-size: Theme.font-size;
@@ -331,39 +374,46 @@ export component CopyConflictDialog inherits Rectangle {
                     enabled: name.text != ""; clicked => { root.decide(2, name.text); }
                 }
             }
-            // Error actions stay beside the footer even when diagnostics exceed the viewport.
-            if root.failure-mode && (root.can-retry || root.can-skip || root.can-accept) : HScrollView {
-                min-width: 0px;
-                height: max(32px, Theme.control-height);
-                // Actions that do not fit pan with the wheel; a bar would cover them.
-                horizontal-scrollbar-policy: always-off;
-                failure-actions := HorizontalLayout {
-                    alignment: start; spacing: 8px; height: max(32px, Theme.control-height);
-                    if root.can-retry : HintedActionButton { text: "Retry"; hint: "Retry the failed step after resolving the problem."; clicked => { root.decide(8, ""); } }
-                    if root.can-accept : HorizontalLayout {
-                        spacing: 8px;
-                        HintedActionButton { text: root.accept-text; hint: "Copy this file without what is listed; a Move then removes the source, and that data with it."; clicked => { root.decide(10, ""); } }
-                        HintedActionButton { text: root.accept-all-text; hint: "Copy this and every later file of this job without such data, without asking again."; clicked => { root.decide(11, ""); } }
-                    }
-                    // One conditional, with the row's spacing, instead of one per button.
-                    if root.can-skip : HorizontalLayout {
-                        spacing: 8px;
-                        HintedActionButton { text: root.skip-text; hint: root.skip-hint; clicked => { root.decide(0, ""); } }
-                        HintedActionButton { text: root.skip-all-text; hint: root.skip-all-hint; clicked => { root.decide(9, ""); } }
-                    }
-                }
-            }
             HorizontalLayout {
                 spacing: root.transfer ? 4px : 8px;
                 strip := HScrollView {
                     horizontal-stretch: 1; min-width: 0px;
-                    height: max(32px, Theme.control-height + (root.compact && !root.transfer ? 12px : 0px), actions.min-height);
+                    height: max(32px, Theme.control-height + (root.compact && !root.transfer && !root.failure-mode ? 12px : 0px), actions.min-height);
                     horizontal-scrollbar-policy: always-off;
                     content-width: max(self.visible-width, actions.min-width);
                     actions := HorizontalLayout {
                         width: strip.content-width; height: strip.visible-height;
                         alignment: root.transfer ? stretch : end;
                         spacing: root.transfer ? 4px : 8px;
+                        if root.failure-mode && root.can-retry : HintedActionButton {
+                            text: "Retry"; text-only: true;
+                            hint: "Retry the failed step after resolving the problem.";
+                            clicked => { root.decide(8, ""); }
+                        }
+                        if root.failure-mode && root.can-accept : HorizontalLayout {
+                            spacing: 8px;
+                            HintedActionButton {
+                                text: root.accept-text; text-only: true;
+                                hint: "Copy this file without what is listed; a Move then removes the source, and that data with it.";
+                                clicked => { root.decide(10, ""); }
+                            }
+                            HintedActionButton {
+                                text: root.accept-all-text; text-only: true;
+                                hint: "Copy this and every later file of this job without such data, without asking again.";
+                                clicked => { root.decide(11, ""); }
+                            }
+                        }
+                        if root.failure-mode && root.can-skip : HorizontalLayout {
+                            spacing: 8px;
+                            HintedActionButton {
+                                text: root.skip-text; text-only: true; hint: root.skip-hint;
+                                clicked => { root.decide(0, ""); }
+                            }
+                            HintedActionButton {
+                                text: root.skip-all-text; text-only: true; hint: root.skip-all-hint;
+                                clicked => { root.decide(9, ""); }
+                            }
+                        }
                         if !root.failure-mode : HintedActionButton {
                             text: "Skip"; hint: "Keep the existing item and skip this source.";
                             // The default action, as in Salamander's Confirm File Overwrite
@@ -412,14 +462,14 @@ export component CopyConflictDialog inherits Rectangle {
                         }
                         if root.transfer : ActionDivider {}
                         HintedActionButton {
-                            text: "Cancel job"; compact: root.transfer; text-only: root.transfer;
+                            text: "Cancel job"; compact: root.transfer; text-only: root.transfer || root.failure-mode;
                             hint: "Stop this job. Completed changes are retained."; clicked => { root.decide(3, ""); }
                         }
                     }
                 }
                 later-button := HintedActionButton {
                     text: "Decide later"; primary: !root.transfer;
-                    text-only: root.transfer;
+                    text-only: root.transfer || root.failure-mode;
                     hint: "Continue browsing; resolve this decision from Jobs.";
                     clicked => { root.later(); }
                 }

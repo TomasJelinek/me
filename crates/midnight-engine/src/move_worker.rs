@@ -301,7 +301,7 @@ fn move_links(
 /// job moves links themselves, or (under FollowLinks) a link it cannot follow.
 fn movable_kind(kind: EntryKind, links: CopyLinkPolicy) -> bool {
     matches!(kind, EntryKind::File | EntryKind::Directory)
-        || (links.recreates_links() && link_job::is_link_kind(kind))
+        || (links.recreates_links() && link_job::is_leaf_kind(kind))
 }
 
 fn prepare_sources_inner(

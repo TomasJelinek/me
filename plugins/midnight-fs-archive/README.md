@@ -25,13 +25,20 @@ reports that the password is wrong or the archive is damaged. Unsupported codec,
 strong encryption and multi-volume input is not silently delegated to an external
 utility: such ZIP members, and the members of such 7z blocks, are listed with their
 size and the reason (protocol 4 `Unreadable`) but unreadable while the rest of the
-archive stays browsable. Links, special entries,
+archive stays browsable. Special entries,
 traversal, absolute names, backslashes, colons, NUL names and a file named by a
 final `.` component are not readable or extractable; such records stay visible at
 the root under their full raw name, and unsafe directory records are listed as
 non-navigable "other" entries. Harmless `.` components (`./usr/bin/tool`, as in
 `tar -C dir -cf x.tar .` and Debian data archives) name the current directory.
 TAR PAX global headers (`git archive`) are archive metadata, not members.
+Protocol 6 lists supported symbolic links as `SymbolicLink` with the exact target
+length (1 to 4095 bytes). A `Read` stages the raw target bytes for Copy. TAR uses
+the recorded link name, including GNU long links and PAX `linkpath`. ZIP and POSIX
+7z links use the same verified member decoding as files. The worker never follows
+a link or treats it as a readable file. The host checks target safety before
+creating a link. Hard links, unsupported links and targets outside the length
+limit remain unstaged.
 TAR and 7z duplicate member names have independent opaque IDs. The pinned ZIP
 reader indexes central-directory records by name. A valid Info-ZIP Unicode Path
 field supplies the name when its CRC-32 matches the name in the header. The worker
@@ -74,7 +81,7 @@ again. Decoding another block replaces the retained siblings. Corrupt
 payloads can therefore be listed but fail when read, just as with ZIP, and nothing
 unverified is retained. TAR indexes checked u64 ranges without reading its file
 payloads. Selected members stream directly into private host-owned spool files
-through the protocol-2 staging format (protocol 5 in this release). Compressed TAR
+through the protocol-2 staging format (protocol 6 in this release). Compressed TAR
 must decode and validate its complete outer stream into one private scratch file to
 discover headers; member leases reuse checked ranges of that verified file.
 Standalone compressed streams use the same verified scratch storage. No complete
@@ -199,7 +206,7 @@ the host's sandboxed-worker check. The large archive checks open and
 page through ZIP, TAR and 7z archives, including a 7z with an uncompressed header,
 of 100,001 members and of 100 members whose names take over 11 MiB.
 
-A listing page is cut by each node's largest encoded length in a protocol-5 `Entries`
+A listing page is cut by each node's largest encoded length in a protocol-6 `Entries`
 reply (`encoded_len` in `src/lib.rs`: both names, the name of an unsupported compression
 method and the fixed fields), so a page of long names or unsupported methods still fits
 one frame. A reply that the protocol still

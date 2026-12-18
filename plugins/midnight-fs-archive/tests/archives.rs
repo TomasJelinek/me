@@ -584,7 +584,7 @@ fn a_listing_page_of_unsupported_methods_fits_one_frame() {
     let mut frame = Vec::new();
     write_message_with_protocol(
         &mut frame,
-        Protocol::V5,
+        Protocol::V6,
         &Message::Entries {
             request: u64::MAX,
             entries: page,
@@ -800,15 +800,15 @@ fn a_failed_source_read_is_an_io_failure_never_an_invalid_archive() {
 }
 
 #[test]
-fn tar_and_compressed_tar_keep_only_ordinary_modes() {
+fn tar_and_compressed_tar_keep_setgid_only_for_directories() {
     let mut tar = tar::Builder::new(Vec::new());
     let mut header = tar::Header::new_gnu();
     header.set_entry_type(tar::EntryType::Directory);
-    header.set_mode(0o2750);
+    header.set_mode(0o7750);
     header.set_size(0);
     tar.append_data(&mut header, "bin", &[][..]).unwrap();
     header.set_entry_type(tar::EntryType::Regular);
-    header.set_mode(0o4751);
+    header.set_mode(0o6751);
     header.set_size(1);
     tar.append_data(&mut header, "bin/tool", &b"x"[..]).unwrap();
     let tar = tar.into_inner().unwrap();
@@ -819,7 +819,7 @@ fn tar_and_compressed_tar_keep_only_ordinary_modes() {
         let archive = Archive::open(format, bytes, Limits::default()).unwrap();
         let folder = &archive.list(1, 0).unwrap()[0];
         let tool = &archive.list(folder.id, 0).unwrap()[0];
-        assert_eq!(folder.attributes.unix_mode, Some(0o750));
+        assert_eq!(folder.attributes.unix_mode, Some(0o2750));
         assert_eq!(tool.attributes.unix_mode, Some(0o751));
     }
 }
@@ -923,4 +923,26 @@ fn zip_records_keep_permission_bits_and_implicit_folders_have_no_attributes() {
     let tool = &archive.list(folder.id, 0).unwrap()[0];
     assert_eq!(tool.attributes.unix_mode, Some(0o751));
     assert_eq!(archive.read(tool.id, 0, 7).unwrap().0, b"payload");
+}
+
+#[test]
+fn zip_setgid_is_only_for_safe_directory_records() {
+    let mut zip = zip::ZipWriter::new(Cursor::new(Vec::new()));
+    let options = zip::write::SimpleFileOptions::default().system(zip::System::Unix);
+    zip.add_directory("apps", options).unwrap();
+    zip.start_file("tool", options).unwrap();
+    let mut bytes = zip.finish().unwrap().into_inner();
+    let records: Vec<_> = bytes
+        .windows(4)
+        .enumerate()
+        .filter_map(|(offset, tag)| (tag == b"PK\x01\x02").then_some(offset))
+        .collect();
+    assert_eq!(records.len(), 2);
+    for (offset, mode) in records.into_iter().zip([0o042755u16, 0o106755]) {
+        bytes[offset + 40..offset + 42].copy_from_slice(&mode.to_le_bytes());
+    }
+    let archive = Archive::open(Format::Zip, bytes, Limits::default()).unwrap();
+    let entries = archive.list(1, 0).unwrap();
+    assert_eq!(entries[0].attributes.unix_mode, Some(0o2755));
+    assert_eq!(entries[1].attributes.unix_mode, Some(0o755));
 }

@@ -30,6 +30,10 @@ impl Presenter {
     }
 
     pub(crate) fn edit_file(&mut self, pane: PaneId, send: &dyn Fn(Command) -> bool) {
+        if self.feed(pane).is_some() {
+            self.feed_action(pane, find::feed::FeedAction::Edit, send);
+            return;
+        }
         if !self.native_action_allowed(pane) {
             return;
         }

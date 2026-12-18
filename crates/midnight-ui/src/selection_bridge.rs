@@ -21,6 +21,19 @@ struct Layout {
 }
 
 impl Layout {
+    // Brief keeps the background gutter fixed while columns move beneath it.
+    fn visible_width(&self) -> f32 {
+        if self.grid.mode == 1 {
+            (self.viewport_width - 24.0).max(0.0)
+        } else {
+            self.viewport_width
+        }
+    }
+
+    fn content_position(&self, shown: f32) -> f32 {
+        shown.clamp(0.0, self.visible_width()) - self.content_x
+    }
+
     fn row_at(
         &self,
         window: &MainWindow,
@@ -68,7 +81,7 @@ struct Bridge {
 }
 
 fn layout(window: &MainWindow, presenter: &Presenter, pane: PaneId) -> (Layout, f32) {
-    let p = &presenter.panes[pane.index()];
+    let structure = crate::RowStructure::from_presenter(presenter, pane);
     let (left, top, width, height, offset, mode, columns, page_rows, row_height) =
         if pane == PaneId::Left {
             (
@@ -95,24 +108,28 @@ fn layout(window: &MainWindow, presenter: &Presenter, pane: PaneId) -> (Layout, 
                 window.get_right_view_row_height(),
             )
         };
+    let mut edges: Vec<_> = if pane == PaneId::Left {
+        window.get_left_brief_edges().iter().collect()
+    } else {
+        window.get_right_brief_edges().iter().collect()
+    };
+    if edges.len() == 1 {
+        edges.clear(); // Uniform columns use the full extent and count.
+    }
     (
         Layout {
             grid: Grid {
                 mode,
                 columns: columns.max(0) as usize,
                 page_rows: page_rows.max(0) as usize,
-                count: p.display_len() + p.parent_offset(),
-                parent: p.parent_offset(),
+                count: structure.length + structure.parent,
+                parent: structure.parent,
                 width: if pane == PaneId::Left {
                     window.get_left_list_grid_width()
                 } else {
                     window.get_right_list_grid_width()
                 },
-                edges: if pane == PaneId::Left {
-                    window.get_left_brief_edges().iter().collect()
-                } else {
-                    window.get_right_brief_edges().iter().collect()
-                },
+                edges,
                 row_height,
             },
             left,
@@ -164,7 +181,7 @@ pub(crate) fn drop_row_at(
     {
         return None;
     }
-    if x < 0.0 || x >= layout.grid.width {
+    if x < 0.0 || x >= layout.grid.width || shown >= layout.visible_width() {
         return Some(None);
     }
     layout.row_at(window, pane, (x, y), offset)
@@ -187,10 +204,9 @@ fn repaint(window: &MainWindow, presenter: &Rc<RefCell<Presenter>>, pane: PaneId
         // Release the presenter before notifying: delegates read their rows.
         let (structure, edits) = {
             let presenter = presenter.borrow();
-            let pane = &presenter.panes[pane.index()];
             (
-                crate::RowStructure::from_pane(pane),
-                pane.row_edits().cloned(),
+                crate::RowStructure::from_presenter(&presenter, pane),
+                presenter.panes[pane.index()].row_edits().cloned(),
             )
         };
         rows.refresh_structure(
@@ -240,7 +256,7 @@ impl Bridge {
             *self.gesture.borrow_mut() = Some(gesture);
             return false;
         };
-        let (current, mut offset) = layout(window, &presenter, gesture.pane);
+        let (mut current, mut offset) = layout(window, &presenter, gesture.pane);
         let valid = presenter.rectangle_current(gesture.pane, &gesture.capture);
         drop(presenter);
         if self.cancel_pending.replace(false)
@@ -254,23 +270,28 @@ impl Bridge {
             return false;
         }
         if scroll && gesture.moved {
-            let y = gesture.pointer.1 - current.top;
-            let edge = 24.0_f32.min(current.height / 3.0);
+            let (position, extent) = if current.grid.mode == 1 {
+                (gesture.pointer.0 - current.left, current.visible_width())
+            } else {
+                (gesture.pointer.1 - current.top, current.height)
+            };
+            let edge = 24.0_f32.min(extent / 3.0);
             let step = (current.grid.row_height * 0.4).clamp(8.0, 64.0);
-            let delta = if y < edge {
+            let delta = if position < edge {
                 step
-            } else if y > current.height - edge {
+            } else if position > extent - edge {
                 -step
             } else {
                 0.0
             };
             if delta != 0.0 {
                 window.invoke_scroll_selection(gesture.pane.index() as i32, delta);
-                offset = layout(window, &self.presenter.borrow(), gesture.pane).1;
+                (current, offset) = layout(window, &self.presenter.borrow(), gesture.pane);
+                gesture.layout.content_x = current.content_x;
             }
         }
         let pointer = (
-            gesture.pointer.0 - current.left,
+            current.content_position(gesture.pointer.0 - current.left),
             gesture.pointer.1 - current.top - offset,
         );
         let distance = (
@@ -328,8 +349,11 @@ impl Bridge {
         if changed {
             gesture.previewed = Some(ranges);
         }
-        let x1 = gesture.anchor.0.clamp(0.0, current.grid.width);
-        let x2 = pointer.0.clamp(0.0, current.grid.width);
+        let screen_x = |x: f32| {
+            (x.min(current.grid.width) + current.content_x).clamp(0.0, current.visible_width())
+        };
+        let x1 = screen_x(gesture.anchor.0);
+        let x2 = screen_x(pointer.0);
         let y1 = (gesture.anchor.1 + offset).clamp(0.0, current.height);
         let y2 = (gesture.pointer.1 - current.top).clamp(0.0, current.height);
         let pane = gesture.pane;
@@ -375,13 +399,14 @@ impl Bridge {
             let pane = pane(id);
             let p = self.presenter.borrow();
             let (layout, offset) = layout(&window, &p, pane);
-            let point = (x - layout.left, y - layout.top);
+            let shown = x - layout.left;
+            let point = (layout.content_position(shown), y - layout.top);
             if y < layout.top
                 || y >= layout.top + layout.height
-                || point.0 < 0.0
-                || point.0 >= layout.viewport_width
-                || layout.content_x.abs() > 0.01
-                || !(point.0 >= layout.grid.width
+                || shown < 0.0
+                || shown >= layout.viewport_width
+                || !(shown >= layout.visible_width()
+                    || point.0 >= layout.grid.width
                     || layout.row_at(&window, pane, point, offset) == Some(None))
             {
                 return false;

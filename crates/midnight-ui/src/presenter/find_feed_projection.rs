@@ -17,10 +17,14 @@ pub(crate) struct FeedProjectionState {
     pub(crate) options: FindFeedOptions,
     pub(crate) desired: FindFeedOptions,
     pub(crate) view_revision: u64,
+    pub(crate) matches: Arc<[(usize, usize)]>,
     mask: Option<Arc<MaskSelection>>,
+    pub(super) close_requested: bool,
     removed: Vec<Arc<[PathBuf]>>,
     pending: Option<(Arc<FindFeedProjectionRequest>, bool)>,
     dirty: bool,
+    refresh: bool,
+    pub(super) renamed: Option<(PathBuf, PathBuf)>,
 }
 
 impl FeedProjectionState {
@@ -35,11 +39,44 @@ impl FeedProjectionState {
             desired: options.clone(),
             options,
             view_revision: 0,
+            matches: Arc::default(),
             mask: None,
+            close_requested: false,
             removed: vec![],
             pending: None,
             dirty: false,
+            refresh: false,
+            renamed: None,
         }
+    }
+    pub(super) fn paths_pending(&self) -> bool {
+        // Until the worker removes deleted or overwritten rows, their old
+        // marks could target a replacement at the same path.
+        self.renamed.is_some() || !self.removed.is_empty()
+    }
+
+    pub(super) fn selection_pending(&self) -> bool {
+        self.mask.is_some() || self.paths_pending()
+    }
+
+    pub(super) fn supersede_mask(&mut self) {
+        self.mask = None;
+    }
+
+    pub(crate) fn search_pending(&self) -> bool {
+        self.desired.query != self.options.query
+            || (!self.desired.query.is_empty()
+                && self.desired.filter_matches != self.options.filter_matches)
+    }
+
+    pub(crate) fn prefix_end(&self, row: usize) -> usize {
+        self.matches
+            .binary_search_by_key(&row, |m| m.0)
+            .map_or(0, |index| self.matches[index].1)
+    }
+
+    pub(crate) fn total(&self) -> usize {
+        self.all_entries.len()
     }
     pub(crate) fn cancel(&mut self) {
         if let Some((request, _)) = &self.pending {
@@ -59,6 +96,45 @@ impl Drop for FeedProjectionState {
 }
 
 impl Presenter {
+    /// Refresh the captured paths, including rows hidden by a filter.
+    pub(crate) fn refresh_feed(&mut self, pane: PaneId) -> bool {
+        let Some(feed) = self.feed_mut(pane) else {
+            return false;
+        };
+        feed.projection.refresh = true;
+        feed.projection.changed();
+        true
+    }
+
+    pub(super) fn sort_feed(
+        &mut self,
+        pane: PaneId,
+        column: SortColumn,
+        send: &dyn Fn(Command) -> bool,
+    ) -> bool {
+        let Some(feed) = self.feed(pane) else {
+            return false;
+        };
+        // Only columns with data in the captured results can order them.
+        let column = match column {
+            SortColumn::Name => FindSortColumn::Name,
+            SortColumn::Type => FindSortColumn::Extension,
+            SortColumn::FileType => FindSortColumn::FileType,
+            SortColumn::Attributes => FindSortColumn::Attributes,
+            SortColumn::Size => FindSortColumn::Size,
+            SortColumn::Modified => FindSortColumn::Modified,
+            SortColumn::Created | SortColumn::LinkTarget => {
+                return false;
+            }
+        };
+        let sort = FindSortSpec {
+            column,
+            descending: feed.projection.desired.sort.column == column
+                && !feed.projection.desired.sort.descending,
+        };
+        self.request_feed_sort(pane, sort, send)
+    }
+
     pub(crate) fn request_feed_sort(
         &mut self,
         pane: PaneId,
@@ -146,7 +222,6 @@ impl Presenter {
         }
         feed.projection.removed.push(paths.into());
         feed.projection.changed();
-        feed.selection_changed();
     }
 
     pub(super) fn flush_feed_projections(&mut self, send: &dyn Fn(Command) -> bool) {
@@ -167,14 +242,6 @@ impl Presenter {
                         || request.cancel.is_cancelled()
                 })
             {
-                if feed
-                    .projection
-                    .pending
-                    .as_ref()
-                    .is_some_and(|(request, _)| !Arc::ptr_eq(&request.selected, &feed.selected))
-                {
-                    feed.projection.mask = None;
-                }
                 feed.projection.changed();
             }
             let old = if feed.projection.dirty {
@@ -197,7 +264,16 @@ impl Presenter {
                     options: feed.projection.desired.clone(),
                     mask: feed.projection.mask.clone(),
                     removed: feed.projection.removed.clone().into(),
-                    folder_sizes: feed.sizes.sort_sizes(feed.projection.desired.sort),
+                    refresh: feed.projection.refresh,
+                    renamed: feed.projection.renamed.clone(),
+                    folder_sizes: if feed.projection.refresh
+                        || feed.projection.renamed.is_some()
+                        || !feed.projection.removed.is_empty()
+                    {
+                        Arc::default()
+                    } else {
+                        feed.sizes.sort_sizes(feed.projection.desired.sort)
+                    },
                     cancel: Cancellation::default(),
                 });
                 feed.projection.dirty = false;
@@ -250,14 +326,6 @@ impl Presenter {
                 .as_ref()
                 .is_some_and(|(request, _)| request.cancel.is_cancelled())
         {
-            if feed
-                .projection
-                .pending
-                .as_ref()
-                .is_some_and(|(request, _)| !Arc::ptr_eq(&request.selected, &feed.selected))
-            {
-                feed.projection.mask = None;
-            }
             feed.projection.changed();
             self.retired.push(receipt);
             return None;
@@ -270,9 +338,30 @@ impl Presenter {
             return None;
         };
         let request = request.clone();
+        feed.projection.refresh = false;
         match result {
             Ok(view) => {
+                // Keep a cursor moved since dispatch. If its file disappeared,
+                // use the same surviving neighbour as an ordinary listing.
+                let cursor = focused
+                    .and_then(|id| view.index.by_id.get(&id).copied())
+                    .or_else(|| {
+                        if feed.projection.search_pending() {
+                            return None;
+                        }
+                        let id = surviving_neighbour(
+                            &feed.entries,
+                            feed.cursor,
+                            &view.entries,
+                            &view.index,
+                        )?;
+                        view.index.by_id.get(&id).copied()
+                    })
+                    .unwrap_or(view.cursor);
+                feed.projection.renamed = None;
+                feed.rectangle = None;
                 let retired = (
+                    mem::replace(&mut feed.projection.matches, view.matches),
                     mem::replace(&mut feed.entries, view.entries),
                     mem::replace(&mut feed.index, view.index),
                     mem::replace(&mut feed.selected, view.selected),
@@ -284,14 +373,26 @@ impl Presenter {
                 );
                 feed.selected_count = view.selected_count;
                 feed.selected_bytes = view.selected_bytes;
-                // The cursor stays on the entry it is on now; where that entry is
-                // filtered out, it goes where the worker placed the request's cursor.
-                feed.cursor = focused
-                    .and_then(|id| feed.index.by_id.get(&id).copied())
-                    .unwrap_or(view.cursor);
+                feed.cursor = cursor;
+                if feed.projection.search_pending()
+                    && let Some(&(first, _)) = feed.projection.matches.first()
+                    && feed
+                        .projection
+                        .matches
+                        .binary_search_by_key(&feed.cursor, |m| m.0)
+                        .is_err()
+                {
+                    feed.cursor = first;
+                }
+                if focused != feed.focused().map(|entry| entry.id) || request.mask.is_some() {
+                    feed.range_anchor = None;
+                }
                 feed.projection.options = request.options.clone();
                 feed.projection.view_revision = feed.projection.view_revision.wrapping_add(1);
-                let sizes = if !request.removed.is_empty() {
+                let sizes = if !request.removed.is_empty()
+                    || request.refresh
+                    || request.renamed.is_some()
+                {
                     feed.rows_serial = super::find::feed::next_rows_serial();
                     Some(feed.sizes.reset())
                 } else {
@@ -306,7 +407,8 @@ impl Presenter {
             }
             Err(error) => {
                 feed.projection.mask = None;
-                let stale_source = !feed.projection.removed.is_empty();
+                feed.projection.desired = feed.projection.options.clone();
+                let stale_source = !feed.projection.removed.is_empty() || request.renamed.is_some();
                 if stale_source {
                     self.feed_close(pane);
                 }
@@ -464,7 +566,10 @@ mod tests {
         )));
         assert!(p.feed(PaneId::Left).unwrap().projection.desired.show_hidden);
         let path = p.feed(PaneId::Left).unwrap().entries[0].path.clone();
+        assert!(p.can_target_selection(PaneId::Left));
         p.remove_feed_projection_paths(PaneId::Left, vec![path.clone()]);
+        assert!(!p.can_target_selection(PaneId::Left));
+        assert!(p.feed(PaneId::Left).unwrap().files().is_none());
         p.flush_feed_projections(&|command| offer(&commands, command));
         let prune = commands.borrow_mut().pop().unwrap();
         assert_eq!(prune.entries.len(), 1);
@@ -512,6 +617,7 @@ mod tests {
             FindFeedProjectionResult {
                 request: stamp(&request),
                 result: Ok(FindFeedProjection {
+                    matches: Arc::default(),
                     all_entries: request.entries.clone(),
                     entries: request.visible.clone(),
                     index: Arc::new(DirectoryIndex::from_entries(&request.visible)),

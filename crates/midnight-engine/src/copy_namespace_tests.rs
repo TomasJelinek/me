@@ -2543,3 +2543,49 @@ fn announced_root_becoming_unknown_retains_global_exclusion() {
     drop(native);
     job.close();
 }
+
+#[test]
+fn subtree_announcements_visit_only_parents_with_selected_roots() {
+    let mut index = Index::default();
+    let child = |directory, root| PinFact {
+        root,
+        alias: root.is_none().then_some(directory),
+        access: TransferNamespaceAccess::Write,
+        probe: TransferNamespaceProbe::Known(Arc::from([entry(
+            parent(directory, &[directory, 2, 1]),
+            b"member",
+            None,
+            false,
+        )])),
+    };
+    for directory in 3..103 {
+        index.update(&child(directory, None), true).unwrap();
+    }
+    let tree = entry(parent(1, &[1]), b"out", Some(2), true);
+    let mut peer = Index::default();
+    peer.update(
+        &PinFact {
+            root: Some(0),
+            alias: None,
+            access: TransferNamespaceAccess::Read,
+            probe: TransferNamespaceProbe::Known(Arc::from([tree.clone()])),
+        },
+        true,
+    )
+    .unwrap();
+    assert!(index.conflicts(&peer));
+    for root in [1, 2] {
+        index.update(&child(4, Some(root)), true).unwrap();
+    }
+    assert_eq!(index.ancestor_parents[&id(2)].len(), 1);
+    index.update(&child(4, Some(1)), false).unwrap();
+    let mut related = HashSet::new();
+    index.related(&tree, &mut related);
+    assert_eq!(related, HashSet::from([2]));
+    index.update(&child(4, Some(2)), false).unwrap();
+    assert!(index.ancestor_parents.is_empty());
+    assert!(
+        index.conflicts(&peer),
+        "private bindings still exclude peers"
+    );
+}

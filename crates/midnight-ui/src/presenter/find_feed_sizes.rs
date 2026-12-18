@@ -92,25 +92,27 @@ impl FeedSizeState {
             .any(|scope| scope.running && scope.covers(entry))
     }
 
-    pub(crate) fn folder_size_text(&self, entry: &Entry, presenter: &Presenter) -> Option<String> {
-        if !matches!(entry.kind, EntryKind::Directory | EntryKind::DirectoryLink) {
-            return None;
-        }
-        let value = self.values.get(&entry.id);
-        let covered = self.covers(entry);
-        if value.is_none() && !covered {
-            return None;
-        }
-        Some(
-            crate::size_presentation::folder_size(
-                value,
-                self.measuring(entry),
-                covered,
-                presenter.preferences.values.size_display,
-                &presenter.number_locale,
-            )
-            .0,
+    pub(crate) fn size(&self, entry: &Entry) -> Option<&FolderSize> {
+        self.values.get(&entry.id)
+    }
+
+    pub(crate) fn presentation(
+        &self,
+        entry: &Entry,
+        presenter: &Presenter,
+    ) -> (String, i32, bool, String) {
+        crate::size_presentation::folder_size(
+            self.size(entry),
+            self.measuring(entry),
+            self.covers(entry),
+            presenter.preferences.values.size_display,
+            &presenter.number_locale,
         )
+    }
+
+    pub(crate) fn folder_size_text(&self, entry: &Entry, presenter: &Presenter) -> Option<String> {
+        (self.size(entry).is_some() || self.covers(entry))
+            .then(|| self.presentation(entry, presenter).0)
     }
 }
 
@@ -135,6 +137,10 @@ impl Presenter {
             }
             feed.revision = feed.revision.wrapping_add(1);
             self.desktop.status = "Cancelling folder size scan…".into();
+            return;
+        }
+        if feed.projection.selection_pending() {
+            self.feed_selection_waiting(pane);
             return;
         }
         let Some(next) = feed.sizes.next.checked_add(1) else {

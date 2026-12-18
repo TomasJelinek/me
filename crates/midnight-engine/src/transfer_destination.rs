@@ -333,6 +333,14 @@ pub(crate) fn move_facts(
     Ok(TransferLinkFacts::new(destination, source.as_ref()))
 }
 
+/// The same destination read that can refuse a Move also tells drag and drop
+/// whether to suggest confirmation for a network folder.
+#[derive(Default)]
+pub(crate) struct MoveAdmission {
+    pub(crate) network: bool,
+    pub(crate) refusal: Option<String>,
+}
+
 /// Why a Move of the items at `sources` to `destination` must not start, as the
 /// Copy/Move dialog says it (`move_facts`): the folder of one of them is not on the
 /// destination's volume, and the destination refuses a Move from another volume. None
@@ -346,14 +354,27 @@ pub(crate) fn move_refusal<'a>(
     destination: &std::path::Path,
     cancel: &Cancellation,
 ) -> Result<Option<String>, FsError> {
+    Ok(move_admission(transfers, sources, destination, cancel)?.refusal)
+}
+
+pub(crate) fn move_admission<'a>(
+    transfers: &dyn TransferService,
+    sources: impl IntoIterator<Item = &'a std::path::Path>,
+    destination: &std::path::Path,
+    cancel: &Cancellation,
+) -> Result<MoveAdmission, FsError> {
     let facts = transfers.link_destination(destination, cancel);
     admission_current(cancel, destination, &facts)?;
     let Ok(destination) = facts else {
-        return Ok(None);
+        return Ok(MoveAdmission::default());
+    };
+    let mut admission = MoveAdmission {
+        network: destination.network,
+        refusal: None,
     };
     // Only a destination that refuses such a Move can refuse this one.
     if destination.cross_volume_move_refusal().is_none() {
-        return Ok(None);
+        return Ok(admission);
     }
     // Each distinct folder is read once, however many selected items it holds.
     let mut folders = std::collections::HashSet::new();
@@ -364,12 +385,13 @@ pub(crate) fn move_refusal<'a>(
         }
         let facts = transfers.link_destination(folder, cancel);
         admission_current(cancel, folder, &facts)?;
-        let refusal = TransferLinkFacts::new(destination.clone(), Some(&facts?)).move_refusal();
-        if refusal.is_some() {
-            return Ok(refusal);
+        admission.refusal =
+            TransferLinkFacts::new(destination.clone(), Some(&facts?)).move_refusal();
+        if admission.refusal.is_some() {
+            break;
         }
     }
-    Ok(None)
+    Ok(admission)
 }
 
 /// A cancelled read during a Move's admission ends the admission as cancelled, whatever

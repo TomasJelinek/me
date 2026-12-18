@@ -68,6 +68,7 @@ pub(crate) struct Desktop {
     icons: mpsc::Sender<IconKey>,
     command_icons: watch::Sender<command_icons::View>,
     file_icons: watch::Sender<file_icons::View>,
+    conflict_icons: watch::Sender<Vec<IconKey>>,
     icon_edges: watch::Sender<IconEdges>,
     volume_icons: watch::Sender<Vec<IconKey>>,
     children: mpsc::Sender<TrackedChild>,
@@ -165,6 +166,7 @@ impl Desktop {
         let (icons, receiver) = mpsc::channel(64);
         let (command_icons, command_view) = watch::channel(command_icons::View::default());
         let (file_icons, file_view) = watch::channel(file_icons::View::default());
+        let (conflict_icons, conflicts) = watch::channel(Vec::new());
         let (icon_edges, drawn_edges) = watch::channel(IconEdges::default());
         tasks.spawn(scope.future(command_icons::worker(
             scope.clone(),
@@ -175,6 +177,7 @@ impl Desktop {
                 icons: receiver,
                 commands: command_view,
                 files: file_view,
+                conflicts,
                 edges: drawn_edges,
             },
         )));
@@ -222,6 +225,7 @@ impl Desktop {
             icons,
             command_icons,
             file_icons,
+            conflict_icons,
             icon_edges,
             volume_icons,
             children,
@@ -364,6 +368,20 @@ impl Desktop {
             };
             true
         });
+    }
+
+    /// Only the two types in the current overwrite prompt need its larger icons.
+    pub(crate) fn conflict_icons(&self, keys: Vec<IconKey>) {
+        if command_icons::valid_conflicts(&keys) {
+            self.conflict_icons.send_if_modified(|current| {
+                if *current == keys {
+                    return false;
+                }
+                // Retain only the validated contents, without spare command capacity.
+                *current = keys.clone();
+                true
+            });
+        }
     }
 
     /// Icons delivered so far are loaded again at edges they were not drawn at before.
@@ -1148,6 +1166,7 @@ async fn icon_worker(
         icons: receiver,
         commands,
         files,
+        conflicts: watch::channel(Vec::new()).1,
         edges,
     };
     command_icons::worker(scope, services, None, outbox, inputs).await;
@@ -1175,6 +1194,7 @@ fn fallback_icon(kind: IconKind) -> Option<IconPixels> {
     Some(IconPixels {
         width: 24,
         height: 24,
+        source_edge: 24,
         rgba: rgba.into(),
         generic: kind == IconKind::File,
     })
@@ -1211,6 +1231,7 @@ fn link_fallback(folder: bool) -> IconPixels {
     IconPixels {
         width: EDGE as u32,
         height: EDGE as u32,
+        source_edge: EDGE as u32,
         rgba: rgba.into(),
         generic: false,
     }
@@ -1401,6 +1422,7 @@ mod tests {
                 IconKind::Action(ActionIcon::View) => Some(IconPixels {
                     width: u32::from(MAX_ICON_EDGE) + 1,
                     height: 1,
+                    source_edge: u32::from(MAX_ICON_EDGE) + 1,
                     rgba: vec![255; (usize::from(MAX_ICON_EDGE) + 1) * 4].into(),
                     generic: false,
                 }),

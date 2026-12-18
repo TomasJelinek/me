@@ -93,6 +93,35 @@ pub(crate) fn prepare_ordinary_move_source(
 pub(crate) fn is_copy_command(command: &Command) -> bool {
     input::copy_command_id(command).is_some()
 }
+/// Native non-content entries are transferred by representation. Only a
+/// positively identified named pipe is supported among special files.
+pub(crate) fn validate_native_leaf(
+    source: &dyn TransferSource,
+    cancel: &Cancellation,
+) -> Result<TransferLinkRepresentation, FsError> {
+    let entry = source.entry();
+    let representation = source.link_representation(cancel)?;
+    let supported = match entry.item.kind {
+        EntryKind::Symlink | EntryKind::DirectoryLink => representation.linux_fifo_mode().is_none(),
+        EntryKind::Other => representation.linux_fifo_mode().is_some(),
+        _ => false,
+    };
+    if !supported
+        || source.virtual_identity().is_some()
+        || copy_binding(source) != Some(entry.identity)
+    {
+        return Err(FsError::from_io(
+            "copy entry",
+            &entry.item.path,
+            io::Error::new(
+                io::ErrorKind::Unsupported,
+                "This entry has no matching native representation.",
+            ),
+        ));
+    }
+    Ok(representation)
+}
+
 type Status = Arc<Mutex<CopyProgress>>;
 type Registry = Arc<Mutex<HashMap<OperationId, Registered>>>;
 pub(crate) const MAX_JOBS: usize = 32;
@@ -412,12 +441,13 @@ impl Controller {
     }
     pub(crate) async fn enqueue_drop_reserved(
         &self,
-        request: CopyRequest,
+        files: FileClipboard,
         intent: TransferIntent,
+        links: CopyLinkPolicy,
+        options: DropTransferOptions,
         capacity: Reservation,
     ) {
-        let mut input = CopyInput::from(request);
-        input.intent = intent;
+        let mut input = CopyInput::from_drop(files, intent, links, options);
         input._completions = capacity.completions();
         let (input, sender) = capacity.attach_input(input);
         self.enqueue_input_reserved(input, sender).await;

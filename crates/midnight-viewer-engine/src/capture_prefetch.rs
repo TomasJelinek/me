@@ -47,9 +47,11 @@ impl Shared {
 }
 
 impl Prefetch {
-    /// Start the window's actor. The already captured focused entry seeds its cache.
+    /// Start the window's actor. A cacheable order prefetches adjacent entries.
+    /// Find requires fresh authority for every navigation, even back to a file
+    /// already seen, so it supplies no cacheable order length.
     pub(crate) fn spawn(
-        len: usize,
+        cacheable_len: Option<usize>,
         current: usize,
         focused: Option<CapturedFile>,
         capture: CaptureEntry,
@@ -65,7 +67,7 @@ impl Prefetch {
             .name("viewer-capture".into())
             .spawn(move || {
                 let actor = Actor {
-                    len,
+                    cacheable_len,
                     capture,
                     closed,
                     cache: Vec::with_capacity(3),
@@ -165,7 +167,7 @@ enum Work {
 }
 
 struct Actor {
-    len: usize,
+    cacheable_len: Option<usize>,
     capture: CaptureEntry,
     closed: Arc<AtomicBool>,
     /// At most the last served entry and its two neighbors.
@@ -174,7 +176,7 @@ struct Actor {
 
 impl Actor {
     fn run(mut self, exit: &Exit, current: usize, focused: Option<CapturedFile>) {
-        if let Some(file) = focused {
+        if let Some(file) = focused.filter(|_| self.cacheable_len.is_some()) {
             self.cache.push((current, file));
         }
         let mut pending = self.neighbors(current);
@@ -233,9 +235,12 @@ impl Actor {
 
     /// Popped from the end: the next file first, then the previous one.
     fn neighbors(&self, index: usize) -> Vec<usize> {
+        let Some(len) = self.cacheable_len else {
+            return Vec::new();
+        };
         let mut neighbors: Vec<_> = [true, false]
             .into_iter()
-            .filter_map(|backwards| crate::navigation::adjacent_file(index, self.len, backwards))
+            .filter_map(|backwards| crate::navigation::adjacent_file(index, len, backwards))
             .filter(|neighbor| *neighbor != index)
             .collect();
         neighbors.dedup();
@@ -253,7 +258,9 @@ impl Actor {
             // Modified, replaced or removed since it was cached: use its current identity.
         }
         let result = self.fresh(index);
-        if let Ok(file) = &result {
+        if self.cacheable_len.is_some()
+            && let Ok(file) = &result
+        {
             self.cache.push((index, file.clone()));
         }
         result

@@ -54,6 +54,9 @@ pub enum Command {
     },
     /// The device-pixel edges at which the frontend now draws native icons.
     SetIconEdges(crate::IconEdges),
+    /// Up to two distinct type icons at the overwrite window's device-pixel size.
+    /// An empty view retires the previous request.
+    SetConflictIcons(Vec<IconKey>),
     EnqueueCapturedTransfer(crate::CapturedTransferRequest),
     RunFileList(Box<crate::FileListRequest>),
     ConfirmFileList {
@@ -285,6 +288,7 @@ pub enum Command {
         token: crate::DropToken,
         id: crate::OperationId,
     },
+    AcceptDropWithOptions(Box<crate::DropTransferOptions>),
     RejectDrop(crate::DropToken),
     InternalDrop(Box<crate::InternalDropRequest>),
     PreviewInternalDrop(Box<crate::InternalDropPreviewRequest>),
@@ -806,6 +810,11 @@ pub enum Event {
         pixels: Arc<IconPixels>,
     },
     IconLoaded {
+        key: IconKey,
+        pixels: Arc<IconPixels>,
+    },
+    /// The requested type and size, independent of the listing icon cache.
+    ConflictIconLoaded {
         key: IconKey,
         pixels: Arc<IconPixels>,
     },

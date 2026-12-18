@@ -72,9 +72,11 @@ running command.
 
 ### Feed to panel
 
-A [Find](developer/find.md) button that shows the search results as a list in the
-active [panel](#panel), where the panel keys (F3, F5, F6, F8 and selection) act on the
-real files; Backspace returns to the folder.
+A [Find](developer/find.md#feed-to-panel) button that opens a temporary virtual
+folder of matching files and folders in the originating [panel](#panel).
+Actions affect the originals. Back from an opened folder restores the results.
+Back from the results returns to the previous folder. The temporary history
+entry lasts only in the active tab and is never saved.
 
 ### Jobs
 

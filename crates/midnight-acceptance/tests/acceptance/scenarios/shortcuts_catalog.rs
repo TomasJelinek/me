@@ -1070,15 +1070,19 @@ fn probe_for(id: &str, paths: &Paths) -> Option<Probe> {
                     ..files
                 },
                 changes: &["cursor0"],
-                check: Box::new(move |_, before, after| {
-                    if after.copies > before.copies && pasted.is_file() {
-                        Ok(())
-                    } else {
-                        Err(format!(
-                            "no copy of the clipboard's file arrived ({} copy reports)",
-                            after.copies - before.copies
-                        ))
+                check: Box::new(move |app, before, after| {
+                    // A published file can appear before the final progress report.
+                    // Wait for the automatic Copy window to close after success.
+                    let state = crate::files_support::job(app, before.copies).map(|job| job.state);
+                    same(
+                        "the clipboard copy outcome",
+                        state,
+                        Some(midnight_core::CopyOperationState::Completed),
+                    )?;
+                    if !pasted.is_file() {
+                        return Err("the clipboard's file did not arrive".into());
                     }
+                    same("the open tools after Paste", &after.tools, &before.tools)
                 }),
                 inert: false,
             }

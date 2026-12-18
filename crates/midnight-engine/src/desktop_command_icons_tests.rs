@@ -221,10 +221,14 @@ struct SizedIcons {
     fixed: bool,
     /// The load of this key waits at the gate.
     held: Option<(IconKey, Arc<LoadGate>)>,
+    missing: Option<IconKey>,
 }
 impl IconService for SizedIcons {
     fn load_icon(&self, key: &IconKey) -> Result<Option<IconPixels>, FsError> {
         self.keys.lock().unwrap().push(key.clone());
+        if self.missing.as_ref() == Some(key) {
+            return Ok(None);
+        }
         if let Some((held, gate)) = &self.held
             && held == key
         {
@@ -274,6 +278,7 @@ impl OpenService for SizedIcons {
 struct SizedWorker {
     services: Arc<SizedIcons>,
     icons: mpsc::Sender<IconKey>,
+    conflicts: watch::Sender<Vec<IconKey>>,
     edges: watch::Sender<IconEdges>,
     events: mpsc::Receiver<Event>,
 }
@@ -291,6 +296,7 @@ fn sized_worker_with(services: SizedIcons) -> SizedWorker {
     let (views, commands) = watch::channel(View::default());
     drop(views);
     let (edges, drawn) = watch::channel(IconEdges::default());
+    let (conflicts, view) = watch::channel(Vec::new());
     let (sender, events) = mpsc::channel(64);
     tokio::spawn(worker(
         TaskLifetime::testing(services.clone()),
@@ -304,18 +310,30 @@ fn sized_worker_with(services: SizedIcons) -> SizedWorker {
             icons: receiver,
             commands,
             files: watch::channel(file_icons::View::default()).1,
+            conflicts: view,
             edges: drawn,
         },
     ));
     SizedWorker {
         services,
         icons,
+        conflicts,
         edges,
         events,
     }
 }
 
 impl SizedWorker {
+    async fn next_conflict(&mut self) -> (IconKey, u32) {
+        let event = tokio::time::timeout(Duration::from_secs(4), self.events.recv())
+            .await
+            .expect("an overwrite icon is delivered");
+        match event {
+            Some(Event::ConflictIconLoaded { key, pixels }) => (key, pixels.width),
+            other => panic!("unexpected event: {other:?}"),
+        }
+    }
+
     /// The next delivered key with the edge of its bitmap.
     async fn next(&mut self) -> (IconKey, u32) {
         let event = tokio::time::timeout(Duration::from_secs(4), self.events.recv())
@@ -337,6 +355,137 @@ impl SizedWorker {
             "an unexpected icon was delivered"
         );
     }
+}
+
+#[test]
+fn conflict_icon_views_accept_only_two_distinct_bounded_type_keys() {
+    let file = IconKey::for_path(Path::new("source.txt"), EntryKind::File).sized(MAX_ICON_EDGE);
+    let link = IconKey::for_path(Path::new("destination"), EntryKind::Symlink).sized(1);
+    assert!(valid_conflicts(&[]));
+    assert!(valid_conflicts(&[file.clone(), link.clone()]));
+    assert!(valid_conflicts(&[
+        IconKey::folder(),
+        IconKey::folder_link()
+    ]));
+    assert!(!valid_conflicts(&[file.clone(), link, IconKey::folder()]));
+    assert!(!valid_conflicts(&[file.clone(), file]));
+    for rejected in [
+        IconKey::drive(),
+        IconKey::action(ActionIcon::Copy),
+        IconKey::file().sized(0),
+        IconKey::file().sized(MAX_ICON_EDGE + 1),
+        IconKey {
+            drive_root: Some("root".into()),
+            ..IconKey::file()
+        },
+        IconKey {
+            extension: Some("txt".into()),
+            ..IconKey::folder()
+        },
+        IconKey {
+            extension: Some("x".repeat(129).into()),
+            ..IconKey::file()
+        },
+        IconKey {
+            extension: Some("path/name".into()),
+            ..IconKey::file()
+        },
+        IconKey {
+            extension: Some("a\0b".into()),
+            ..IconKey::file()
+        },
+    ] {
+        assert!(
+            !valid_conflicts(std::slice::from_ref(&rejected)),
+            "{rejected:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn conflict_icons_keep_requested_size_without_changing_listing_cache() {
+    for fixed in [false, true] {
+        let mut worker = sized_worker(fixed);
+        let file = IconKey::for_path(Path::new("missing.txt"), EntryKind::File);
+        worker.icons.send(file.clone()).await.unwrap();
+        assert_eq!(worker.next().await, (file.clone(), 32));
+        let pair = [file.clone().sized(120), IconKey::folder().sized(120)];
+        worker.conflicts.send(pair.to_vec()).unwrap();
+        let edge = if fixed { 32 } else { 120 };
+        for key in pair {
+            assert_eq!(worker.next_conflict().await, (key, u32::from(edge)));
+        }
+        // The original row remains cached and a type seen only in the prompt
+        // still needs its row icon.
+        worker.icons.send(file.clone()).await.unwrap();
+        worker.icons.send(IconKey::folder()).await.unwrap();
+        assert_eq!(worker.next().await, (IconKey::folder(), 32));
+        assert_eq!(
+            *worker.services.keys.lock().unwrap(),
+            [
+                file.clone(),
+                file.sized(edge),
+                IconKey::folder().sized(edge),
+                IconKey::folder(),
+            ]
+        );
+    }
+}
+
+#[tokio::test]
+async fn conflict_icons_coalesce_replacements_and_discard_a_stale_inflight_load() {
+    for closed in [false, true] {
+        let gate = Arc::new(LoadGate::default());
+        let release = Release(gate.clone());
+        let held = IconKey::file().sized(80);
+        let mut worker = sized_worker_with(SizedIcons {
+            held: Some((held.clone(), gate.clone())),
+            ..SizedIcons::default()
+        });
+        worker
+            .conflicts
+            .send(vec![held.clone(), IconKey::folder().sized(80)])
+            .unwrap();
+        tokio::time::timeout(Duration::from_secs(4), gate.entered.notified())
+            .await
+            .expect("the old view started loading");
+        worker
+            .conflicts
+            .send(vec![IconKey::folder().sized(90)])
+            .unwrap();
+        let latest = IconKey::folder_link().sized(120);
+        worker
+            .conflicts
+            .send(if closed { vec![] } else { vec![latest.clone()] })
+            .unwrap();
+        drop(release);
+        let mut asked = vec![held];
+        if !closed {
+            assert_eq!(worker.next_conflict().await, (latest.clone(), 120));
+            asked.push(latest);
+        }
+        worker.idle(ActionIcon::Exit).await;
+        asked.push(IconKey::action(ActionIcon::Exit));
+        assert_eq!(*worker.services.keys.lock().unwrap(), asked);
+    }
+}
+
+#[tokio::test]
+async fn conflict_icons_leave_missing_artwork_to_the_frontend() {
+    let missing = IconKey::folder_link().sized(120);
+    let mut worker = sized_worker_with(SizedIcons {
+        missing: Some(missing.clone()),
+        ..SizedIcons::default()
+    });
+    worker
+        .conflicts
+        .send(vec![missing, IconKey::file().sized(120)])
+        .unwrap();
+    assert_eq!(
+        worker.next_conflict().await,
+        (IconKey::file().sized(120), 120)
+    );
+    worker.idle(ActionIcon::Exit).await;
 }
 
 #[tokio::test]
@@ -607,6 +756,7 @@ async fn command_icons_progress_before_a_full_queue_of_cached_ordinary_duplicate
             icons: receiver,
             commands,
             files: watch::channel(file_icons::View::default()).1,
+            conflicts: watch::channel(Vec::new()).1,
             edges: watch::channel(IconEdges::default()).1,
         },
     ));

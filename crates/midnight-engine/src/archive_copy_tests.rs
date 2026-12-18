@@ -61,8 +61,15 @@ fn node(id: u64, parent: u64, name: &[u8], kind: EntryKind) -> ArchiveNode {
     }
 }
 fn input(mount: Arc<MemoryMount>, destination: &Path) -> ArchiveCopyRequest {
-    let entries: Vec<_> = mount
-        .nodes
+    archive_input(mount.clone(), &mount.nodes, destination)
+}
+
+fn archive_input(
+    mount: Arc<dyn ArchiveMount>,
+    nodes: &[ArchiveNode],
+    destination: &Path,
+) -> ArchiveCopyRequest {
+    let entries: Vec<_> = nodes
         .iter()
         .filter(|node| node.parent == 1)
         .cloned()
@@ -232,7 +239,7 @@ async fn preserving_gives_copied_members_recorded_times_and_attributes() {
         dated.windows_attributes = Some(0x2);
         let mut folder = node(3, 1, b"folder", EntryKind::Directory);
         folder.modified = folder_time;
-        folder.unix_mode = Some(0o750);
+        folder.unix_mode = Some(0o2750);
         folder.windows_attributes = Some(0x2);
         let mut inner = node(4, 3, b"inner", EntryKind::File);
         inner.modified = inner_time;
@@ -257,10 +264,11 @@ async fn preserving_gives_copied_members_recorded_times_and_attributes() {
             use std::os::unix::fs::PermissionsExt;
             let file = fs::metadata(temp.path().join("dated")).unwrap();
             assert_ne!(file.permissions().mode() & 0o100, 0);
+            let folder = fs::metadata(temp.path().join("folder")).unwrap();
+            assert_eq!(folder.permissions().mode() & 0o7000, 0o2000);
             if preserved {
-                let folder = fs::metadata(temp.path().join("folder")).unwrap();
                 assert_eq!(file.permissions().mode() & 0o777, 0o751);
-                assert_eq!(folder.permissions().mode() & 0o777, 0o750);
+                assert_eq!(folder.permissions().mode() & 0o7777, 0o2750);
             }
         }
         #[cfg(windows)]
@@ -1650,6 +1658,118 @@ async fn archive_selection_of_100001_copied() {
 mod approximate;
 #[path = "archive_copy_progress_tests.rs"]
 mod progress;
+#[cfg(target_os = "linux")]
+#[path = "archive_symlink_linux_tests.rs"]
+mod symlinks;
+
+#[tokio::test]
+async fn skip_all_unsupported_links_copies_the_other_selected_members_and_folder_contents() {
+    let temp = fixture();
+    let archive = mount(vec![
+        node(2, 1, b"before", EntryKind::File),
+        node(3, 1, b"libaddress_sorting.so", EntryKind::Symlink),
+        node(4, 1, b"libaddress_sorting.so.1", EntryKind::File),
+        node(5, 1, b"another", EntryKind::Symlink),
+        node(6, 1, b"folder", EntryKind::Directory),
+        node(7, 6, b"nested", EntryKind::Symlink),
+        node(8, 6, b"after", EntryKind::File),
+    ]);
+    let mut h = Harness::native();
+    h.controller
+        .enqueue_archive(input(archive, temp.path()))
+        .await;
+    let mut answered = false;
+    let done = loop {
+        match h.next().await {
+            CopyEvent::Failure(failure) => {
+                assert!(!answered, "Skip all asked again: {failure:?}");
+                assert!(failure.can_skip && !failure.can_retry);
+                assert_eq!(failure.error.kind, io::ErrorKind::Unsupported);
+                assert!(failure.error.path.ends_with("libaddress_sorting.so"));
+                assert_eq!(
+                    failure.error.message,
+                    "The archive provides no symbolic link target for this entry."
+                );
+                assert_eq!(fs::read(temp.path().join("before")).unwrap(), b"payload");
+                h.controller
+                    .decide(CopyDecision {
+                        id: failure.id,
+                        version: failure.version,
+                        choice: CopyChoice::SkipAllErrors,
+                    })
+                    .await;
+                answered = true;
+            }
+            CopyEvent::Conflict(conflict) => panic!("unexpected conflict: {conflict:?}"),
+            CopyEvent::Progress(progress) if progress.state.is_terminal() => break progress,
+            _ => {}
+        }
+    };
+    h.close().await;
+    assert!(answered, "{done:?}");
+    assert_eq!(done.state, CopyOperationState::CompletedWithErrors);
+    assert_eq!((done.requested_roots, done.completed_roots), (5, 2));
+    assert_eq!((done.files_completed, done.verified_bytes), (3, 21));
+    assert_eq!((done.skipped, done.failed), (3, 3));
+    for file in ["before", "libaddress_sorting.so.1", "folder/after"] {
+        assert_eq!(fs::read(temp.path().join(file)).unwrap(), b"payload");
+    }
+    for link in ["libaddress_sorting.so", "another", "folder/nested"] {
+        assert_eq!(
+            fs::symlink_metadata(temp.path().join(link))
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::NotFound
+        );
+    }
+}
+
+#[test]
+fn a_captured_archive_link_has_no_content_and_can_be_skipped_before_a_file() {
+    let temp = fixture();
+    let existing = temp.path().join("link");
+    fs::write(&existing, b"keep").unwrap();
+    let request = input(
+        mount(vec![
+            node(2, 1, b"link", EntryKind::Symlink),
+            node(3, 1, b"file", EntryKind::File),
+        ]),
+        temp.path(),
+    );
+    let cancel = Cancellation::default();
+    let mut roots = archive_source::resolve(&request, &cancel).unwrap();
+    assert!(roots[0].read_chunk(&mut [0; 7], &cancel).is_err());
+    let status = Arc::new(Mutex::new(initial(&request.into())));
+    let service = midnight_platform::LocalFileSystem::new(None);
+    let mut job = worker::Job::prepare_sources(
+        temp.path().into(),
+        roots,
+        &service,
+        cancel,
+        status,
+        TransferMetadataPolicy::ContentOnly,
+    )
+    .unwrap();
+    loop {
+        match job.step() {
+            worker::Step::Failure(failure) => {
+                assert!(failure.error.path.ends_with("link"));
+                assert!(job.accept_decision(CopyDecision {
+                    id: failure.id,
+                    version: failure.version,
+                    choice: CopyChoice::Skip,
+                }));
+            }
+            worker::Step::Conflict(_) => panic!("a link must never offer replacement"),
+            worker::Step::Continue => {}
+            worker::Step::Done => break,
+        }
+    }
+    let done = job.finish();
+    assert_eq!((done.skipped, done.files_completed), (1, 1));
+    assert_eq!(fs::read(existing).unwrap(), b"keep");
+    assert_eq!(fs::read(temp.path().join("file")).unwrap(), b"payload");
+}
 
 /// A member that cannot be copied out (here a link) fails alone: the copy asks about
 /// it, and Skip goes on with the members of its folder after it, which are copied.
@@ -1696,7 +1816,7 @@ async fn a_member_that_cannot_be_copied_is_skipped_alone() {
 struct LookaheadMount {
     inner: Arc<MemoryMount>,
     first_target: PathBuf,
-    staged_ahead: AtomicBool,
+    before_publication: std::sync::atomic::AtomicUsize,
     fail_second: bool,
     change_after_first: bool,
 }
@@ -1740,16 +1860,15 @@ impl ArchiveMount for LookaheadMount {
         length: u32,
         cancel: &Cancellation,
     ) -> Result<Vec<u8>, FsError> {
-        if entry == 4 && offset == 0 {
-            self.staged_ahead
-                .store(!self.first_target.exists(), Ordering::Relaxed);
-            if self.fail_second {
-                return Err(error(
-                    Path::new("source.tar.gz"),
-                    io::ErrorKind::Other,
-                    "second read failed",
-                ));
-            }
+        if offset == 0 && !self.first_target.exists() {
+            self.before_publication.fetch_add(1, Ordering::Relaxed);
+        }
+        if entry == 4 && offset == 0 && self.fail_second {
+            return Err(error(
+                Path::new("source.tar.gz"),
+                io::ErrorKind::Other,
+                "second read failed",
+            ));
         }
         self.inner.read(entry, offset, length, cancel)
     }
@@ -1767,7 +1886,7 @@ async fn small_archive_lookahead_keeps_verification_and_reports_failures_in_orde
         let mount = Arc::new(LookaheadMount {
             inner,
             first_target: first.clone(),
-            staged_ahead: AtomicBool::new(false),
+            before_publication: Default::default(),
             fail_second,
             change_after_first,
         });
@@ -1806,7 +1925,7 @@ async fn small_archive_lookahead_keeps_verification_and_reports_failures_in_orde
             }
         }
         let done = h.terminal(1).await;
-        assert!(mount.staged_ahead.load(Ordering::Relaxed));
+        assert_eq!(mount.before_publication.load(Ordering::Relaxed), 2);
         assert_eq!(done.files_completed, if fails { 1 } else { 2 });
         assert_eq!(done.verified_bytes, if fail_second { 7 } else { 14 });
         assert_eq!(fs::read(&first).unwrap(), b"payload");
@@ -1816,4 +1935,143 @@ async fn small_archive_lookahead_keeps_verification_and_reports_failures_in_orde
         }
         h.close().await;
     }
+}
+
+#[cfg(target_os = "linux")]
+fn zip_folder(
+    inner: Arc<MemoryMount>,
+    destination: &Path,
+) -> (ArchiveCopyRequest, Arc<LookaheadMount>) {
+    let mount = Arc::new(LookaheadMount {
+        inner,
+        first_target: destination.join("flat/000000.txt"),
+        before_publication: Default::default(),
+        fail_second: false,
+        change_after_first: false,
+    });
+    let mut request = archive_input(mount.clone(), &mount.inner.nodes, destination);
+    request.location.address.provider = "midnight.fs.archive".into();
+    request.location.address.format = Some(ArchiveFormat::Zip);
+    (request, mount)
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn zip_writeback_groups_are_bounded_and_stop_before_encrypted_members() {
+    for encrypted in [false, true] {
+        let temp = fixture();
+        let mut inner = many(35, true);
+        if encrypted {
+            Arc::get_mut(&mut inner).unwrap().nodes[5].access.encryption =
+                midnight_core::ArchiveEncryption::Aes256;
+        }
+        let (request, mount) = zip_folder(inner, temp.path());
+        let mut h = Harness::native();
+        h.controller.enqueue_archive(request).await;
+        let done = h.terminal(1).await;
+        h.close().await;
+        assert_eq!(done.state, CopyOperationState::Completed, "{done:?}");
+        assert_eq!(
+            mount.before_publication.load(Ordering::Relaxed),
+            if encrypted { 4 } else { 16 }
+        );
+        assert_eq!(
+            (
+                done.files_completed,
+                done.verified_bytes,
+                done.completed_bytes
+            ),
+            (35, 245, 245)
+        );
+        for index in 0..35 {
+            assert_eq!(
+                fs::read(temp.path().join(format!("flat/{index:06}.txt"))).unwrap(),
+                b"payload"
+            );
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn zip_conflict_waits_for_staged_siblings_and_keeps_later_files_in_order() {
+    let temp = fixture();
+    let folder = temp.path().join("flat");
+    fs::create_dir(&folder).unwrap();
+    let existing = folder.join("000004.txt");
+    fs::write(&existing, b"keep").unwrap();
+    let (request, mount) = zip_folder(many(10, true), temp.path());
+    let mut h = Harness::native();
+    h.controller.enqueue_archive(request).await;
+    let conflict = h.conflict(1).await;
+    h.controller
+        .decide(CopyDecision {
+            id: conflict.id,
+            version: conflict.version,
+            choice: CopyChoice::Merge { all: false },
+        })
+        .await;
+    let conflict = h.conflict(1).await;
+    assert_eq!(conflict.target.path, existing);
+    assert_eq!(mount.before_publication.load(Ordering::Relaxed), 4);
+    assert_eq!(fs::read(folder.join("000003.txt")).unwrap(), b"payload");
+    assert!(!folder.join("000005.txt").exists());
+    h.controller
+        .decide(CopyDecision {
+            id: conflict.id,
+            version: conflict.version,
+            choice: CopyChoice::Skip,
+        })
+        .await;
+    let done = h.terminal(1).await;
+    h.close().await;
+    assert_eq!(done.state, CopyOperationState::Completed, "{done:?}");
+    assert_eq!(
+        (done.files_completed, done.skipped, done.verified_bytes),
+        (9, 1, 63)
+    );
+    assert_eq!(fs::read(existing).unwrap(), b"keep");
+    assert_eq!(fs::read(folder.join("000009.txt")).unwrap(), b"payload");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn changed_zip_prevents_publication_of_the_whole_unpublished_group() {
+    check_changed_zip(false);
+    check_changed_zip(true);
+}
+
+#[cfg(target_os = "linux")]
+fn check_changed_zip(batch: bool) {
+    let temp = fixture();
+    let (request, mount) = zip_folder(many(5, true), temp.path());
+    let cancel = Cancellation::default();
+    let roots = archive_source::resolve(&request, &cancel).unwrap();
+    let status = Arc::new(Mutex::new(initial(&request.into())));
+    let service = midnight_platform::LocalFileSystem::new(None);
+    let mut job =
+        worker::Job::prepare_archive(temp.path().into(), roots, &service, cancel.clone(), status)
+            .unwrap();
+    if batch {
+        job.begin_copy_batch();
+    }
+    // Change the container after even the last sibling has reached EOF.
+    while mount.before_publication.load(Ordering::Relaxed) < 5 {
+        assert!(matches!(job.step(), worker::Step::Continue));
+    }
+    mount.inner.changed.store(true, Ordering::Release);
+    loop {
+        match job.step() {
+            worker::Step::Continue => {}
+            worker::Step::Failure(failure) => {
+                assert!(failure.error.message.contains("Source changed"));
+                break;
+            }
+            _ => panic!("a changed archive must fail before publication"),
+        }
+    }
+    cancel.cancel();
+    assert!(matches!(job.step(), worker::Step::Done));
+    assert_eq!(job.finish().files_completed, 0);
+    assert_eq!(fs::read_dir(temp.path().join("flat")).unwrap().count(), 0);
 }

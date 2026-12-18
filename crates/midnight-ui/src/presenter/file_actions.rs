@@ -65,6 +65,8 @@ struct CapturedMenu {
     files: SelectedFiles,
     paste_destination: PathBuf,
     fallback: bool,
+    /// Result mutations are allowed only while the same rows and marks are shown.
+    feed: Option<(u64, u64)>,
 }
 
 #[derive(Default)]
@@ -76,14 +78,14 @@ pub(crate) struct FileActionsState {
 
 impl Presenter {
     pub(crate) fn copy_files(&mut self, pane: PaneId, send: &dyn Fn(Command) -> bool) {
-        if self.panes[pane.index()].tree_view().is_some() {
+        if self.feed(pane).is_none() && self.panes[pane.index()].tree_view().is_some() {
             self.request_tree_clipboard(pane, FileClipboardIntent::Copy, send);
             return;
         }
         self.request_selection_action(pane, selection_actions::SelectionIntent::Copy, send);
     }
     pub(crate) fn cut_files(&mut self, pane: PaneId, send: &dyn Fn(Command) -> bool) {
-        if self.panes[pane.index()].tree_view().is_some() {
+        if self.feed(pane).is_none() && self.panes[pane.index()].tree_view().is_some() {
             self.request_tree_clipboard(pane, FileClipboardIntent::Move, send);
             return;
         }
@@ -149,6 +151,49 @@ impl Presenter {
         anchor: MenuAnchor,
         send: &dyn Fn(Command) -> bool,
     ) {
+        if self.feed(pane).is_some() {
+            if self.menu_pending() || self.feed_selection_waiting(pane) {
+                return;
+            }
+            self.feed_click(pane, row, false, false);
+            let Some(feed) = self.feed(pane) else { return };
+            let Some(entry) = feed.entries.get(row) else {
+                return;
+            };
+            let Some(parent) = entry.path.parent() else {
+                return;
+            };
+            // A selection may cross directories, which a native item menu cannot represent.
+            let files = if feed.selected[row] {
+                let Some(files) = feed.files() else { return };
+                files
+            } else {
+                SelectedFiles {
+                    selection: Arc::default(),
+                    view: feed.index.clone(),
+                    fallback: Some(entry.path.clone()),
+                }
+            };
+            let context = MenuContext {
+                pane,
+                navigation: NavigationId(self.panes[pane.index()].generation),
+                displayed: self.panes[pane.index()].displayed_generation(),
+                destination: parent.to_owned(),
+                focused: entry.path.clone(),
+                kind: entry.kind,
+                anchor,
+                target: ShellMenuTarget::Items,
+            };
+            self.file_actions.menu = Some(CapturedMenu {
+                feed: Some((feed.rows_serial, feed.selection_revision)),
+                paste_destination: entry.path.clone(),
+                files,
+                context,
+                fallback: true,
+                request: self.desktop.request(),
+            });
+            return;
+        }
         if self.panes[pane.index()].tree_view().is_some() {
             self.request_tree_entry_menu(pane, row, anchor, send);
             return;
@@ -291,6 +336,7 @@ impl Presenter {
                 files,
                 paste_destination,
                 fallback: false,
+                feed: None,
             });
         } else {
             self.retired.push(Box::new((context, files)));
@@ -368,6 +414,42 @@ impl Presenter {
         action: MenuAction,
         send: &dyn Fn(Command) -> bool,
     ) {
+        let pane = menu.context.pane;
+        if let Some(stamp) = menu.feed {
+            let Some(feed) = self.feed(pane).filter(|feed| {
+                !feed.projection.selection_pending()
+                    && (feed.rows_serial, feed.selection_revision) == stamp
+                    && feed
+                        .focused()
+                        .is_some_and(|entry| entry.path == menu.context.focused)
+            }) else {
+                self.desktop.report(
+                    "Search results changed",
+                    "Open the item's menu again.".into(),
+                );
+                return;
+            };
+            match action {
+                MenuAction::Open => return self.open_feed_row(pane, feed.cursor, send),
+                MenuAction::Rename => return self.feed_rename(pane, send),
+                MenuAction::Delete => {
+                    return self.feed_delete(
+                        pane,
+                        DeleteMode::Trash,
+                        menu.files.fallback.is_some(),
+                        send,
+                    );
+                }
+                MenuAction::Paste
+                    if menu.context.kind != EntryKind::Directory
+                        || menu.files.selection.len() > 1 =>
+                {
+                    self.feed_refuse("Paste");
+                    return;
+                }
+                _ => {}
+            }
+        }
         match action {
             MenuAction::Open => match menu.context.kind {
                 EntryKind::Directory => {

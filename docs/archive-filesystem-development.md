@@ -9,20 +9,20 @@ streaming, memory and integrity rules in detail.
 
 ## Package and contracts
 
-- The package is `midnight.fs.archive`, version 0.3.0, kind `filesystem-worker`, with
+- The package is `midnight.fs.archive`, version 0.4.0, kind `filesystem-worker`, with
   the executable `midnight-fs-archive` (`midnight-fs-archive.exe` on Windows). It is
   installed in the application's `filesystems/midnight.fs.archive/` folder with its
   `plugin.toml`, `third-party.md` (the plugin's `THIRD-PARTY.md`) and the generated
   `licenses/` folder, whose Markdown notices also have lowercase names.
-- Its manifest declares `protocol = 5`, `stable_entry_ids = true` and eleven formats:
+- Its manifest declares `protocol = 6`, `stable_entry_ids = true` and eleven formats:
   `zip`, `tar`, `gzip`, `tar-gzip`, `7z`, `xz`, `tar-xz`, `bzip2`, `tar-bzip2`, `zstd`
   and `tar-zstd`. A change to how member IDs are assigned needs a new package version.
-- It speaks protocol 5 of the public filesystem API 0.6.0
+- It speaks protocol 6 of the public filesystem API 0.7.0
   ([worker protocol](../filesystem-api/PROTOCOL.md)): protocol 2 streams verified
   members into host-owned spool files, protocol 3 cancels member reads cooperatively,
-  protocol 4 adds passwords (`Unlock`) and unreadable-member diagnostics, and
-  protocol 5 adds recorded POSIX and DOS/Windows attributes. The host also accepts
-  installed workers using protocols 1 to 4.
+  protocol 4 adds passwords (`Unlock`) and unreadable-member diagnostics,
+  protocol 5 adds recorded POSIX and DOS/Windows attributes, and protocol 6
+  adds symbolic link targets. The host also accepts protocols 1 to 5.
 - It starts through the sandbox handshake of the public worker SDK 0.2.2, takes no
   file name or command arguments, and reads the archive only through the host's
   bounded, revision-checked source broker. It never receives native or destination

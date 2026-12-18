@@ -5,6 +5,9 @@ import { Theme } from "theme.slint";
 import { ErrorNotice } from "error-notice.slint";
 
 export component DecisionWindow inherits DialogWindow {
+    out property <int> picture-edge: dialog.picture-edge;
+    callback picture-scale-changed();
+    changed picture-edge => { root.picture-scale-changed(); }
     in property <string> title-text: "Operation decision";
     title: root.title-text;
     in property <string> token;
@@ -24,7 +27,7 @@ export component DecisionWindow inherits DialogWindow {
     in property <bool> failure-mode;
     in property <bool> can-retry;
     in property <bool> can-skip;
-    in property <string> failure-title: "Copy/Move needs attention";
+    in property <string> failure-title: "Transfer error";
     in property <string> skip-text: "Skip";
     in property <string> skip-hint: "Skip this failed item and continue this job.";
     in property <string> skip-all-text: "Skip all errors of this kind";
@@ -39,48 +42,14 @@ export component DecisionWindow inherits DialogWindow {
     public function apply-preferences(scheme: int, density: int, family: string, desktop: int, touch: int) {
         root.apply-tool-theme(scheme, density, family, desktop, touch);
     }
-    preferred-width: max(700px, Theme.font-size * 38);
-    preferred-height: root.allow-alternate-name && !root.failure-mode
-        ? dialog.transfer-height : max(500px, Theme.font-size * 25);
-    // A failure's actions stay whole side by side: the window is never narrower than
-    // Retry, Skip and Skip all with the dialog's 8px padding. Each action is its caption,
-    // its glyph and 28px of padding, 8px from the next (ActionButtonContent); each caption
-    // is measured on its own, rounded as its button rounds it.
-    retry-caption := Text {
-        x: 0px; y: 0px; visible: false; text: "Retry";
-        font-family: Theme.effective-font-family; font-size: Theme.font-size;
-    }
-    skip-caption := Text {
-        x: 0px; y: 0px; visible: false; text: root.skip-text;
-        font-family: Theme.effective-font-family; font-size: Theme.font-size;
-    }
-    skip-all-caption := Text {
-        x: 0px; y: 0px; visible: false; text: root.skip-all-text;
-        font-family: Theme.effective-font-family; font-size: Theme.font-size;
-    }
-    accept-caption := Text {
-        x: 0px; y: 0px; visible: false; text: root.accept-text;
-        font-family: Theme.effective-font-family; font-size: Theme.font-size;
-    }
-    accept-all-caption := Text {
-        x: 0px; y: 0px; visible: false; text: root.accept-all-text;
-        font-family: Theme.effective-font-family; font-size: Theme.font-size;
-    }
-    private property <length> failure-action-pad: Theme.icon-size + 36px;
-    private property <length> failure-actions: !root.failure-mode ? 0px
-        : (root.can-retry ? retry-caption.preferred-width + root.failure-action-pad : 0px)
-            + (root.can-accept ? accept-caption.preferred-width + accept-all-caption.preferred-width
-                + 2 * root.failure-action-pad : 0px)
-            + (root.can-skip ? skip-caption.preferred-width + skip-all-caption.preferred-width
-                + 2 * root.failure-action-pad : 0px);
-    min-width: max(320px, dialog.transfer-width, root.failure-actions == 0px ? 0px : root.failure-actions + 8px);
-    // Keep the operation, blank line and reason above both action rows.
-    // The compact layout uses 16px of insets, three 4px gaps and a 5px rule.
-    min-height: root.allow-alternate-name && !root.failure-mode
-        ? max(240px, 94px + 2 * Theme.dialog-field-height + 3 * Theme.text-line)
-        : root.failure-actions == 0px ? 200px : max(200px,
-        33px + max(28px, Theme.font-size + 8px) + 3 * Theme.text-line
-        + max(32px, Theme.control-height) + max(32px, Theme.control-height + 12px));
+    preferred-width: root.failure-mode ? max(560px, Theme.font-size * 38, dialog.failure-width)
+        : max(700px, Theme.font-size * 38);
+    preferred-height: root.failure-mode ? dialog.failure-height
+        : root.allow-alternate-name ? dialog.transfer-height : max(500px, Theme.font-size * 25);
+    min-width: max(320px, dialog.transfer-width, dialog.failure-width);
+    min-height: root.failure-mode ? dialog.failure-min-height
+        : root.allow-alternate-name ? max(240px, 94px + 2 * Theme.dialog-field-height + 3 * Theme.text-line)
+        : 200px;
     keys := FocusScope {
         x: 0px; y: 0px; width: root.width; height: root.height;
         // A key router, not a Tab stop.
@@ -97,7 +66,10 @@ export component DecisionWindow inherits DialogWindow {
         }
         dialog := CopyConflictDialog {
             x: 0px; y: root.warning == "" ? 0px : min(48px, root.height / 4);
-            width: root.width; height: max(0px, root.height - self.y);
+            // Slint can ask for the initial height before the window has a width.
+            // Measure wrapped paths at the requested width in that first pass.
+            width: root.failure-mode && root.width <= 0px ? root.preferred-width : root.width;
+            height: max(0px, root.height - self.y);
             preferred-width: 0px; preferred-height: 0px;
             token: root.token; body: root.body; initial-name: root.initial-name;
             shown-name(value) => { return root.shown-name(value); }

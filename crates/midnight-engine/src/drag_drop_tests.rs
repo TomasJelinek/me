@@ -416,7 +416,7 @@ async fn native_runtime_failure_revokes_ready_before_another_gesture() {
 #[tokio::test]
 async fn accepted_internal_drop_keeps_destination_and_uses_verified_copy_exactly_once() {
     accepted_drop(
-        false,
+        Target::OtherPane,
         InternalDropIntent::Copy,
         TransferIntent::Copy,
         TransferVerification::FullSha256,
@@ -428,7 +428,7 @@ async fn accepted_internal_drop_keeps_destination_and_uses_verified_copy_exactly
 #[tokio::test]
 async fn same_panel_folder_move_uses_native_queue_and_frozen_sample_policy() {
     accepted_drop(
-        true,
+        Target::Folder,
         InternalDropIntent::Move,
         TransferIntent::Move,
         TransferVerification::SizeAndSamples,
@@ -440,7 +440,7 @@ async fn same_panel_folder_move_uses_native_queue_and_frozen_sample_policy() {
 #[tokio::test]
 async fn same_panel_folder_control_copy_keeps_source_and_frozen_sample_policy() {
     accepted_drop(
-        true,
+        Target::Folder,
         InternalDropIntent::Copy,
         TransferIntent::Copy,
         TransferVerification::SizeAndSamples,
@@ -451,9 +451,9 @@ async fn same_panel_folder_control_copy_keeps_source_and_frozen_sample_policy() 
 
 #[tokio::test]
 async fn automatic_same_volume_folder_drop_moves_in_either_panel() {
-    for same_panel in [true, false] {
+    for target in [Target::Folder, Target::OtherPane] {
         accepted_drop(
-            same_panel,
+            target,
             InternalDropIntent::Auto,
             TransferIntent::Move,
             TransferVerification::FullSha256,
@@ -495,7 +495,7 @@ async fn captured_nested_drop_reports_exact_tree_root_completion_for_copy_and_mo
         (InternalDropIntent::Move, TransferIntent::Move),
     ] {
         accepted_drop(
-            true,
+            Target::Folder,
             intent,
             expected,
             TransferVerification::SizeAndSamples,
@@ -505,8 +505,80 @@ async fn captured_nested_drop_reports_exact_tree_root_completion_for_copy_and_mo
     }
 }
 
+#[cfg(target_os = "linux")]
+#[path = "drag_drop_linux_tests.rs"]
+mod linux;
+
+#[tokio::test]
+async fn parent_row_preserves_folder_contents_for_control_copy_and_automatic_move() {
+    for (intent, expected) in [
+        (InternalDropIntent::Copy, TransferIntent::Copy),
+        (InternalDropIntent::Auto, TransferIntent::Move),
+    ] {
+        accepted_drop(
+            Target::Parent,
+            intent,
+            expected,
+            TransferVerification::FullSha256,
+            false,
+        )
+        .await;
+    }
+}
+
+#[tokio::test]
+async fn sibling_folder_preserves_links_for_control_copy_and_automatic_move() {
+    for (intent, expected) in [
+        (InternalDropIntent::Copy, TransferIntent::Copy),
+        (InternalDropIntent::Auto, TransferIntent::Move),
+    ] {
+        accepted_drop(
+            Target::Sibling,
+            intent,
+            expected,
+            TransferVerification::FullSha256,
+            false,
+        )
+        .await;
+    }
+}
+
+#[tokio::test]
+async fn cross_panel_drop_keeps_links_inside_a_folder() {
+    accepted_drop(
+        Target::Across,
+        InternalDropIntent::Copy,
+        TransferIntent::Copy,
+        TransferVerification::FullSha256,
+        false,
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn confirmed_drop_uses_the_reserved_sources_and_the_edited_destination_name_and_verification()
+{
+    accepted_drop(
+        Target::Options,
+        InternalDropIntent::Copy,
+        TransferIntent::Copy,
+        TransferVerification::FullSha256,
+        false,
+    )
+    .await;
+}
+
+enum Target {
+    Options,
+    Across,
+    Sibling,
+    Folder,
+    OtherPane,
+    Parent,
+}
+
 async fn accepted_drop(
-    same_panel: bool,
+    target_kind: Target,
     intent: InternalDropIntent,
     expected: TransferIntent,
     verification: TransferVerification,
@@ -522,13 +594,17 @@ async fn accepted_drop(
         .tempdir_in(temp_root)
         .unwrap();
     let source = temp.path().join("source");
-    let destination = if same_panel {
-        source.join("folder")
-    } else {
-        temp.path().join("destination")
+    let same_panel = !matches!(
+        target_kind,
+        Target::OtherPane | Target::Across | Target::Options
+    );
+    let destination = match target_kind {
+        Target::Folder | Target::Sibling => source.join("folder"),
+        Target::OtherPane | Target::Across | Target::Options => temp.path().join("destination"),
+        Target::Parent => temp.path().to_owned(),
     };
     std::fs::create_dir(&source).unwrap();
-    std::fs::create_dir(&destination).unwrap();
+    std::fs::create_dir_all(&destination).unwrap();
     let source_parent = if captured_tree {
         let nested = source.join("nested");
         std::fs::create_dir(&nested).unwrap();
@@ -536,18 +612,37 @@ async fn accepted_drop(
     } else {
         source.clone()
     };
-    let file = source_parent.join("文档 literal.txt");
+    let folder_source = matches!(
+        target_kind,
+        Target::Parent | Target::Sibling | Target::Across
+    );
+    let name = Path::new(if folder_source {
+        "libs"
+    } else {
+        "文档 literal.txt"
+    });
+    let file = source_parent.join(name);
+    let payload = if folder_source {
+        std::fs::create_dir(&file).unwrap();
+        #[cfg(target_os = "linux")]
+        linux::setup(&file);
+        name.join("lib.so.1")
+    } else {
+        name.to_owned()
+    };
     let bytes = vec![0x5a; 300_017];
-    std::fs::write(&file, &bytes).unwrap();
+    std::fs::write(source_parent.join(&payload), &bytes).unwrap();
     if captured_tree {
         std::fs::write(destination.join("文档 literal.txt"), b"old destination").unwrap();
     }
     let mut entries = vec![if captured_tree {
         Entry::new(EntryId(1), source_parent, EntryKind::Directory)
+    } else if folder_source {
+        Entry::new(EntryId(1), file.clone(), EntryKind::Directory)
     } else {
         Entry::new(EntryId(1), file.clone(), EntryKind::File)
     }];
-    if same_panel {
+    if matches!(target_kind, Target::Folder | Target::Sibling) {
         entries.push(Entry::new(
             EntryId(2),
             destination.clone(),
@@ -689,7 +784,12 @@ async fn accepted_drop(
     controller
         .internal_request(InternalDropRequest {
             id: DragId(1),
-            destination: if same_panel {
+            destination: if matches!(target_kind, Target::Parent) {
+                InternalDropDestination::PanelParent {
+                    pane: PaneId::Left,
+                    navigation: NavigationId(1),
+                }
+            } else if same_panel {
                 InternalDropDestination::PanelEntry {
                     pane: PaneId::Left,
                     navigation: NavigationId(1),
@@ -726,9 +826,34 @@ async fn accepted_drop(
     // Navigation after native acceptance must not retarget or cancel the queued copy.
     snapshots.lock().unwrap()[usize::from(!same_panel)].pending = Some(NavigationId(3));
     targets.lock().unwrap().targets.clear();
-    controller
-        .accept(token, OperationId(1), Default::default(), &copies)
-        .await;
+    let (destination, target_payload, verification) = if matches!(target_kind, Target::Options) {
+        let edited = temp.path().join("edited");
+        std::fs::create_dir(&edited).unwrap();
+        let verification = TransferVerification::SizeAndSamples;
+        let renamed = "renamed 文档.txt";
+        controller
+            .accept_with_options(
+                DropTransferOptions {
+                    token,
+                    id: OperationId(1),
+                    destination: edited.clone(),
+                    verification,
+                    start_policy: TransferStartPolicy::WaitForEarlier,
+                    metadata: TransferMetadataPolicy::ContentOnly,
+                    links: None,
+                    extras: TransferExtras::default(),
+                    name: Some((renamed.into(), false)),
+                },
+                &copies,
+            )
+            .await;
+        (edited, Path::new(renamed).to_owned(), verification)
+    } else {
+        controller
+            .accept(token, OperationId(1), Default::default(), &copies)
+            .await;
+        (destination, payload.clone(), verification)
+    };
     controller
         .accept(token, OperationId(2), Default::default(), &copies)
         .await;
@@ -736,6 +861,9 @@ async fn accepted_drop(
     let terminal = tokio::time::timeout(Duration::from_secs(4), async {
         loop {
             if let Some(Event::Copy(event)) = events.recv().await {
+                if let CopyEvent::Failure(failure) = &event {
+                    panic!("unexpected failure during drop: {failure:?}");
+                }
                 if let CopyEvent::Conflict(conflict) = event {
                     // The source resolver retires its gesture owner independently;
                     // the paused native job must retain its own provider authority.
@@ -798,13 +926,26 @@ async fn accepted_drop(
                 196_608
             }
         );
-        assert_eq!(std::fs::read(&file).unwrap(), bytes);
+        assert_eq!(
+            std::fs::read(file.parent().unwrap().join(&payload)).unwrap(),
+            bytes
+        );
     }
     assert_eq!(terminal.destination_directory, destination);
     assert_eq!(
-        std::fs::read(destination.join("文档 literal.txt")).unwrap(),
+        std::fs::read(destination.join(target_payload)).unwrap(),
         bytes
     );
+    if folder_source {
+        assert_eq!(terminal.skipped, 0);
+        #[cfg(target_os = "linux")]
+        {
+            linux::check(&destination.join(name));
+            if expected == TransferIntent::Copy {
+                linux::check(&file);
+            }
+        }
+    }
     assert_eq!(copies.capacity().available_permits(), 32);
     controller.shutdown();
     copies.shutdown();

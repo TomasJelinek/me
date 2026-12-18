@@ -384,6 +384,7 @@ impl Preparation {
         job.set_extras(self.input.extras);
         job.set_root_name(self.input.target_name.clone());
         job.set_root_mask(self.input.name_mask.clone());
+        job.begin_copy_batch();
         job.prepare_discovery();
         if let Some(completions) = &self.input._completions {
             job.set_drop_completions(completions.clone());

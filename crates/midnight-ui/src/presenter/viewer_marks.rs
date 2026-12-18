@@ -19,14 +19,25 @@ enum Source {
         pane: PaneId,
         location: String,
     },
+    Results {
+        pane: PaneId,
+        session_id: u64,
+    },
     Find {
         session: FindSessionId,
         generation: FindGeneration,
-        result: FindResultId,
     },
 }
 
 impl ViewerSource {
+    pub(super) fn from_find(launch: &ViewerLaunch) -> Option<Self> {
+        let request = launch.find.as_ref()?.source.request();
+        Some(Self(Source::Find {
+            session: request.session,
+            generation: request.generation,
+        }))
+    }
+
     /// Where the mark is, for the viewer's tip.
     pub fn label(&self) -> &'static str {
         match &self.0 {
@@ -34,6 +45,7 @@ impl ViewerSource {
                 pane: PaneId::Left, ..
             } => "left panel",
             Source::Panel { .. } => "right panel",
+            Source::Results { .. } => "search results",
             Source::Find { .. } => "Find window",
         }
     }
@@ -43,6 +55,12 @@ impl Presenter {
     /// F3 in `pane`: the panel the viewer marks its file in. None for an archive's or
     /// Network Neighborhood's rows.
     pub fn viewer_source(&self, pane: PaneId) -> Option<ViewerSource> {
+        if let Some(feed) = self.feed(pane) {
+            return Some(ViewerSource(Source::Results {
+                pane,
+                session_id: feed.session_id,
+            }));
+        }
         let p = &self.panes[pane.index()];
         p.native_capabilities().then(|| {
             ViewerSource(Source::Panel {
@@ -63,23 +81,6 @@ impl Presenter {
         self.finds.taken_viewer_query.take()
     }
 
-    /// A Find window's result, or search results fed to a panel.
-    pub(super) fn find_viewer_source(&self, launch: &ViewerLaunch) -> Option<ViewerSource> {
-        if let Some(found) = &launch.find {
-            let request = found.request();
-            return Some(ViewerSource(Source::Find {
-                session: request.session,
-                generation: request.generation,
-                result: request.result,
-            }));
-        }
-        let pane = [PaneId::Left, PaneId::Right].into_iter().find(|pane| {
-            self.feed(*pane)
-                .is_some_and(|feed| Arc::ptr_eq(&feed.entries, &launch.entries))
-        })?;
-        self.viewer_source(pane)
-    }
-
     /// Whether the viewed file at `path` is selected in `source`, after toggling its
     /// mark first when `toggle` is set. None when the source no longer shows it.
     pub fn viewer_source_mark(
@@ -93,17 +94,30 @@ impl Presenter {
             Source::Panel { pane, location } => {
                 self.panel_mark(*pane, location, path, toggle, send)
             }
+            Source::Results { pane, session_id } => {
+                let feed = self
+                    .feed_mut(*pane)
+                    .filter(|feed| feed.session_id == *session_id)?;
+                let row = *feed.index.by_id.get(feed.index.by_path.get(path)?)?;
+                if feed.entries.get(row)?.kind != EntryKind::File {
+                    return None;
+                }
+                if toggle {
+                    feed.set_mark(row, !feed.selected[row]);
+                    feed.selection_changed();
+                }
+                Some(feed.selected[row])
+            }
             Source::Find {
                 session,
                 generation,
-                result,
             } => {
                 let s = self
                     .finds
                     .sessions
                     .get_mut(session)
                     .filter(|s| s.generation == *generation)?;
-                s.viewer_mark(*result, path, toggle)
+                s.viewer_mark(path, toggle)
             }
         }
     }
@@ -115,7 +129,10 @@ impl Presenter {
         match &source.0 {
             Source::Panel { pane, location } => {
                 let p = &self.panes[pane.index()];
-                if !p.native_capabilities() || p.display_location_text() != *location {
+                if self.feed(*pane).is_some()
+                    || !p.native_capabilities()
+                    || p.display_location_text() != *location
+                {
                     return None;
                 }
                 Some(
@@ -123,6 +140,19 @@ impl Presenter {
                         .filter_map(|row| p.display_entry(row))
                         .filter(|entry| entry.kind == EntryKind::File && p.selection_visible(entry))
                         .map(|entry| entry.path.clone())
+                        .collect(),
+                )
+            }
+            Source::Results { pane, session_id } => {
+                let feed = self
+                    .feed(*pane)
+                    .filter(|feed| feed.session_id == *session_id)?;
+                Some(
+                    feed.entries
+                        .iter()
+                        .zip(feed.selected.iter())
+                        .filter(|(entry, marked)| **marked && entry.kind == EntryKind::File)
+                        .map(|(entry, _)| entry.path.clone())
                         .collect(),
                 )
             }
@@ -148,7 +178,10 @@ impl Presenter {
         send: &dyn Fn(Command) -> bool,
     ) -> Option<bool> {
         let p = &self.panes[pane.index()];
-        if !p.native_capabilities() || p.display_location_text() != location {
+        if self.feed(pane).is_some()
+            || !p.native_capabilities()
+            || p.display_location_text() != location
+        {
             return None;
         }
         if let Some(view) = p.tree_view() {

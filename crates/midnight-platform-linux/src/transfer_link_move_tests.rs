@@ -359,3 +359,48 @@ fn follow_links_moves_a_link_it_cannot_follow_as_the_link_itself() {
     );
     assert_eq!(fs::read_link(&link).unwrap(), Path::new("missing"));
 }
+
+#[test]
+fn fifo_move_renames_or_recreates_the_pipe_itself() {
+    use std::os::unix::fs::FileTypeExt;
+
+    let fixture = fixture();
+    let destination = fixture.path().join("destination");
+    fs::create_dir(&destination).unwrap();
+    let filesystem = LinuxFileSystem::new(None);
+    let cancel = Cancellation::default();
+    let directory = filesystem
+        .prepare_move_destination(&destination, &cancel)
+        .unwrap();
+    for name in ["rename", "recreate"] {
+        let pipe = fixture.path().join(name);
+        rustix::fs::mkfifoat(CWD, &pipe, Mode::RUSR | Mode::WUSR).unwrap();
+        let outcome = if name == "rename" {
+            let PreparedTransferMoveEntry::Ordinary(prepared) = filesystem
+                .prepare_move_source_with_links(&pipe, CopyLinkPolicy::FollowLinks, &cancel)
+                .unwrap()
+            else {
+                panic!("a pipe is moved itself");
+            };
+            prepared
+                .capture
+                .try_native_move(directory.as_ref(), OsStr::new(name), None, &cancel)
+        } else {
+            concrete(&pipe).recreate(directory.as_ref(), OsStr::new(name), None, &cancel)
+        }
+        .unwrap();
+        assert!(
+            matches!(&outcome, TransferNativeMoveOutcome::Moved { .. }),
+            "{outcome:?}"
+        );
+        assert!(!pipe.exists());
+        assert!(
+            fs::symlink_metadata(destination.join(name))
+                .unwrap()
+                .file_type()
+                .is_fifo()
+        );
+    }
+    assert!(private_names(fixture.path()).is_empty());
+    assert!(private_names(&destination).is_empty());
+}

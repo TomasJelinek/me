@@ -47,6 +47,14 @@ fn upcase(unit: u16) -> u16 {
     }
 }
 
+/// Whether the captured native entry is hidden when revealing its parent.
+pub(super) fn hidden(entry: &Entry) -> bool {
+    entry
+        .metadata
+        .native_attributes
+        .is_some_and(|bits| bits & 0x2 != 0)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

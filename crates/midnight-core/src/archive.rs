@@ -325,7 +325,7 @@ pub struct ArchiveNode {
     pub size: Option<u64>,
     pub readable: bool,
     pub modified: Option<ArchiveTimestamp>,
-    /// Ordinary POSIX permission bits recorded by the archive.
+    /// POSIX permissions, including directory setgid when the archive records it.
     pub unix_mode: Option<u32>,
     /// DOS/Windows attributes recorded by the archive.
     pub windows_attributes: Option<u32>,
@@ -372,7 +372,11 @@ pub enum ArchiveUnreadable {
     Encryption,
     /// Compressed with the named method, which the provider cannot decode.
     Compression(String),
+    /// A link without an extractable symbolic target, including TAR hard links.
     Link,
+    /// Copy can stage the target bytes of this symbolic link. The member itself
+    /// stays unreadable and opening or previewing it never follows its target.
+    SymbolicLink,
     UnsafeName,
     /// Several records share the name, and the reader cannot tell them apart.
     AmbiguousName,
@@ -394,11 +398,15 @@ pub struct ArchiveAccess {
 }
 
 impl ArchiveNode {
-    /// Whether opening this member, or a folder of members, may need its archive's
-    /// password: an encrypted readable file, or a folder holding an encrypted member.
+    /// Whether reading or copying this member may need its archive's password.
+    /// Copy can also need it for a symbolic link's encrypted target bytes.
     pub fn needs_password(&self) -> bool {
         match self.kind {
             EntryKind::Directory => self.access.contains_encrypted,
+            EntryKind::Symlink => {
+                self.access.unreadable == Some(ArchiveUnreadable::SymbolicLink)
+                    && self.access.encryption != ArchiveEncryption::None
+            }
             _ => self.readable && self.access.encryption != ArchiveEncryption::None,
         }
     }
@@ -422,7 +430,8 @@ impl ArchiveNode {
                 "{name} is compressed with {method}, which the archive plugin cannot \
                  decompress."
             ),
-            (Some(ArchiveUnreadable::Link), _) | (None, EntryKind::Symlink) => {
+            (Some(ArchiveUnreadable::Link | ArchiveUnreadable::SymbolicLink), _)
+            | (None, EntryKind::Symlink) => {
                 format!("{name} is a link inside the archive; links are not opened.")
             }
             (Some(ArchiveUnreadable::UnsafeName), _) => format!(
@@ -666,7 +675,8 @@ pub trait ArchiveMount: Send + Sync + std::fmt::Debug {
 
     /// Backend only: decode one member completely, verify it and keep its content as a
     /// lease that stays readable independently of this mount's member cache and worker,
-    /// for an archive inside this archive to read as its source. `cancelled` stops the
+    /// for Copy or an archive inside this archive. For `ArchiveUnreadable::SymbolicLink`
+    /// only Copy stages the raw target bytes, never the referent. `cancelled` stops the
     /// staging between bounded steps without ending the shared worker; `progress`
     /// receives the member bytes staged so far. Providers without such leases refuse.
     fn stage_member(

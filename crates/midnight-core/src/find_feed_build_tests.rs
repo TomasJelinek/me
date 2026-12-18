@@ -167,3 +167,17 @@ fn a_sorted_prefix_keeps_its_order_before_the_streamed_discovery_tail() {
         "a prefix cannot capture an ID from its streamed tail"
     );
 }
+
+#[test]
+fn invalid_native_paths_cannot_become_actionable_before_the_first_projection() {
+    for path in [
+        std::path::PathBuf::from("relative.txt"),
+        std::env::temp_dir().join("child/../outside.txt"),
+        std::env::temp_dir().join("zero\0byte.txt"),
+    ] {
+        let mut request = input();
+        let results = Arc::make_mut(&mut request.results);
+        Arc::make_mut(&mut results[0]).entry.path = path;
+        assert!(request.prepare().is_err());
+    }
+}

@@ -108,6 +108,17 @@ pub struct FindRequest {
     pub archives: bool,
     pub limits: FindLimits,
 }
+
+/// Shared lexical check for native search roots and captured result paths.
+/// The provider still verifies the actual item when opening it.
+pub fn valid_find_path(path: &Path) -> bool {
+    path.is_absolute()
+        && !path.as_os_str().as_encoded_bytes().contains(&0)
+        && !path
+            .components()
+            .any(|part| matches!(part, Component::ParentDir))
+}
+
 impl FindRequest {
     pub fn new(session: FindSessionId, generation: FindGeneration, roots: Vec<PathBuf>) -> Self {
         Self {
@@ -132,13 +143,7 @@ impl FindRequest {
         if self.roots.is_empty() || self.roots.len() > MAX_FIND_ROOTS {
             return Err("Find requires 1 to 16 absolute native directory roots.");
         }
-        if self.roots.iter().any(|path| {
-            !path.is_absolute()
-                || path.as_os_str().as_encoded_bytes().contains(&0)
-                || path
-                    .components()
-                    .any(|part| matches!(part, Component::ParentDir))
-        }) {
+        if self.roots.iter().any(|path| !valid_find_path(path)) {
             return Err("Find roots must be absolute native paths without NUL or parent steps.");
         }
         if self
@@ -435,6 +440,9 @@ pub enum FindSortColumn {
     Path,
     Size,
     Modified,
+    /// Optional Detailed columns of the virtual results panel.
+    Attributes,
+    FileType,
 }
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct FindSortSpec {
@@ -448,8 +456,9 @@ pub struct FindSortRequest {
     pub revision: u64,
     pub sort: FindSortSpec,
 }
-/// Bounded backend-built view; discovery-order result authority is never reordered.
-/// `positions[id-1]` is the row of that stable ID in `ids`.
+/// Display order of a prefix of the discovery-order results. `positions[id-1]`
+/// is the row of that stable ID in `ids`, or `usize::MAX` after deletion.
+/// New arrivals follow the prefix in discovery order.
 #[derive(Clone, Debug)]
 pub struct FindOrder {
     pub revision: u64,
@@ -457,6 +466,30 @@ pub struct FindOrder {
     pub ids: Arc<[FindResultId]>,
     pub positions: Arc<[usize]>,
 }
+impl FindOrder {
+    /// Number of removed results in the ordered prefix.
+    pub fn removed(&self) -> usize {
+        self.positions.len().saturating_sub(self.ids.len())
+    }
+
+    /// The ID at a visible row, including the discovery-order tail.
+    pub fn id_at(&self, row: usize) -> FindResultId {
+        self.ids
+            .get(row)
+            .copied()
+            .unwrap_or_else(|| FindResultId((row + self.removed()) as u64 + 1))
+    }
+
+    /// Visible row for a zero-based result slot, or None after deletion.
+    pub fn row_of(&self, slot: usize) -> Option<usize> {
+        match self.positions.get(slot) {
+            Some(&usize::MAX) => None,
+            Some(&row) => Some(row),
+            None => slot.checked_sub(self.removed()),
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct FindValidationRequest {
     pub session: FindSessionId,
@@ -494,6 +527,20 @@ pub trait CapturedFindFile: std::fmt::Debug + Send + Sync {
     fn request(&self) -> FindValidationRequest;
     fn entry(&self) -> &FindEntry;
     fn validate(&self, cancel: &Cancellation) -> Result<(), FsError>;
+
+    /// Worker-only lookup of a native file in this same live search generation.
+    fn sibling(&self, _id: FindResultId) -> Option<Arc<FindResult>> {
+        None
+    }
+
+    /// Check the retained identity and revision around each viewer capture.
+    fn validate_sibling(&self, _id: FindResultId, _cancel: &Cancellation) -> Result<(), FsError> {
+        Err(find_error(
+            &self.entry().path,
+            io::ErrorKind::Unsupported,
+            "Find navigation is unavailable.",
+        ))
+    }
 }
 
 #[derive(Clone, Debug)]

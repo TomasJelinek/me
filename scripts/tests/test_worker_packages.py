@@ -125,7 +125,7 @@ class WorkerPackages(unittest.TestCase):
         manifest = source / "archive/plugin.toml"
         original = manifest.read_text()
         for old, new in [('kind="filesystem-worker"', 'kind="viewer"'),
-                         (self.target, "wrong-target"), ('protocol=1', 'protocol=true'), ('protocol=1', 'protocol=6'),
+                         (self.target, "wrong-target"), ('protocol=1', 'protocol=true'), ('protocol=1', 'protocol=7'),
                          ('entry_executable="archive-worker"', 'entry_executable="../worker"'),
                          ('formats=["zip","gzip","tar","tar-gzip","7z"]', 'formats=["rar"]')]:
             with self.subTest(new=new):

@@ -276,7 +276,7 @@ impl Source {
     }
     fn make_readable(&mut self, cancel: &Cancellation) -> Result<(), FsError> {
         checked(cancel, &self.entry.item.path)?;
-        // A link leaf has no content: its target is never opened.
+        // A leaf keeps its O_PATH descriptor. Never open a FIFO or a link target.
         if !self.readable && !self.empty_link() && self.leaf.is_none() {
             self.file = Arc::new(open_retained(&self.file, &self.entry.item.path)?);
             self.readable = true;
@@ -640,14 +640,10 @@ impl TransferSource for Source {
             .as_ref()
             .ok_or_else(|| unsupported(path, "this source is not a link kept as a link"))?;
         self.revalidate(cancel)?;
-        // An independent no-follow read of the visible name: the same link object,
-        // revision and exact text as captured. The target is never opened.
+        // Check the visible name against the captured object, revision and
+        // link text or FIFO mode without opening anything for content.
         leaf.original.verify_original(cancel)?;
-        midnight_core::TransferLinkRepresentation::linux_symbolic_link(leaf.original.payload())
-            .map_err(|mut failure| {
-                failure.path = path.clone();
-                failure
-            })
+        leaf.original.representation()
     }
     fn link_not_followed(&self) -> Option<String> {
         self.leaf.as_ref().and_then(|leaf| leaf.unfollowed.clone())
@@ -657,7 +653,7 @@ impl TransferSource for Source {
         if self.entry.item.kind != EntryKind::File {
             return Err(invalid(
                 &self.entry.item.path,
-                "directory content is not a byte stream",
+                "Only a regular file can be read as a byte stream",
             ));
         }
         (&*self.file)

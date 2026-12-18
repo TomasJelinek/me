@@ -117,6 +117,7 @@ pub fn clipboard_and_drag(context: &mut Context) -> Result<(), String> {
     fs::create_dir_all(tree.join("inner")).map_err(|error| io_error(&tree, error))?;
     write(&tree.join("top.txt"), "top\n")?;
     write(&tree.join("inner/deep.txt"), "deep\n")?;
+    fs::create_dir(source.join("sibling")).map_err(|error| io_error(&source, error))?;
     fs::create_dir(target.join("into")).map_err(|error| io_error(&target, error))?;
     for name in ["qa-one.txt", "qa-two.txt", "qb-match.txt"] {
         write(&source.join(name), &format!("{name} body\n"))?;
@@ -321,6 +322,29 @@ pub fn clipboard_and_drag(context: &mut Context) -> Result<(), String> {
             }
         },
     }
+
+    // Drop onto a sibling without leaving the source panel.
+    let onto = panel::row_center(&app, LEFT, "sibling").ok_or("missing sibling folder row")?;
+    let start = app.copies.len();
+    let (state, label) = panel::drag_row(&mut app, LEFT, "tree", onto, &[])?;
+    context.note(format!(
+        "Drag of tree onto sibling in the left panel offered {state} {label:?}"
+    ));
+    if state != MOVE {
+        return Err(format!(
+            "expected Move onto sibling, got {state} ({label:?})"
+        ));
+    }
+    let moved = finish(&mut app, start, "the same-panel folder move")?;
+    completed(&moved, "the same-panel folder move")?;
+    let actual = tree_facts(&source.join("sibling/tree"))?;
+    let differences = support::compare_trees(&expected, &actual, false);
+    if tree.exists() || !differences.is_empty() {
+        return Err(format!(
+            "tree/ still exists or sibling/tree/ differs {differences:?}"
+        ));
+    }
+    support::wait_row(&mut app, LEFT, "tree", false);
 
     // Ctrl+Shift is not a drag action: the drop does nothing.
     let start = app.copies.len();

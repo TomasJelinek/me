@@ -766,8 +766,8 @@ pub fn nodes(window: &slint::Window, root: &ItemRc) -> Vec<Node> {
 
 /// Hide what the user cannot see: a node at least 90 % under an opaque fill drawn after
 /// it (a later sibling's subtree, higher in z-order), or under a popup opened over its
-/// root (`covers`). Occluded nodes are not shown to any check.
-pub fn occlude(nodes: &mut [Node], covers: &[Rect]) {
+/// root (`covers`). Return whether a higher popup hid otherwise visible text.
+fn occlude(nodes: &mut [Node], covers: &[Rect]) -> bool {
     let fills: Vec<(usize, Rect)> = nodes
         .iter()
         .enumerate()
@@ -779,6 +779,7 @@ pub fn occlude(nodes: &mut [Node], covers: &[Rect]) {
         })
         .collect();
     let mut hidden = Vec::new();
+    let mut popup_hides_text = false;
     for (index, node) in nodes.iter().enumerate() {
         let Some(shown) = node.shown else { continue };
         let area = match &node.text {
@@ -791,6 +792,12 @@ pub fn occlude(nodes: &mut [Node], covers: &[Rect]) {
             *fill >= node.end
                 && overlap(*rect, area).is_some_and(|both| both.2 * both.3 >= 0.9 * area.2 * area.3)
         });
+        if under_popup
+            && !under_fill
+            && node.text.as_ref().is_some_and(|text| has_alnum(&text.text))
+        {
+            popup_hides_text = true;
+        }
         if under_popup || under_fill {
             hidden.push(index);
         }
@@ -799,6 +806,7 @@ pub fn occlude(nodes: &mut [Node], covers: &[Rect]) {
         nodes[index].shown = None;
         nodes[index].occluded = true;
     }
+    popup_hides_text
 }
 
 /// The roots the gate checks: the window's own tree, or only its open popups (dialogs,
@@ -1756,7 +1764,7 @@ pub fn inspect_window(
     let rects: Vec<Rect> = roots.iter().map(inspect::rect).collect();
     for (position, root) in roots.iter().enumerate() {
         let mut nodes = nodes(window, root);
-        occlude(&mut nodes, &rects[position + 1..]);
+        let popup_hides_text = occlude(&mut nodes, &rects[position + 1..]);
         let analysis = Analysis {
             nodes: &nodes,
             scrolling,
@@ -1765,15 +1773,17 @@ pub fn inspect_window(
             dialog: framed || dialogs,
         };
         let mut found = analyse(&analysis);
-        // A surface wholly under a later one (Options under its full-window colour
-        // picker or Replace shortcut question) shows no text because it is covered.
+        // A picker can cover every caption of the underlying dialog while leaving
+        // parts of its frame visible. Judge the picker itself on its own iteration.
         let (x, y, w, h) = rects[position];
-        if rects[position + 1..].iter().any(|cover| {
-            cover.0 <= x + 0.5
-                && cover.1 <= y + 0.5
-                && cover.0 + cover.2 >= x + w - 0.5
-                && cover.1 + cover.3 >= y + h - 0.5
-        }) {
+        if popup_hides_text
+            || rects[position + 1..].iter().any(|cover| {
+                cover.0 <= x + 0.5
+                    && cover.1 <= y + 0.5
+                    && cover.0 + cover.2 >= x + w - 0.5
+                    && cover.1 + cover.3 >= y + h - 0.5
+            })
+        {
             found.retain(|issue| issue.kind != BLANK);
         }
         issues.extend(found);

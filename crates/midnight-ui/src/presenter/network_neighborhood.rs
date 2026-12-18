@@ -198,6 +198,9 @@ impl Presenter {
             }
             return false;
         }
+        if self.feed(pane).is_some() {
+            self.feed_close(pane);
+        }
         self.retire_network_sign_in(pane);
         self.clear_tree(pane, Some(navigation));
         let p = &mut self.panes[pane.index()];

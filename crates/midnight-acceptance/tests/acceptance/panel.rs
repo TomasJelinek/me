@@ -1,9 +1,9 @@
 //! Panel actions performed with real input: clicks on rows and keys in the focused list.
 //!
 //! Row positions come from the list's own geometry in every view ([`ListGeometry`]):
-//! Detailed lists one row per band, Brief fills columns of `view_rows` rows page by page,
+//! Detailed lists one row per band, Brief fills columns of `view_rows` rows from left to right,
 //! Thumbnails fills a grid row by row. Since cd0b3235 a list draws the rows cut at its
-//! edges and, after a scroll, glides Detailed and Brief to a whole row on its own:
+//! edges and, after a scroll, glides Detailed to a whole row on its own:
 //! [`wait_rested`] waits for that before a position is read for a later step.
 use super::{app::App, input, inspect};
 use i_slint_core::items::AccessibleRole;
@@ -33,7 +33,7 @@ pub struct ListGeometry {
     brief_edges: Vec<f32>,
     /// One band: a row in Detailed and Brief, a grid row in Thumbnails.
     pub row_height: f32,
-    /// Cells per band (Brief: columns of a page; Thumbnails: tiles per grid row).
+    /// Cells per band (Brief: all columns; Thumbnails: tiles per grid row).
     pub columns: usize,
     /// Bands that fit the viewport (Brief's rows per column).
     pub view_rows: usize,
@@ -50,14 +50,12 @@ pub type Rect = (f32, f32, f32, f32);
 
 impl ListGeometry {
     /// The band (vertical position) and column of the row `index`, as the list's own
-    /// `source-row` places rows: Brief fills each page column by column.
+    /// `source-row` places rows: Brief fills each column from the top.
     pub fn cell(&self, index: usize) -> (usize, usize) {
         let columns = self.columns.max(1);
         if self.mode == 1 {
             let rows = self.view_rows.max(1);
-            let page = columns * rows;
-            let within = index % page;
-            (index / page * rows + within % rows, within / rows)
+            (index % rows, index / rows)
         } else {
             (index / columns, index % columns)
         }
@@ -68,13 +66,7 @@ impl ListGeometry {
         let columns = self.columns.max(1);
         if self.mode == 1 {
             let rows = self.view_rows.max(1);
-            let page = columns * rows;
-            let pages = self.rows.div_ceil(page);
-            if pages == 0 {
-                0
-            } else {
-                (pages - 1) * rows + rows.min(self.rows - (pages - 1) * page)
-            }
+            rows.min(self.rows)
         } else {
             self.rows.div_ceil(columns)
         }
@@ -105,7 +97,8 @@ impl ListGeometry {
     /// The part of `rect` inside the list's viewport, if any.
     pub fn visible(&self, rect: Rect) -> Option<Rect> {
         let (x, y) = (rect.0.max(self.left), rect.1.max(self.top));
-        let right = (rect.0 + rect.2).min(self.left + self.width);
+        let right =
+            (rect.0 + rect.2).min(self.left + self.width - if self.mode == 1 { 24.0 } else { 0.0 });
         let bottom = (rect.1 + rect.3).min(self.top + self.height);
         (right > x && bottom > y).then_some((x, y, right - x, bottom - y))
     }
@@ -122,7 +115,7 @@ impl ListGeometry {
         (self.height - self.bands() as f32 * self.row_height).min(0.0)
     }
 
-    /// Whether the list rests where a settled Detailed or Brief list may: on a row
+    /// Whether the list rests where a settled Detailed list may: on a row
     /// boundary, or at its very end (its last row ends at the bottom edge).
     pub fn on_row_boundary_at(&self, content_y: f32) -> bool {
         if self.row_height <= 0.0 {
@@ -133,10 +126,9 @@ impl ListGeometry {
             || (content_y - self.lowest()).abs() <= 0.5
     }
 
-    /// Whether this view settles on whole rows after a scroll (cd0b3235): Detailed and
-    /// Brief do; the tall bands of the Thumbnails grid keep their exact offset.
+    /// Detailed settles on rows. Brief scrolls sideways and Thumbnails keeps its offset.
     pub fn settles_on_rows(&self) -> bool {
-        self.mode != 2 || self.minimal
+        self.mode == 0 || (self.mode == 2 && self.minimal)
     }
 
     /// Indices of the rows the viewport shows whole, in index order.
@@ -156,7 +148,7 @@ impl ListGeometry {
     /// that never moved is dropped on release).
     pub fn gutter(&self) -> LogicalPosition {
         LogicalPosition::new(
-            self.left + self.grid_width + 5.0,
+            self.left + self.grid_width.min(self.width - 24.0) + 5.0,
             self.top + self.height / 2.0,
         )
     }
@@ -164,7 +156,7 @@ impl ListGeometry {
     /// The middle of the viewport, where the wheel scrolls the list.
     pub fn center(&self) -> LogicalPosition {
         LogicalPosition::new(
-            self.left + self.grid_width / 2.0,
+            self.left + self.grid_width.min(self.width) / 2.0,
             self.top + self.height / 2.0,
         )
     }
@@ -501,7 +493,7 @@ pub fn notch_at(app: &mut App, position: LogicalPosition, lines: f32) -> Result<
 /// unchanged for longer than the list takes to start moving on its own. After a user
 /// scroll (cd0b3235) Slint eases a wheel delta over 180 ms, the list checks every 100 ms
 /// for a whole interval without motion and then glides to the nearest row over 200 ms,
-/// so a list still for 500 ms has rested. Detailed and Brief then rest on a row boundary
+/// so a list still for 500 ms has rested. Detailed then rests on a row boundary
 /// or the list's end; a list placed by the application (a cursor revealed at its bottom
 /// edge) and Thumbnails rest at any offset. The limit is a hang guard.
 pub fn wait_rested(app: &mut App, pane: PaneId) -> Result<ListGeometry, String> {

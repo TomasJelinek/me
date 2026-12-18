@@ -3,6 +3,7 @@ use super::*;
 
 #[derive(Clone)]
 pub(crate) struct Capture {
+    results: Option<(u64, u64)>,
     generation: u64,
     search: u64,
     // A weak owner prevents address reuse without retaining a large old index.
@@ -50,7 +51,8 @@ impl Capture {
             }
     }
     fn matches(&self, pane: &Pane) -> bool {
-        !self.cancel.is_cancelled()
+        self.results.is_none()
+            && !self.cancel.is_cancelled()
             && Self::available(pane)
             && pane.generation == self.generation
             && pane.search.view_revision == self.search
@@ -97,12 +99,25 @@ impl Presenter {
     /// settled selection, so a press before then starts none. For tests, which wait for
     /// this rather than for a time.
     pub fn rectangle_ready(&self, pane: PaneId) -> bool {
-        Capture::available(&self.panes[pane.index()])
+        self.feed(pane).is_some() || Capture::available(&self.panes[pane.index()])
     }
 
     pub(crate) fn capture_rectangle(&self, pane: PaneId) -> Option<Capture> {
         let p = &self.panes[pane.index()];
+        if let Some(feed) = self.feed(pane) {
+            return Some(Capture {
+                results: Some((feed.rows_serial, feed.selection_revision)),
+                generation: 0,
+                search: 0,
+                view: Arc::downgrade(&feed.index),
+                len: feed.entries.len(),
+                revision: SelectionRevision(0),
+                selection: 0,
+                cancel: Cancellation::default(),
+            });
+        }
         Capture::available(p).then(|| Capture {
+            results: None,
             generation: p.generation,
             search: p.search.view_revision,
             view: Arc::downgrade(p.display_index()),
@@ -113,6 +128,11 @@ impl Presenter {
         })
     }
     pub(crate) fn rectangle_current(&self, pane: PaneId, capture: &Capture) -> bool {
+        if let Some(feed) = self.feed(pane) {
+            return !capture.cancel.is_cancelled()
+                && capture.results == Some((feed.rows_serial, feed.selection_revision))
+                && capture.view.as_ptr() == Arc::as_ptr(&feed.index);
+        }
         capture.matches(&self.panes[pane.index()])
     }
     pub(crate) fn preview_rectangle(
@@ -122,6 +142,15 @@ impl Presenter {
         ranges: SelectionRanges,
         mode: SelectionMode,
     ) -> bool {
+        if self.feed(pane).is_some() {
+            if !self.rectangle_current(pane, capture) || ranges.source_len() != capture.len {
+                return false;
+            }
+            if let Some(feed) = self.feed_mut(pane) {
+                feed.rectangle = Some((ranges, mode));
+            }
+            return true;
+        }
         let p = &mut self.panes[pane.index()];
         if !capture.matches(p) || ranges.source_len() != capture.len {
             p.rectangle_preview = None;
@@ -194,6 +223,9 @@ impl Presenter {
         }
     }
     pub(crate) fn cancel_rectangle(&mut self, pane: PaneId) {
+        if let Some(feed) = self.feed_mut(pane) {
+            feed.rectangle = None;
+        }
         self.panes[pane.index()].rectangle_preview = None;
     }
     pub(crate) fn commit_rectangle(
@@ -205,8 +237,15 @@ impl Presenter {
         send: &dyn Fn(Command) -> bool,
     ) -> bool {
         self.cancel_rectangle(pane);
-        if !capture.matches(&self.panes[pane.index()]) || ranges.source_len() != capture.len {
+        if !self.rectangle_current(pane, capture) || ranges.source_len() != capture.len {
             return false;
+        }
+        if let Some(feed) = self.feed_mut(pane) {
+            for row in 0..feed.entries.len() {
+                feed.set_mark(row, mode.selected(ranges.contains(row), feed.selected[row]));
+            }
+            feed.selection_changed();
+            return true;
         }
         if self.panes[pane.index()].tree_view().is_some() {
             self.send_tree_selection(pane, TreeSelectionAction::Ranges { ranges, mode }, send)

@@ -258,7 +258,7 @@ impl Presenter {
             fallback,
             feed: Some((feed.rows_serial, feed.selection_revision)),
         };
-        let directory = feed.title.clone();
+        let directory = feed.title(self);
         let Some(entry) = feed.focused().or_else(|| feed.entries.first()) else {
             return;
         };

@@ -353,6 +353,7 @@ fn variant(event: &Event) -> &'static str {
         Event::FolderSizeUpdated { .. } => "FolderSizeUpdated",
         Event::FolderSizesFinished { .. } => "FolderSizesFinished",
         Event::IconLoaded { .. } => "IconLoaded",
+        Event::ConflictIconLoaded { .. } => "ConflictIconLoaded",
         Event::FileIconLoaded { .. } => "FileIconLoaded",
         Event::WatchStatus { .. } => "WatchStatus",
         _ => "other",

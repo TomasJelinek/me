@@ -1,9 +1,10 @@
 import { Theme } from "theme.slint";
 import { Tip, TipBody, TooltipPlacement } from "controls.slint";
+import { PathText } from "path-text.slint";
 import { FilenameColorPresentation } from "filename-colors.slint";
 import { PrefixName } from "panel-search.slint";
 import { NameText } from "path-text.slint";
-import { FileColumnLayout, FileRow, TreePress } from "file-models.slint";
+import { BriefLayout, FileColumnLayout, FileRow, TreePress } from "file-models.slint";
 import { TreeDisclosure } from "tree-disclosure.slint";
 import { PanelWarning } from "panel-warning.slint";
 import { FileArtwork } from "file-artwork.slint";
@@ -75,6 +76,7 @@ export component FileEntry inherits Rectangle {
     in property <bool> drop-highlight;
     in property <TreePress> tree-press;
     in property <string> tree-context;
+    in property <length> folder-column-width;
     in property <length> size-column-width;
     in property <length> date-column-width: 86px;
     in property <length> time-column-width: 80px;
@@ -90,7 +92,7 @@ export component FileEntry inherits Rectangle {
     callback warning-details(string, bool);
     callback context-menu(float, float, bool, bool);
     callback open();
-    callback begin-drag(string, float, float) -> bool;
+    callback begin-drag(string, float, float, bool) -> bool;
     callback drag-moved(float, float);
     callback drag-modifiers(bool, bool, bool);
     callback drag-released(float, float);
@@ -132,11 +134,11 @@ export component FileEntry inherits Rectangle {
         + FileColumnLayout.slot(root.target-column-width);
     private property <length> trailing-metadata-width: root.date-slot + root.time-slot + root.optional-metadata-width;
     private property <length> metadata-width: root.view-mode != 0 ? 0px
-        : (root.size-column-width > 0px ? root.size-column-width + 8px : 0px) + root.trailing-metadata-width;
+        : FileColumnLayout.slot(root.folder-column-width) + (root.size-column-width > 0px ? root.size-column-width + 8px : 0px) + root.trailing-metadata-width;
     private property <length> name-width: max(0px, root.width - root.leading - root.trailing - root.metadata-width);
     // Lend unused leading size space to a directory name while preserving
     // the measured size value, warning and shared metadata column positions.
-    private property <length> directory-name-space: root.view-mode == 0 && item.directory
+    private property <length> directory-name-space: root.view-mode == 0 && item.directory && root.folder-column-width == 0px
         ? max(0px, root.size-column-width - size-measure.preferred-width
             - (item.size-state == 3 ? max(12px, min(20px, Theme.small-font)) + 4px : 0px))
         : 0px;
@@ -179,7 +181,7 @@ export component FileEntry inherits Rectangle {
     // and other metadata keep their established theme colors and contrast.
     background: root.row-color;
     accessible-role: list-item;
-    accessible-label: item.name + (item.folder-link ? " · Folder link" : "")
+    accessible-label: item.name + (item.folder != "" ? " · " + item.folder : "") + (item.folder-link ? " · Folder link" : "")
         + (item.compressed ? " · Filesystem compressed" : "")
         + (item.encrypted ? " · Encrypted" : "")
         + (item.browsable-archive ? " · Archive: open as folder" : "")
@@ -187,15 +189,16 @@ export component FileEntry inherits Rectangle {
     // What the comparison found, as the badge's tooltip says it.
     accessible-description: item.compare-detail;
     pointer := TouchArea {
-        if item.link && root.link-tooltips-enabled && root.visible && !root.touch-contact : Tooltip {
+        if (item.folder != "" || (item.link && root.link-tooltips-enabled)) && root.visible && !root.touch-contact : Tooltip {
             TipBody {
-                text: (root.view-mode == 2 ? item.name + "\n" : "")
+                text: item.folder != "" ? item.name + "\n" + item.folder
+                    : (root.view-mode == 2 ? item.name + "\n" : "")
                     + (root.link-target-text == "" ? "Link target unavailable" : root.link-target-text);
                 // A path can use all the room on either side of the pointer.
                 width-limit: TooltipPlacement.surface-width;
                 use-surface: root.view-mode == 2;
                 init => {
-                    if root.hover-identity != "" { root.read-directory-link-target(root.hover-identity); }
+                    if item.link && root.hover-identity != "" { root.read-directory-link-target(root.hover-identity); }
                 }
             }
         }
@@ -205,6 +208,9 @@ export component FileEntry inherits Rectangle {
         private property <bool> modified-pressed;
         private property <bool> same-target-double;
         private property <bool> right-pressed;
+        // TouchArea only supplies pressed-x/y for the primary button.
+        private property <length> press-x;
+        private property <length> press-y;
         private property <bool> left-pressed;
         private property <bool> click-completed;
         private property <bool> activation-pending;
@@ -219,6 +225,8 @@ export component FileEntry inherits Rectangle {
             }
             if event.kind == PointerEventKind.down {
                 self.right-pressed = event.button == PointerEventButton.right;
+                self.press-x = self.mouse-x;
+                self.press-y = self.mouse-y;
                 self.left-pressed = event.button == PointerEventButton.left;
                 self.click-completed = false;
                 self.activation-pending = false;
@@ -252,7 +260,10 @@ export component FileEntry inherits Rectangle {
                     InlineRename.queue(root.pane-id, item.identity);
                 }
             } else if event.kind == PointerEventKind.up && event.button == PointerEventButton.right {
-                if self.right-pressed && self.pressed-identity == item.identity
+                if self.right-pressed && self.drag-attempted {
+                    root.drag-released((self.absolute-position.x + self.mouse-x) / 1px,
+                        (self.absolute-position.y + self.mouse-y) / 1px);
+                } else if self.right-pressed && self.pressed-identity == item.identity
                     && self.mouse-x >= 0px && self.mouse-x < self.width
                     && self.mouse-y >= 0px && self.mouse-y < self.height {
                     root.context-menu((self.absolute-position.x + self.mouse-x) / 1px,
@@ -274,17 +285,17 @@ export component FileEntry inherits Rectangle {
             }
         }
         moved => {
-            if self.left-pressed && !root.touch-contact {
+            if (self.left-pressed || self.right-pressed) && !root.touch-contact {
                 if !self.drag-attempted && self.pressed-identity == item.identity
-                    && (abs(self.mouse-x - self.pressed-x) >= 6px
-                        || abs(self.mouse-y - self.pressed-y) >= 6px) {
+                    && (abs(self.mouse-x - self.press-x) >= 6px
+                        || abs(self.mouse-y - self.press-y) >= 6px) {
                     self.drag-attempted = true;
                     self.activation-pending = false;
                     self.same-target-double = false;
                     root.remember-click("");
                     root.begin-drag(self.pressed-identity,
                         (self.absolute-position.x + self.mouse-x) / 1px,
-                        (self.absolute-position.y + self.mouse-y) / 1px);
+                        (self.absolute-position.y + self.mouse-y) / 1px, self.right-pressed);
                 }
                 if self.drag-attempted {
                     root.drag-moved((self.absolute-position.x + self.mouse-x) / 1px,
@@ -358,21 +369,41 @@ export component FileEntry inherits Rectangle {
                         text-color: root.text-color; row-background: root.name-background;
                         font-weight: item.selected ? 600 : 400;
                     }
-                    if !root.renaming && item.prefix-end <= 0 : Text {
+                    if !root.renaming && item.prefix-end <= 0 : Rectangle {
                         x: 0px; y: 0px; width: parent.width; height: parent.height;
-                        text: NameText.ltr(item.name); accessible-label: item.name;
-                        color: root.text-color;
-                        font-size: Theme.font-size; font-weight: item.selected ? 600 : 400;
-                        // No-wrap still permits mandatory breaks in native names.
-                        // Limit the paragraph before centering it in a single row.
-                        wrap: no-wrap; max-lines: 1;
-                        overflow: elide; vertical-alignment: center; horizontal-alignment: left;
+                        private property <bool> shortened: head.preferred-width > self.width + 0.5px;
+                        // Reserve part of an overflowing Brief label for its ending.
+                        // Let the renderer elide the start in the space left over.
+                        head := Text {
+                            x: 0px; y: 0px; width: parent.width - tail.width; height: parent.height;
+                            text: NameText.ltr(item.name); accessible-label: item.name;
+                            color: root.text-color;
+                            font-size: Theme.font-size; font-weight: item.selected ? 600 : 400;
+                            // No-wrap still permits mandatory breaks in native names.
+                            // Limit the paragraph before centering it in a single row.
+                            wrap: no-wrap; max-lines: 1;
+                            overflow: elide; vertical-alignment: center; horizontal-alignment: left;
+                        }
+                        tail := Text {
+                            x: head.width; y: 0px; height: parent.height;
+                            // An empty Text can still measure as a space in Slint.
+                            width: self.text != "" && self.preferred-width + 3 * Theme.font-size <= parent.width
+                                ? self.preferred-width : 0px;
+                            visible: self.width > 0px;
+                            // Aim for roughly half the label in a typical Latin font.
+                            text: root.view-mode == 1 && parent.shortened
+                                ? NameText.ltr(BriefLayout.name-tail(item.name,
+                                    floor(0.85 * parent.width / Theme.font-size))) : "";
+                            color: root.text-color; accessible-role: none;
+                            font-size: Theme.font-size; font-weight: item.selected ? 600 : 400;
+                            wrap: no-wrap; max-lines: 1; vertical-alignment: center;
+                        }
                         // A shortened name shows whole in a tooltip over it. A link's
                         // row has its own tooltip, the link target, over the whole row.
                         Tip {
                             text: root.visible && !root.touch-contact
-                                && !(item.link && root.link-tooltips-enabled)
-                                && parent.preferred-width > parent.width + 0.5px ? item.name : "";
+                                && item.folder == "" && !(item.link && root.link-tooltips-enabled)
+                                && parent.shortened ? item.name : "";
                         }
                     }
                     if root.renaming : InlineRenameEditor {
@@ -388,6 +419,14 @@ export component FileEntry inherits Rectangle {
                     detail: item.compare-detail; tips: root.visible && !root.touch-contact;
                     y: (parent.height - self.height) / 2;
                 }
+            }
+        }
+        if root.view-mode == 0 && root.folder-column-width > 0px : Rectangle {
+            width: root.folder-column-width; horizontal-stretch: 0;
+            PathText {
+                x: 0px; y: 0px; width: parent.width; height: parent.height;
+                text: item.folder; tail: item.folder-tail;
+                foreground: Theme.secondary-text; font-size: Theme.small-font;
             }
         }
         if root.view-mode == 0 && root.size-column-width > 0px : HorizontalLayout {
@@ -537,7 +576,7 @@ export component FileEntry inherits Rectangle {
             }
             Tip {
                 text: !root.renaming && caption.multiline && root.visible && !root.touch-contact
-                    && !(item.link && root.link-tooltips-enabled) ? item.name : "";
+                    && item.folder == "" && !(item.link && root.link-tooltips-enabled) ? item.name : "";
                 width-limit: TooltipPlacement.surface-width;
                 use-surface: true;
             }

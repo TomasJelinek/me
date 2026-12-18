@@ -45,9 +45,13 @@ fn published_copies_take_source_permissions_and_merged_folders_keep_theirs() {
         .unwrap();
     assert_eq!(mode(&temp.path().join("folder")), 0o700);
     folder
-        .set_published_permissions(0o041_777, &cancel)
+        .set_published_permissions(0o047_777, &cancel)
         .unwrap();
     assert_eq!(mode(&temp.path().join("folder")), 0o777 & !umask);
+
+    // Only archive folders may add setgid. The other special bits stay off.
+    folder.set_archive_permissions(0o7755, &cancel).unwrap();
+    assert_eq!(mode(&temp.path().join("folder")), 0o2755 & !umask);
 
     // A folder that existed before keeps its own permissions when a copy merges into it.
     let existing = temp.path().join("existing");
@@ -63,6 +67,7 @@ fn published_copies_take_source_permissions_and_merged_folders_keep_theirs() {
     merged
         .set_published_permissions(0o040_777, &cancel)
         .unwrap();
+    merged.set_archive_permissions(0o2755, &cancel).unwrap();
     assert_eq!(mode(&existing), 0o711);
 }
 

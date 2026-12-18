@@ -21,10 +21,10 @@ fn a_job_completed_with_warnings_closes_and_opens_no_window() {
         "Files copied: 2\n1 skipped item was not copied.",
     );
     assert!(completed_without_errors(&warned));
-    assert!(!worth_a_window(&warned, false));
+    assert!(!worth_a_window(&warned));
     let clean = ended("Completed", true, false, "");
     assert!(completed_without_errors(&clean));
-    assert!(!worth_a_window(&clean, false));
+    assert!(!worth_a_window(&clean));
 }
 
 /// Errors, a failure, a question and a cancellation keep or open the window.
@@ -50,8 +50,7 @@ fn errors_questions_and_cancellations_keep_the_window() {
             ..OperationRow::default()
         },
     ] {
-        assert!(worth_a_window(&row, false), "{}", row.state);
-        assert!(!worth_a_window(&row, true), "{}", row.state);
+        assert!(worth_a_window(&row), "{}", row.state);
         assert!(!completed_without_errors(&row), "{}", row.state);
     }
 }

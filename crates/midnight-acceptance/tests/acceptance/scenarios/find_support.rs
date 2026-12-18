@@ -10,7 +10,7 @@ use i_slint_core::{
     accessibility::AccessibleStringProperty, item_tree::ItemRc, items::AccessibleRole,
 };
 use midnight_core::PaneId;
-use midnight_ui::{FeedPresentation, FeedRow, FeedView};
+use midnight_ui::{FeedPresentation, FeedView, FileRow};
 use slint::{
     ComponentHandle, LogicalPosition, Model,
     platform::{Key, WindowAdapter, WindowEvent},
@@ -818,10 +818,10 @@ pub fn record_launches(app: &App) -> Rc<RefCell<Vec<Launched>>> {
                 };
                 drop(state);
                 record.borrow_mut().push(Launched {
-                    path: launch
-                        .find
-                        .as_ref()
-                        .map_or_else(|| launch.focused.clone(), |file| file.entry().path.clone()),
+                    path: launch.find.as_ref().map_or_else(
+                        || launch.focused.clone(),
+                        |file| file.source.entry().path.clone(),
+                    ),
                     basic: launch.basic,
                     captured: launch.find.is_some(),
                     entries: launch
@@ -867,11 +867,13 @@ pub fn feed_view(app: &App, pane: PaneId) -> FeedView {
     }
 }
 
-pub fn feed_rows(app: &App, pane: PaneId) -> Vec<FeedRow> {
-    let feeds = app.window.global::<FeedPresentation>();
+pub fn feed_rows(app: &App, pane: PaneId) -> Vec<FileRow> {
+    if !feed_view(app, pane).open {
+        return Vec::new();
+    }
     let rows = match pane {
-        PaneId::Left => feeds.get_left_rows(),
-        PaneId::Right => feeds.get_right_rows(),
+        PaneId::Left => app.window.get_left_rows(),
+        PaneId::Right => app.window.get_right_rows(),
     };
     (0..rows.row_count())
         .filter_map(|row| rows.row_data(row))

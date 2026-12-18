@@ -23,7 +23,7 @@ fn install(root: &Path, worker: &Path) {
     #[cfg(target_os = "linux")]
     native::secure_test_executable(&package.join(filename));
     fs::write(package.join("plugin.toml"), format!(
-        "schema_version = 1\nid = \"midnight.fs.archive\"\nkind = \"filesystem-worker\"\nversion = \"0.2.0\"\nentry_executable = \"{filename}\"\ntarget = \"{}\"\nprotocol = 5\nstable_entry_ids = true\nformats = [\"zip\", \"tar\", \"gzip\", \"tar-gzip\", \"7z\"]\n",
+        "schema_version = 1\nid = \"midnight.fs.archive\"\nkind = \"filesystem-worker\"\nversion = \"0.2.0\"\nentry_executable = \"{filename}\"\ntarget = \"{}\"\nprotocol = 6\nstable_entry_ids = true\nformats = [\"zip\", \"tar\", \"gzip\", \"tar-gzip\", \"7z\"]\n",
         midnight_plugin_host::host_target())).unwrap();
 }
 
@@ -86,15 +86,21 @@ fn zip(members: &[(&str, &[u8])]) -> Vec<u8> {
     output
 }
 
-/// A ustar archive of files.
-fn tar(members: &[(&str, &[u8])]) -> Vec<u8> {
+/// A ustar archive of files, hard links and symbolic links.
+fn tar(members: &[(&str, u8, &[u8])]) -> Vec<u8> {
     fn octal(field: &mut [u8], value: u64) {
         let text = format!("{value:0width$o}", width = field.len() - 1);
         field[..text.len()].copy_from_slice(text.as_bytes());
     }
     let mut output = Vec::new();
-    for (name, data) in members {
+    for &(name, kind, value) in members {
         let mut header = [0_u8; 512];
+        let data = if kind == b'0' {
+            value
+        } else {
+            header[157..157 + value.len()].copy_from_slice(value);
+            &[]
+        };
         header[..name.len()].copy_from_slice(name.as_bytes());
         octal(&mut header[100..108], 0o644);
         octal(&mut header[108..116], 0);
@@ -102,7 +108,7 @@ fn tar(members: &[(&str, &[u8])]) -> Vec<u8> {
         octal(&mut header[124..136], data.len() as u64);
         octal(&mut header[136..148], 1_767_312_000);
         header[148..156].fill(b' ');
-        header[156] = b'0';
+        header[156] = kind;
         header[257..263].copy_from_slice(b"ustar\0");
         header[263..265].copy_from_slice(b"00");
         let sum: u32 = header.iter().map(|&byte| u32::from(byte)).sum();
@@ -189,7 +195,14 @@ fn real_workers_open_archives_inside_archives_and_give_every_level_up() {
     let level2 = zip(&[("level3.zip", &level3)]);
     let outer = zip(&[
         ("inner.zip", &zip(&[("inner.txt", b"Innermost.\n")])),
-        ("source.tar.gz", &gzip(&tar(&[("notes.md", b"# Notes\n")]))),
+        (
+            "source.tar.gz",
+            &gzip(&tar(&[
+                ("notes.md", b'0', b"# Notes\n"),
+                ("hard", b'1', b"notes.md"),
+                ("symbolic", b'2', b"notes.md"),
+            ])),
+        ),
         ("fake.zip", b"plain text\n"),
         ("level2.zip", &level2),
     ]);
@@ -245,11 +258,34 @@ fn real_workers_open_archives_inside_archives_and_give_every_level_up() {
         ArchiveFormat::TarGzip,
     )
     .unwrap();
-    let notes = named(&source.list(1, &cancel).unwrap(), "notes.md");
+    let members = source.list(1, &cancel).unwrap();
+    let notes = named(&members, "notes.md");
     assert_eq!(
         source.read(notes.id.entry, 0, 64, &cancel).unwrap(),
         b"# Notes\n"
     );
+    // Both links remain closed to viewers. Only the symbolic one advertises
+    // a staged target, which must be the exact name rather than the file's contents.
+    let hard = named(&members, "hard");
+    let symbolic = named(&members, "symbolic");
+    for link in [&hard, &symbolic] {
+        assert_eq!(link.kind, midnight_core::EntryKind::Symlink);
+        assert!(!link.readable);
+    }
+    assert_eq!(
+        hard.access.unreadable,
+        Some(midnight_core::ArchiveUnreadable::Link)
+    );
+    assert_eq!(
+        symbolic.access.unreadable,
+        Some(midnight_core::ArchiveUnreadable::SymbolicLink)
+    );
+    let target = source
+        .stage_member(symbolic.id.entry, &|| false, &|_| {})
+        .unwrap();
+    assert_eq!(Some(target.length()), symbolic.size);
+    assert_eq!(target.read_at(0, 64).unwrap(), b"notes.md");
+    drop(target);
 
     // A text file named `.zip` says so, and names its place inside the archive.
     let error = open_inside(

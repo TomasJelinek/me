@@ -824,7 +824,7 @@ impl Worker {
         self.capture_request = None;
         self.prefetch = order.and_then(|capture| {
             crate::capture_prefetch::Prefetch::spawn(
-                self.files.len(),
+                (!self.from_find).then_some(self.files.len()),
                 current,
                 None,
                 capture,

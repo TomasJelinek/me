@@ -230,26 +230,34 @@ fn sample(h: &mut Harness, count: usize) -> Vec<Counts> {
     let initial = counter.take();
     assert!(initial.reads > 0 && initial.distinct > 0);
     let before = h.content_pixels();
-    let original = h.ui.window.get_left_list_content_y();
+    let offset = |h: &Harness| {
+        if h.ui.window.get_left_view_mode() == 1 {
+            assert_eq!(h.ui.window.get_left_list_content_y(), 0.0);
+            h.ui.window.get_left_list_content_x()
+        } else {
+            h.ui.window.get_left_list_content_y()
+        }
+    };
+    let original = offset(h);
     h.draw();
     let stable = counter.take();
     assert_eq!(
         stable.reads, 0,
         "{count} entries: unchanged settled frames must reuse row projections: {stable:?}"
     );
-    assert_eq!(h.ui.window.get_left_list_content_y(), original);
+    assert_eq!(offset(h), original);
     assert_eq!(h.content_pixels(), before);
     let delta = h.ui.window.get_left_view_row_height() * 3.0;
     assert!(delta > 0.0);
     h.ui.window.invoke_scroll_selection(0, -delta);
     h.draw();
     let forward = counter.take();
-    assert!(h.ui.window.get_left_list_content_y() < original - 1.0);
+    assert!(offset(h) < original - 1.0);
     assert_ne!(h.content_pixels(), before, "the actual FilePane must move");
     h.ui.window.invoke_scroll_selection(0, delta);
     h.draw();
     let reverse = counter.take();
-    assert!((h.ui.window.get_left_list_content_y() - original).abs() < 0.01);
+    assert!((offset(h) - original).abs() < 0.01);
     assert_eq!(
         h.content_pixels(),
         before,

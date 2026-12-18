@@ -130,12 +130,7 @@ fn a_move_child_that_cannot_be_prepared_fails_alone_and_can_be_prepared_again_by
     for file in ["first", "last"] {
         fs::write(folder.join(file), file).unwrap();
     }
-    rustix::fs::mkfifoat(
-        rustix::fs::CWD,
-        folder.join("pipe"),
-        rustix::fs::Mode::RUSR | rustix::fs::Mode::WUSR,
-    )
-    .unwrap();
+    crate::transfer::create_test_socket(&folder);
     let cancel = Cancellation::default();
     let (mut source, policy) = prepared_move_folder(&folder);
     let (mut prepared, mut failed) = (Vec::new(), Vec::new());
@@ -143,7 +138,7 @@ fn a_move_child_that_cannot_be_prepared_fails_alone_and_can_be_prepared_again_by
         match child {
             Ok(entry) => prepared.push(entry.source().entry().item.path.clone()),
             Err(failure) => {
-                // A special file cannot be moved by copying: no Retry can change that.
+                // A service socket cannot be copied.
                 assert_eq!(
                     failure.error.kind,
                     io::ErrorKind::Unsupported,
@@ -156,15 +151,15 @@ fn a_move_child_that_cannot_be_prepared_fails_alone_and_can_be_prepared_again_by
     }
     prepared.sort();
     assert_eq!(prepared, [folder.join("first"), folder.join("last")]);
-    assert_eq!(failed, ["pipe"]);
-    // Retry prepares the child by its name: refused while it is a pipe, prepared once
+    assert_eq!(failed, ["socket"]);
+    // Retry prepares the child by its name: refused while it is a socket, prepared once
     // it is an ordinary file.
-    let pipe = OsStr::new("pipe");
-    assert!(source.prepare_move_child(pipe, policy, &cancel).is_err());
-    fs::remove_file(folder.join("pipe")).unwrap();
-    fs::write(folder.join("pipe"), b"now a file").unwrap();
-    let entry = source.prepare_move_child(pipe, policy, &cancel).unwrap();
-    assert_eq!(entry.source().entry().item.path, folder.join("pipe"));
+    let socket = OsStr::new("socket");
+    assert!(source.prepare_move_child(socket, policy, &cancel).is_err());
+    fs::remove_file(folder.join("socket")).unwrap();
+    fs::write(folder.join("socket"), b"now a file").unwrap();
+    let entry = source.prepare_move_child(socket, policy, &cancel).unwrap();
+    assert_eq!(entry.source().entry().item.path, folder.join("socket"));
 }
 
 #[test]

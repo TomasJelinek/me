@@ -276,6 +276,84 @@ fn copies_act_on_the_selection_holding_the_row_and_otherwise_on_the_row_alone() 
 }
 
 #[test]
+fn find_delete_confirms_the_marks_then_removes_only_completed_rows_even_after_sort() {
+    let (mut p, id) = streaming(5);
+    click(&mut p, id, 1, false, false);
+    click(&mut p, id, 3, true, false);
+    key(&mut p, id, 4, false, true);
+    let commands = RefCell::new(Vec::new());
+    let action = p
+        .find_action_key(&ShortcutChord::parse("F8").unwrap())
+        .expect("F8 in results");
+    assert!(p.find_file_action(id, "1:4", action, &|command| {
+        commands.borrow_mut().push(command);
+        true
+    }));
+    let Command::PrepareCapturedDelete(request) = commands.into_inner().remove(0) else {
+        panic!("expected the ordinary Delete confirmation");
+    };
+    assert_eq!(request.sources.mode(), DeleteMode::Trash);
+    assert_eq!(request.sources.root_count(), 2);
+    assert!(p.operations.unconfirmed.contains(&request.id));
+    assert_eq!(selected(&p, id), [1, 3]);
+    let progress = p
+        .operations
+        .progress
+        .iter_mut()
+        .find(|job| job.id == request.id)
+        .unwrap();
+    Arc::make_mut(progress).state = OperationState::Completed;
+    p.flush_find_panels();
+    update(&mut p, id, FindUpdate::Batch(batch(6, 1)));
+    assert_eq!(
+        p.finds.sessions[&id].visible_ids().collect::<Vec<_>>(),
+        [2, 4, 5, 6].map(FindResultId)
+    );
+    update(&mut p, id, sorted(&[6, 5, 4, 3, 2, 1]));
+    assert_eq!(cursor(&p, id), Some(4));
+    assert!(selected(&p, id).is_empty());
+    assert!(!p.find_file_action(id, "1:3", action, &|_| panic!("deleted token")));
+    p.find_select(id, FindSelect::All);
+    assert_eq!(selected(&p, id), [6, 5, 4, 2]);
+    update(
+        &mut p,
+        id,
+        FindUpdate::Finished(FindSummary {
+            completion: FindCompletion::Completed,
+            progress: FindProgress::default(),
+            reached_budgets: vec![],
+            diagnostics: vec![],
+        }),
+    );
+    p.feed_find_results(id).unwrap();
+    let feed = p.feed(PaneId::Left).unwrap();
+    assert_eq!(feed.entries.len(), 4);
+    assert_eq!(feed.entries[3].path, root().join("file-2.txt"));
+}
+
+#[test]
+fn a_delete_cannot_remove_the_same_path_from_a_new_search() {
+    let (mut p, id) = streaming(2);
+    click(&mut p, id, 1, false, false);
+    let action = FileAction::Delete(DeleteMode::Trash);
+    assert!(p.find_file_action(id, "1:1", action, &|_| true));
+    assert!(!p.find_file_action(id, "1:1", action, &|_| panic!("duplicate")));
+    assert!(p.start_find(id, FindForm::default(), &|_| true));
+    p.apply_find(FindEvent {
+        session: id,
+        generation: FindGeneration(2),
+        update: FindUpdate::Batch(batch(1, 2)),
+    });
+    let mut progress = p.operations.progress[0].clone();
+    Arc::make_mut(&mut progress).state = OperationState::Completed;
+    p.apply_with_sender(
+        Event::Operation(OperationEvent::Progress(progress)),
+        &|_| true,
+    );
+    assert_eq!(p.finds.sessions[&id].visible_count(), 2);
+}
+
+#[test]
 fn feed_to_panel_marks_an_explicit_selection_and_starts_at_the_cursor() {
     let finished = |p: &mut Presenter, id| {
         update(

@@ -39,8 +39,11 @@ fn fed() -> (TestUi, Rc<RefCell<Routed>>) {
     ui.window.set_active_pane(0);
     ui.window.invoke_focus_files();
     ui.draw();
-    assert_eq!(ui.window.get_feed_focused_pane(), 0);
-    assert_eq!(ui.window.get_focused_pane(), -1, "the folder's list waits");
+    assert_eq!(
+        ui.window.get_focused_pane(),
+        0,
+        "the results use the file panel"
+    );
     (ui, routed)
 }
 
@@ -95,19 +98,25 @@ fn keypad_and_mask_keys_in_search_results_route_to_the_fed_panel() {
 }
 
 #[test]
-fn visible_go_to_file_and_enter_route_to_the_fed_panel() {
+fn visible_go_to_file_and_ctrl_page_down_route_to_the_fed_panel() {
     let (mut ui, routed) = fed();
-    ui.window.global::<FeedPresentation>().set_left_rows(
-        Rc::new(slint::VecModel::from(vec![midnight_ui::FeedRow {
+    ui.window.set_left_rows(
+        Rc::new(slint::VecModel::from(vec![midnight_ui::FileRow {
             name: "result.txt".into(),
             ..Default::default()
         }]))
         .into(),
     );
+    let actions = Rc::new(RefCell::new(Vec::new()));
+    let sink = actions.clone();
+    ui.window
+        .on_action(move |side, code| sink.borrow_mut().push((side, code)));
     ui.draw();
+    ui::click_root(&ui.window, "Show in other panel", AccessibleRole::Button);
+    assert_eq!(*actions.borrow(), [(0, 6)]);
     ui::click_root(&ui.window, "Go to file", AccessibleRole::Button);
     ui.window.invoke_focus_files();
-    ui::key(&ui.window, Key::Return);
+    ui::chord(&ui.window, &[Key::Control], Key::PageDown);
     assert_eq!(routed.borrow().actions, [(0, 1), (0, 1)]);
     assert!(routed.borrow().folder_selection.is_empty());
 }
@@ -121,19 +130,19 @@ fn ctrl_m_opens_make_file_list_for_the_feed_without_refusal() {
 }
 
 #[test]
-fn feed_columns_resize_independently_at_their_header_separators() {
+fn results_folder_column_uses_the_panel_resize_grip() {
     use slint::platform::{PointerEventButton, WindowEvent};
     let (mut ui, _) = fed();
     ui.resize(2400, 820);
-    for title in ["Name", "Size", "Modified", "Folder"] {
-        let label = format!("{title} column");
+    {
+        let title = "Folder";
+        let label = format!("Sort by {title}");
         let header = ui::root_item(&ui.window, &label, AccessibleRole::Button);
         let before = header.geometry().width();
         let bounds = header.geometry();
         let origin = header.map_to_native_window(bounds.origin);
-        let from =
-            slint::LogicalPosition::new(origin.x + before + 5.0, origin.y + bounds.height() / 2.0);
-        let to = slint::LogicalPosition::new(from.x + 40.0, from.y);
+        let from = slint::LogicalPosition::new(origin.x - 4.0, origin.y + bounds.height() / 2.0);
+        let to = slint::LogicalPosition::new(from.x - 40.0, from.y);
         let window = ui.window.window();
         window.dispatch_event(WindowEvent::PointerMoved { position: from });
         window.dispatch_event(WindowEvent::PointerPressed {
@@ -162,17 +171,16 @@ fn feed_sort_headers_and_ctrl_f8_reach_supported_row_actions() {
     let headers = Rc::new(RefCell::new(Vec::new()));
     let sink = headers.clone();
     ui.window
-        .global::<FeedPresentation>()
         .on_sort(move |pane, column| sink.borrow_mut().push((pane, column)));
     ui.resize(2400, 820);
     for title in ["Name", "Folder", "Size", "Modified"] {
         ui::click_root(
             &ui.window,
-            &format!("{title} column"),
+            &format!("Sort by {title}"),
             AccessibleRole::Button,
         );
     }
-    assert_eq!(*headers.borrow(), [(0, 0), (0, 1), (0, 2), (0, 3)]);
+    assert_eq!(*headers.borrow(), [(0, 0), (0, 8), (0, 1), (0, 2)]);
     let normal = Rc::new(RefCell::new(Vec::new()));
     let sink = normal.clone();
     ui.window
@@ -188,69 +196,86 @@ fn feed_sort_headers_and_ctrl_f8_reach_supported_row_actions() {
 }
 
 #[test]
-fn feed_headings_fit_above_the_first_row_at_minimum_width_in_both_densities() {
-    use slint::platform::{PointerEventButton, WindowEvent};
+fn results_use_the_same_accessible_row_in_all_panel_views() {
     let (mut ui, _) = fed();
-    ui.window.global::<FeedPresentation>().set_left_rows(
-        Rc::new(slint::VecModel::from(vec![midnight_ui::FeedRow {
+    ui.window.set_left_rows(
+        Rc::new(slint::VecModel::from(vec![midnight_ui::FileRow {
             name: "layout.txt".into(),
             folder: "/fixture".into(),
             size: "10 B".into(),
-            modified: "2026-11-24".into(),
+            modified_date: "2026-11-24".into(),
             ..Default::default()
         }]))
         .into(),
     );
-    for (density, font) in [(0, 12), (0, 24), (1, 15), (1, 28)] {
-        ui.window.invoke_apply_preferences(0, density);
-        ui.window.invoke_apply_fonts("".into(), font, font);
+    for mode in [0, 1, 2] {
+        ui.window.set_left_view_mode(mode);
         for width in [900, 2400] {
             ui.resize(width, 1000);
-            let first = ui::root_item(&ui.window, "Name column", AccessibleRole::Button);
-            let bounds = first.geometry();
-            let origin = first.map_to_native_window(bounds.origin);
-            let from = slint::LogicalPosition::new(
-                origin.x + bounds.width() + 5.0,
-                origin.y + bounds.height() / 2.0,
-            );
-            let to = slint::LogicalPosition::new(from.x - 5000.0, from.y);
-            let window = ui.window.window();
-            window.dispatch_event(WindowEvent::PointerMoved { position: from });
-            window.dispatch_event(WindowEvent::PointerPressed {
-                position: from,
-                button: PointerEventButton::Left,
-            });
-            window.dispatch_event(WindowEvent::PointerMoved { position: to });
-            window.dispatch_event(WindowEvent::PointerReleased {
-                position: to,
-                button: PointerEventButton::Left,
-            });
-            ui.draw();
-            let first = ui::root_item(&ui.window, "Name column", AccessibleRole::Button);
-            let minimum = 3.0 * (font as f32 - if density == 1 { 2.0 } else { 1.0 }).max(8.0);
-            assert!(
-                (first.geometry().width() - minimum).abs() <= 1.0,
-                "minimum header width: density={density},font={font},width={width}"
-            );
             let row = ui::root_item(
                 &ui.window,
-                "layout.txt · /fixture · 10 B · 2026-11-24",
+                "layout.txt · /fixture",
                 AccessibleRole::ListItem,
             );
-            let top = row.map_to_native_window(row.geometry().origin).y;
-            for title in ["Name", "Folder", "Size", "Modified"] {
-                let header = ui::root_item(
-                    &ui.window,
-                    &format!("{title} column"),
-                    AccessibleRole::Button,
-                );
+            assert!(row.geometry().height() > 0.0);
+            if mode == 0 {
+                let header = ui::root_item(&ui.window, "Sort by Folder", AccessibleRole::Button);
                 let bounds = header.geometry();
                 let bottom = header.map_to_native_window(bounds.origin).y + bounds.height();
-                assert!(
-                    bottom <= top + 0.5,
-                    "{title} must not overlap first row: density={density},font={font},width={width}"
-                );
+                assert!(bottom <= row.map_to_native_window(row.geometry().origin).y + 0.5);
             }
         }
+    }
+}
+
+#[test]
+fn show_in_other_panel_is_clickable_with_a_narrow_pane_as_well_as_a_caption() {
+    let (mut ui, _) = fed();
+    ui.window.set_left_rows(
+        Rc::new(slint::VecModel::from(vec![midnight_ui::FileRow {
+            name: "test.txt".into(),
+            folder: "/fixture".into(),
+            ..Default::default()
+        }]))
+        .into(),
+    );
+    let actions = Rc::new(RefCell::new(vec![]));
+    let sink = actions.clone();
+    ui.window
+        .on_action(move |pane, action| sink.borrow_mut().push((pane, action)));
+    for width in [700, 1600, 480] {
+        ui.resize(width, 820);
+        ui::click_root(&ui.window, "Show in other panel", AccessibleRole::Button);
+        assert_eq!(
+            actions.borrow_mut().pop(),
+            Some((0, 6)),
+            "window width {width}"
+        );
+    }
+}
+
+#[test]
+fn results_sort_menu_includes_its_optional_headings_and_reverses_the_current_column() {
+    let (mut ui, _) = fed();
+    let actions = Rc::new(RefCell::new(vec![]));
+    let sink = actions.clone();
+    ui.window
+        .on_sort(move |pane, column| sink.borrow_mut().push((pane, column)));
+    for (name, column) in [
+        ("Folder", 8),
+        ("Reverse order", 8),
+        ("Attributes", 4),
+        ("Reverse order", 4),
+        ("File type", 6),
+        ("Reverse order", 6),
+    ] {
+        ui::click_root(&ui.window, "Left panel sort", AccessibleRole::Combobox);
+        ui.draw();
+        ui::click_popup(&ui.window, name, AccessibleRole::Button);
+        ui.draw();
+        assert_eq!(actions.borrow_mut().pop(), Some((0, column)), "{name}");
+        // Mirror the host publishing the chosen sort to the panel controls.
+        ui.window.set_left_sort(column);
+        ui.draw();
     }
 }

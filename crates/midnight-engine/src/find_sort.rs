@@ -106,6 +106,23 @@ pub(crate) fn order(
         FindSortColumn::Extension => sorted(results, keys, ExtensionFacts::new, |a, b| {
             a.compare(b, descending)
         }),
+        FindSortColumn::Attributes => sorted(
+            results,
+            keys,
+            |entry, _| entry.metadata.attribute_bits(),
+            |a, b| numeric(*a, *b, descending),
+        ),
+        FindSortColumn::FileType => sorted(
+            results,
+            keys,
+            |entry, _| {
+                entry
+                    .kind
+                    .file_type_label(entry.path.extension())
+                    .to_lowercase()
+            },
+            |a, b| if descending { b.cmp(a) } else { a.cmp(b) },
+        ),
         FindSortColumn::Size => sorted(
             results,
             keys,
@@ -291,7 +308,10 @@ fn value(path: &Path, column: FindSortColumn) -> Option<&OsStr> {
         FindSortColumn::Name => Some(path.file_name().unwrap_or(path.as_os_str())),
         FindSortColumn::Extension => path.extension(),
         FindSortColumn::Path => Some(path.parent().unwrap_or(path).as_os_str()),
-        FindSortColumn::Size | FindSortColumn::Modified => None,
+        FindSortColumn::Size
+        | FindSortColumn::Modified
+        | FindSortColumn::Attributes
+        | FindSortColumn::FileType => None,
     }
 }
 fn numeric<T: Ord>(a: Option<T>, b: Option<T>, descending: bool) -> Ordering {

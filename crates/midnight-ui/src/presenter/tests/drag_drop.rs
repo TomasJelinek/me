@@ -82,6 +82,40 @@ fn dragging_selected_group_preserves_selection_and_unselected_row_targets_itself
 }
 
 #[test]
+fn same_panel_drop_excludes_the_dragged_group_and_panel_background() {
+    let base = test_root().join("folders");
+    let mut p = Presenter::new(base.clone(), test_root().join("other"));
+    let pane = PaneId::Left;
+    let navigation = begin(&mut p, pane, base.to_str().unwrap());
+    finish(
+        &mut p,
+        pane,
+        navigation,
+        (1..=3)
+            .map(|id| Entry::new(EntryId(id), base.join(id.to_string()), EntryKind::Directory))
+            .collect(),
+    );
+    set_selected(&mut p, pane, &[EntryId(1), EntryId(2)]);
+    let target = identity(&p, 2);
+    assert!(p.begin_file_drag(pane, 1, &identity(&p, 1), &|_| true));
+    assert!(p.preview_internal_drag_target(pane, None).is_none());
+    assert!(
+        p.preview_internal_drag_target(pane, Some((2, &target)))
+            .is_none()
+    );
+    p.cancel_file_drag(&|_| true);
+    // Dragging an unmarked item leaves the marks out of the source group.
+    assert!(p.begin_file_drag(pane, 3, &identity(&p, 3), &|_| true));
+    assert!(matches!(
+        p.preview_internal_drag_target(pane, Some((2, &target))),
+        Some(InternalDropDestination::PanelEntry {
+            entry: EntryId(2),
+            ..
+        })
+    ));
+}
+
+#[test]
 fn drag_waits_for_exact_pending_selection_then_rejects_late_preparation_after_release() {
     let (mut p, _) = loaded();
     let commands = RefCell::new(Vec::new());
@@ -138,6 +172,7 @@ fn accepted_drop_retries_one_operation_identity_and_keeps_captured_destination()
     let (mut p, _) = loaded();
     let destination = Arc::new(test_root().join("captured target"));
     let event = Event::DragDrop(DragDropEvent::DropAccepted {
+        confirm_move: false,
         drag: None,
         intent: TransferIntent::Copy,
         verification: None,
@@ -184,6 +219,7 @@ fn accepted_internal_move_retains_its_frozen_verification_and_operation_label() 
     let sent = RefCell::new(Vec::new());
     p.apply_with_sender(
         Event::DragDrop(DragDropEvent::DropAccepted {
+            confirm_move: false,
             drag: None,
             token: DropToken(8),
             pane: PaneId::Right,
@@ -214,6 +250,9 @@ fn accepted_internal_move_retains_its_frozen_verification_and_operation_label() 
 #[test]
 fn late_internal_acceptance_cannot_clear_marks_from_a_new_source_navigation() {
     let (mut p, base) = loaded();
+    let destination = test_root().join("accepted target");
+    let navigation = begin(&mut p, PaneId::Right, destination.to_str().unwrap());
+    finish(&mut p, PaneId::Right, navigation, Vec::new());
     set_selected(&mut p, PaneId::Left, &[EntryId(1)]);
     assert!(p.begin_file_drag(PaneId::Left, 1, &identity(&p, 1), &|_| true));
     let drag = DragId(p.drag_drop.lifecycle.active().unwrap().id);
@@ -224,7 +263,7 @@ fn late_internal_acceptance_cannot_clear_marks_from_a_new_source_navigation() {
         }),
         &|_| true,
     );
-    let target = p.preview_internal_drag_target(PaneId::Left, None).unwrap();
+    let target = p.preview_internal_drag_target(PaneId::Right, None).unwrap();
     p.release_file_drag(Some(target), InternalDropIntent::Copy, &|_| true);
     let away = test_root().join("another location");
     let navigation = begin(&mut p, PaneId::Left, away.to_str().unwrap());
@@ -239,6 +278,7 @@ fn late_internal_acceptance_cannot_clear_marks_from_a_new_source_navigation() {
     set_selected(&mut p, PaneId::Left, &[EntryId(101)]);
     p.apply_with_sender(
         Event::DragDrop(DragDropEvent::DropAccepted {
+            confirm_move: false,
             drag: Some(drag),
             token: DropToken(12),
             pane: PaneId::Right,
@@ -401,6 +441,7 @@ fn completed_drop_shows_a_toast_and_keeps_its_job_until_cleared() {
     let (mut p, _) = loaded();
     p.apply_with_sender(
         Event::DragDrop(DragDropEvent::DropAccepted {
+            confirm_move: false,
             drag: None,
             token: DropToken(1),
             pane: PaneId::Right,
@@ -446,6 +487,7 @@ fn exhausted_operation_ids_reject_an_admitted_drop_without_creating_a_job() {
     let (mut p, _) = loaded();
     p.operations.next_id = u64::MAX;
     let event = Event::DragDrop(DragDropEvent::DropAccepted {
+        confirm_move: false,
         drag: None,
         intent: TransferIntent::Copy,
         verification: None,
@@ -605,7 +647,7 @@ fn a_release_too_soon_that_the_operating_system_reports_notes_the_source_panel()
 }
 
 #[test]
-fn an_archive_row_says_why_it_does_not_drag() {
+fn a_network_request_says_why_it_does_not_drag() {
     let (mut p, _) = loaded();
     p.panes[0].network_request = true;
     assert!(!p.begin_file_drag(PaneId::Left, 1, &identity(&p, 1), &|_| true));
@@ -787,4 +829,364 @@ fn watch_refresh_waits_for_a_drag_from_its_pane_and_refused_navigation_keeps_it(
         )),
         "the retained hint re-reads the folder after the gesture"
     );
+}
+
+#[test]
+fn archive_folder_to_parent_queues_one_extraction_without_a_native_drag() {
+    use crate::presenter::drag_drop::preview::Status;
+    let mut p = super::archives::archive_pane();
+    let pane = PaneId::Left;
+    p.drag_drop.supported = Some(true);
+    let entries = p.panes[0].entries.clone();
+    let archive = p.panes[0].archive.as_mut().unwrap();
+    // An unmarked folder takes precedence over unrelated marked rows.
+    archive.selected = Arc::new([EntryId(3)].into());
+    let destination = archive.origin.clone();
+    let sent = RefCell::new(Vec::new());
+    let send = |command| {
+        sent.borrow_mut().push(command);
+        true
+    };
+    assert!(p.begin_file_drag(pane, 1, &identity(&p, 2), &send));
+    assert!(p.drag_native_ready().is_none());
+    assert!(p.preview_internal_drag_target(pane, None).is_none());
+    let parent = p.preview_internal_drag_target(pane, Some((0, ""))).unwrap();
+    p.update_drag_preview(Some(parent.clone()), InternalDropIntent::Move, &send);
+    assert_eq!(p.drag_preview_status(), Status::Rejected);
+    p.update_drag_preview(Some(parent.clone()), InternalDropIntent::Auto, &send);
+    assert_eq!(
+        p.drag_preview_status(),
+        Status::Allowed(TransferIntent::Copy)
+    );
+    p.release_file_drag_held(
+        std::time::Duration::from_secs(1),
+        Some(parent),
+        InternalDropIntent::Auto,
+        &send,
+    );
+    assert!(p.drag_drop.lifecycle.active().is_none());
+    let commands = sent.borrow();
+    let [Command::EnqueueArchiveCopy(request)] = commands.as_slice() else {
+        panic!("one archive job, no native paths or drag payload")
+    };
+    assert!(Arc::ptr_eq(&entries, &request.entries));
+    assert_eq!(request.location.mount_id(), Some(42));
+    assert_eq!(request.fallback, Some(EntryId(2)));
+    assert!(request.selected.is_empty());
+    assert_eq!(request.destination, destination);
+    assert!(p.copies.drop_jobs.contains(&request.id));
+}
+
+#[test]
+fn archive_parent_rejects_virtual_destinations_and_stale_or_cancelled_drags() {
+    let pane = PaneId::Left;
+    for case in ["inner", "cancel", "move", "stale", "quick"] {
+        let mut p = super::archives::archive_pane();
+        let send = |_| panic!("no native drag or transfer");
+        if case == "inner" {
+            let location = &mut p.panes[0].archive.as_mut().unwrap().location;
+            location.directory = 9;
+            location.trail.push((9, "inside".into()));
+        }
+        assert!(p.begin_file_drag(pane, 1, &identity(&p, 2), &send));
+        let target = p.preview_internal_drag_target(pane, Some((0, "")));
+        assert_eq!(target.is_none(), case == "inner");
+        match case {
+            "cancel" => p.cancel_file_drag(&send),
+            "move" => p.release_file_drag(target, InternalDropIntent::Move, &send),
+            "quick" => {
+                p.release_file_drag_held(
+                    std::time::Duration::ZERO,
+                    target,
+                    InternalDropIntent::Copy,
+                    &send,
+                );
+            }
+            _ => {
+                if case == "stale" {
+                    p.panes[0].generation += 1;
+                }
+                p.release_file_drag(target, InternalDropIntent::Copy, &send);
+            }
+        }
+        assert!(p.drag_drop.lifecycle.active().is_none());
+        assert!(p.copies.progress.is_empty());
+    }
+}
+
+#[test]
+fn archive_drag_keeps_the_marked_group_and_checks_the_other_panels_parent_at_release() {
+    for stale in [false, true] {
+        let mut p = super::archives::archive_pane();
+        let directory = test_root().join("extract").join("child");
+        let nav = begin(&mut p, PaneId::Right, directory.to_str().unwrap());
+        finish(&mut p, PaneId::Right, nav, vec![]);
+        let selected = Arc::new(
+            [EntryId(2), EntryId(4)]
+                .into_iter()
+                .collect::<std::collections::HashSet<_>>(),
+        );
+        p.panes[0].archive.as_mut().unwrap().selected = selected.clone();
+        let sent = RefCell::new(Vec::new());
+        let send = |command| {
+            sent.borrow_mut().push(command);
+            true
+        };
+        assert!(p.begin_file_drag(PaneId::Left, 1, &identity(&p, 2), &send));
+        assert_eq!(p.drag_drop.item_count, 2);
+        let target = p
+            .preview_internal_drag_target(PaneId::Right, Some((0, "")))
+            .unwrap();
+        p.panes[0].archive.as_mut().unwrap().selected = Arc::default();
+        if stale {
+            p.panes[1].generation += 1;
+        }
+        p.release_file_drag(Some(target), InternalDropIntent::Copy, &send);
+        let commands = sent.borrow();
+        if stale {
+            assert!(commands.is_empty());
+        } else {
+            let [Command::EnqueueArchiveCopy(request)] = commands.as_slice() else {
+                panic!("one extraction")
+            };
+            assert_eq!(request.destination, test_root().join("extract"));
+            assert!(Arc::ptr_eq(&request.selected, &selected));
+        }
+    }
+}
+
+fn install_result_folder(p: &mut Presenter, base: &Path) {
+    let entries: Arc<[Entry]> = [
+        Entry::new(EntryId(1), base.join("one"), EntryKind::File),
+        Entry::new(EntryId(2), base.join("sub").join("one"), EntryKind::File),
+        Entry::new(EntryId(3), base.join("sub"), EntryKind::Directory),
+    ]
+    .into();
+    p.install_built_feed(
+        PaneId::Left,
+        FindFeedBuilt {
+            index: Arc::new(DirectoryIndex::from_entries(&entries)),
+            entries,
+            selected: Arc::new(vec![true, true, false]),
+            selected_count: 2,
+            selected_bytes: 0,
+            cursor: 0,
+            omitted: 0,
+        },
+        "Search results".into(),
+        FindSortSpec::default(),
+    );
+}
+
+#[test]
+fn dragging_search_results_captures_marked_paths_or_the_unmarked_row_and_expires() {
+    let (mut p, base) = loaded();
+    let left = PaneId::Left;
+    let cursor = p.panes[0].cursor_index();
+    install_result_folder(&mut p, &base);
+    let commands = RefCell::new(Vec::new());
+    let send = |command| {
+        commands.borrow_mut().push(command);
+        true
+    };
+    assert!(!p.begin_file_drag(left, 1, &identity(&p, 1), &send));
+    assert!(p.preview_internal_drag_target(left, None).is_none());
+    for (row, expected) in [
+        (1, vec![base.join("one"), base.join("sub").join("one")]),
+        (2, vec![base.join("sub")]),
+    ] {
+        let feed = p.feed(left).unwrap();
+        let token = feed.row_identity(&feed.entries[row]);
+        assert!(p.begin_file_drag(left, row, &token, &send));
+        assert_eq!(p.panes[0].cursor_index(), cursor);
+        assert_eq!(p.feed(left).unwrap().cursor, row);
+        let Command::PrepareCapturedDrag { id, source, .. } = commands.borrow_mut().pop().unwrap()
+        else {
+            panic!("drag must use the captured results");
+        };
+        install_result_folder(&mut p, &base);
+        let files = source.resolve(&Cancellation::default()).unwrap();
+        assert_eq!(files.intent, FileClipboardIntent::Copy);
+        assert_eq!(files.paths, expected);
+        let cancelled = Cancellation::default();
+        cancelled.cancel();
+        assert_eq!(
+            source.resolve(&cancelled).unwrap_err().kind,
+            io::ErrorKind::Interrupted
+        );
+        source.release_on_worker().unwrap();
+        p.apply_with_sender(
+            Event::DragDrop(DragDropEvent::Prepared {
+                id,
+                item_count: files.paths.len(),
+            }),
+            &send,
+        );
+        assert!(p.drag_drop.lifecycle.active().is_none());
+        assert!(!p.begin_file_drag(left, row, &token, &send));
+    }
+}
+
+#[test]
+fn completed_result_transfers_leave_hidden_marks_and_replacement_results_alone() {
+    let (mut p, base) = loaded();
+    let left = PaneId::Left;
+    set_selected(&mut p, left, &[EntryId(1)]);
+    install_result_folder(&mut p, &base);
+    let id = OperationId(1);
+    p.track_copy_selection(id);
+    p.apply(Event::Copy(CopyEvent::RootsCompleted {
+        id,
+        sources: vec![CompletedCopySource::Native(base.join("one"))],
+    }));
+    p.flush_copy_selection(&|_| panic!("the hidden panel must keep its marks"));
+    assert_eq!(*p.feed(left).unwrap().selected, [false, true, false]);
+    assert_eq!(p.feed(left).unwrap().selected_count, 1);
+    assert_eq!(p.panes[0].selected_count(), 1);
+    install_result_folder(&mut p, &base);
+    p.apply(Event::Copy(CopyEvent::RootsCompleted {
+        id,
+        sources: vec![CompletedCopySource::Native(base.join("sub").join("one"))],
+    }));
+    assert_eq!(*p.feed(left).unwrap().selected, [true, true, false]);
+}
+
+#[test]
+fn move_completion_refreshes_only_the_original_result_folder() {
+    for replace in [false, true] {
+        let (mut p, base) = loaded();
+        install_result_folder(&mut p, &base);
+        let id = OperationId(1);
+        p.track_copy_selection(id);
+        let mut job = CopyProgress::queued(id, test_root().join("target"), 2, TransferIntent::Move);
+        p.copies.progress.push(Arc::new(job.clone()));
+        if replace {
+            install_result_folder(&mut p, &base);
+        }
+        job.completed_roots = 1;
+        job.state = CopyOperationState::CompletedWithErrors;
+        let requests = RefCell::new(vec![]);
+        p.apply_with_sender(
+            Event::Copy(CopyEvent::Progress(Arc::new(job))),
+            &|command| {
+                if let Command::ProjectFindFeed(request) = command {
+                    requests.borrow_mut().push((request.pane, request.refresh));
+                }
+                true
+            },
+        );
+        if replace {
+            assert!(requests.borrow().is_empty());
+        } else {
+            assert_eq!(*requests.borrow(), [(PaneId::Left, true)]);
+        }
+    }
+}
+
+fn proposed_drop(token: u64, intent: TransferIntent, confirm_move: bool) -> Event {
+    Event::DragDrop(DragDropEvent::DropAccepted {
+        token: DropToken(token),
+        drag: None,
+        pane: PaneId::Right,
+        item_count: 2,
+        destination: Arc::new(test_root().join("drop target")),
+        intent,
+        confirm_move,
+        verification: None,
+    })
+}
+
+#[test]
+fn drop_confirmation_policy_only_asks_for_the_selected_cases() {
+    for (policy, intent, risky, asks) in [
+        (DropConfirmation::Never, TransferIntent::Move, true, false),
+        (
+            DropConfirmation::WhenAdvisable,
+            TransferIntent::Move,
+            true,
+            true,
+        ),
+        (
+            DropConfirmation::WhenAdvisable,
+            TransferIntent::Move,
+            false,
+            false,
+        ),
+        (
+            DropConfirmation::WhenAdvisable,
+            TransferIntent::Copy,
+            false,
+            false,
+        ),
+        (DropConfirmation::Always, TransferIntent::Copy, false, true),
+        (DropConfirmation::Always, TransferIntent::Move, false, true),
+    ] {
+        let (mut p, _) = loaded();
+        p.preferences.values.drop_confirmation = policy;
+        p.apply_with_sender(proposed_drop(1, intent, risky), &|_| true);
+        assert_eq!(p.copies.draft.is_some(), asks);
+        assert_eq!(p.copies.progress.is_empty(), asks);
+        if asks {
+            let draft = p.copies.draft.as_ref().unwrap();
+            assert_eq!(draft.intent, intent);
+            assert_eq!(draft.destination, test_root().join("drop target"));
+            let token = draft.token.clone();
+            p.cancel_copy_dialog(&token);
+            p.flush_drag_commands(&|_| false);
+            let commands = RefCell::new(Vec::new());
+            p.flush_drag_commands(&|command| {
+                commands.borrow_mut().push(command);
+                true
+            });
+            assert!(matches!(
+                commands.borrow().as_slice(),
+                [Command::RejectDrop(DropToken(1))]
+            ));
+            assert!(p.copies.progress.is_empty());
+        }
+    }
+}
+
+#[test]
+fn drop_confirmation_retries_the_original_token_and_submits_once() {
+    let (mut p, _) = loaded();
+    p.preferences.values.drop_confirmation = DropConfirmation::Always;
+    p.apply_with_sender(proposed_drop(1, TransferIntent::Copy, false), &|_| true);
+    let draft = p.copies.draft.as_ref().unwrap();
+    let token = draft.token.clone();
+    let path = draft.destination.clone();
+    let destination = path.to_str().unwrap();
+    p.confirm_copy_dialog(&token, destination, &|_| false);
+    assert!(p.copies.progress.is_empty());
+    let sent = RefCell::new(Vec::new());
+    let send = |command| {
+        sent.borrow_mut().push(command);
+        true
+    };
+    p.confirm_copy_dialog(&token, destination, &send);
+    p.confirm_copy_dialog(&token, destination, &send);
+    p.flush_drag_commands(&send);
+    assert!(p.copies.draft.is_none());
+    assert_eq!(p.copies.progress.len(), 1);
+    assert!(
+        matches!(sent.borrow().as_slice(), [Command::AcceptDropWithOptions(options)]
+        if options.token == DropToken(1) && options.destination == path && options.id == p.copies.progress[0].id)
+    );
+}
+
+#[test]
+fn always_confirms_an_archive_drop_on_parent_before_extracting() {
+    let mut p = super::archives::archive_pane();
+    p.preferences.values.drop_confirmation = DropConfirmation::Always;
+    let pane = PaneId::Left;
+    let destination = p.panes[0].archive.as_ref().unwrap().origin.clone();
+    let send = |c| {
+        assert!(!matches!(c, Command::EnqueueArchiveCopy(_)));
+        true
+    };
+    assert!(p.begin_file_drag(pane, 1, &identity(&p, 2), &send));
+    let parent = p.preview_internal_drag_target(pane, Some((0, "")));
+    p.release_file_drag(parent, InternalDropIntent::Copy, &send);
+    assert_eq!(p.copies.draft.as_ref().unwrap().destination, destination);
+    assert!(p.copies.progress.is_empty());
 }

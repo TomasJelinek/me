@@ -53,6 +53,7 @@ pub(super) fn restore_fields(to: &mut UserPreferences, from: &UserPreferences) {
     to.striped_rows = from.striped_rows;
     to.show_system_folders = from.show_system_folders;
     to.keep_replaced_files = from.keep_replaced_files;
+    to.drop_confirmation = from.drop_confirmation;
     to.size_display = from.size_display;
     to.remember_command_history = from.remember_command_history;
     to.disk_io_concurrency = from.disk_io_concurrency;
@@ -118,6 +119,7 @@ pub(super) fn restore_session_fields(to: &mut UserPreferences, from: &UserPrefer
         striped_rows: _,
         show_system_folders: _,
         keep_replaced_files: _,
+        drop_confirmation: _,
         foreign_settings: _,
         // Options owns the output choice; the session owns history and path.
         file_list,

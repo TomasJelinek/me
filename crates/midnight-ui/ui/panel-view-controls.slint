@@ -12,6 +12,9 @@ export component PanelViewControls inherits Rectangle {
     in property <bool> press-cancelled;
     in property <ActionIcons> action-icons;
     in property <int> view-mode;
+    in property <bool> results;
+    in property <bool> results-show-hidden;
+    private property <bool> show-hidden: root.results ? root.results-show-hidden : PanelChoices.show-hidden-files;
     in property <int> sort-column;
     in property <bool> descending;
     in property <string> view-label;
@@ -71,14 +74,14 @@ export component PanelViewControls inherits Rectangle {
             // Listed in shortcut order (Alt+2, Alt+3, Alt+5). Positions 0 and 1 swap with the
             // view modes (0 Detailed, 1 Brief), which stay as stored.
             model: ["Brief", "Detailed", "Thumbnails",
-                PanelChoices.show-hidden-files ? "Hide hidden files" : "Show hidden files"];
+                root.show-hidden ? "Hide hidden files" : "Show hidden files"];
             current-index: root.view-mode < 2 ? 1 - root.view-mode : root.view-mode;
             shortcuts: [ShortcutHints.keys("view.brief"), ShortcutHints.keys("view.detailed"),
                 ShortcutHints.keys("view.thumbnails"), ShortcutHints.keys("panel.hidden-files")];
             separator-before-index: 3;
             label: self.model[self.current-index]; accessible-name: root.view-label;
             hint: "View: " + self.model[self.current-index]
-                + (PanelChoices.show-hidden-files ? "" : " · hidden files are not shown");
+                + (root.show-hidden ? "" : " · hidden files are not shown");
             opening => { root.activate(); }
             selected(index) => {
                 root.activate();
@@ -98,24 +101,32 @@ export component PanelViewControls inherits Rectangle {
             // columns (`file-pane.slint`), whose headings sort too. Reverse order sorts by the
             // current column again. A row is not its sort column's number: `order` maps the
             // rows to the columns (0 Name, 1 Size, 2 Modified, 3 Extension, 4 Attributes,
-            // 5 Creation time, 6 File type, 7 Link target) and `row-of` back.
-            property <[int]> order: [0, 3, 1, 2, 4, 5, 6, 7];
-            property <[int]> row-of: [0, 2, 3, 1, 4, 5, 6, 7];
+            // 5 Creation time, 6 File type, 7 Link target, 8 Folder) and `row-of` back.
+            property <[int]> order: root.results ? [0, 3, 1, 2, 8, 4, 6] : [0, 3, 1, 2, 4, 5, 6, 7];
+            property <[int]> row-of: root.results ? [0, 2, 3, 1, 5, 0, 6, 0, 4]
+                : [0, 2, 3, 1, 4, 5, 6, 7, 4];
             property <[string]> names: ["Name", "Size", "Modified", "Extension", "Attributes",
-                "Creation time", "File type", "Link target"];
-            model: ["Name", "Extension", "Size", "Modified", "Attributes", "Creation time",
+                "Creation time", "File type", "Link target", "Folder"];
+            model: root.results ? ["Name", "Extension", "Size", "Modified", "Folder",
+                "Attributes", "File type", "Reverse order"]
+                : ["Name", "Extension", "Size", "Modified", "Attributes", "Creation time",
                 "File type", "Link target", "Reverse order"];
-            shortcuts: [ShortcutHints.keys("sort.name"), ShortcutHints.keys("sort.extension"),
-                ShortcutHints.keys("sort.size"), ShortcutHints.keys("sort.modified"), "", "", "", "",
-                root.sort-column >= 4 ? "" : ShortcutHints.keys(root.sort-column == 1 ? "sort.size" : root.sort-column == 2 ? "sort.modified" : root.sort-column == 3 ? "sort.extension" : "sort.name")];
-            separator-before-index: 8;
+            property <string> reverse-key: root.sort-column >= 4 ? "" : ShortcutHints.keys(
+                root.sort-column == 1 ? "sort.size" : root.sort-column == 2 ? "sort.modified"
+                : root.sort-column == 3 ? "sort.extension" : "sort.name");
+            shortcuts: root.results
+                ? [ShortcutHints.keys("sort.name"), ShortcutHints.keys("sort.extension"),
+                    ShortcutHints.keys("sort.size"), ShortcutHints.keys("sort.modified"), "", "", "", self.reverse-key]
+                : [ShortcutHints.keys("sort.name"), ShortcutHints.keys("sort.extension"),
+                    ShortcutHints.keys("sort.size"), ShortcutHints.keys("sort.modified"), "", "", "", "", self.reverse-key];
+            separator-before-index: self.order.length;
             current-index: self.row-of[root.sort-column];
-            label: (root.compact ? ["N", "S", "M", "E", "A", "C", "T", "L"][root.sort-column] : self.names[root.sort-column])
+            label: (root.compact ? ["N", "S", "M", "E", "A", "C", "T", "L", "F"][root.sort-column] : self.names[root.sort-column])
                 + (root.descending ? " ↓" : " ↑");
             accessible-name: root.sort-label;
             hint: "Sort by " + self.names[root.sort-column] + (root.descending ? " · descending" : " · ascending");
             opening => { root.activate(); }
-            selected(index) => { root.activate(); root.sort-selected(index == 8 ? root.sort-column : self.order[index]); }
+            selected(index) => { root.activate(); root.sort-selected(index == self.order.length ? root.sort-column : self.order[index]); }
             dismissed => { root.dismissed(); }
         }
     }

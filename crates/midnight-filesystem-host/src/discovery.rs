@@ -179,7 +179,7 @@ impl Catalog {
 /// relative path component.
 fn incompatible(m: &Manifest) -> bool {
     m.schema_version != 1
-        || !matches!(m.protocol, 1..=5)
+        || !matches!(m.protocol, 1..=6)
         || m.kind != "filesystem-worker"
         || m.target != midnight_plugin_host::host_target()
         || m.version.is_empty()

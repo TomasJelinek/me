@@ -365,3 +365,12 @@ fn invalid(path: &Path, message: &str) -> FsError {
 fn unsupported(path: &Path, message: &str) -> FsError {
     error(path, io::Error::new(io::ErrorKind::Unsupported, message))
 }
+
+#[cfg(test)]
+fn create_test_socket(folder: &Path) {
+    use std::{os::fd::AsRawFd, os::unix::net::UnixListener};
+    // Keep the address within sockaddr_un's length limit even in a deep checkout.
+    let directory = File::open(folder).unwrap();
+    let address = format!("/proc/self/fd/{}/socket", directory.as_raw_fd());
+    drop(UnixListener::bind(address).unwrap());
+}

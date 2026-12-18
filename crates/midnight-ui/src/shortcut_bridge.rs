@@ -41,12 +41,6 @@ fn context(window: &MainWindow) -> (ShortcutContext, i32, bool) {
             composing,
         );
     }
-    // Search results fed to a panel take that panel's file keys, the native
-    // hook's keypad and number-row keys too (`find_feed::dispatch`).
-    let feed = window.get_feed_focused_pane();
-    if feed >= 0 {
-        return (ShortcutContext::Files, feed, false);
-    }
     if window.get_volume_popup_pane() >= 0 {
         (
             ShortcutContext::Volume,

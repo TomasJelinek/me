@@ -59,8 +59,10 @@ Space/Backspace navigation to another file of the order uses an identity prefetc
 for it only while revalidation shows that file unchanged, and captures the file
 otherwise, so each session starts from the file's current content. `Open.revision`
 then stays fixed: reads after the source changes fail instead of mixing revisions.
-A mode change of the displayed file keeps that identity. So does Space/Backspace in
-a single-file order or in a Find or generated view: it reopens the held identity.
+A mode change keeps the displayed file's identity, as does Space/Backspace
+in a single-file order. In a viewer opened from Find, navigating to another file
+always checks the live search generation and captured revision and opens the file
+on demand. This applies to return visits too.
 
 `ReadAt.length` is nonzero and bounded; `offset + length` must not overflow `u64`.
 Successful `ReadReply.bytes` must equal the separate raw buffer's length and be

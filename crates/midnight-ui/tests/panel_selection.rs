@@ -47,10 +47,9 @@ fn selected_rows_keep_their_fill_when_focused_in_every_theme_and_view() {
                         let row = ui::root_item(&test.window, name, AccessibleRole::ListItem);
                         let geometry = row.geometry();
                         let origin = row.map_to_native_window(geometry.origin);
-                        let p = test.pixel(
-                            origin.x + geometry.size.width - 8.0,
-                            origin.y + geometry.size.height / 2.0,
-                        );
+                        // Sample the gutter above the selection marker. Compact Brief
+                        // columns can put filename glyphs beside the right edge.
+                        let p = test.pixel(origin.x + 5.0, origin.y + 3.0);
                         [p.r, p.g, p.b]
                     })
                     .collect();

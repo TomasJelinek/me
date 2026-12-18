@@ -26,12 +26,11 @@ fn completed_without_errors(row: &OperationRow) -> bool {
 /// window: while it runs, after errors or something that needs the user's attention
 /// (`failed` includes a Move's source left in a temporary location), and after a
 /// cancellation, to say what was and was not done. Warnings alone open none.
-fn worth_a_window(row: &OperationRow, from_drop: bool) -> bool {
-    !from_drop
-        && (row.active
-            || row.failed
-            || row.attention
-            || (!row.completed && !row.transfer_outcome.is_empty()))
+fn worth_a_window(row: &OperationRow) -> bool {
+    row.active
+        || row.failed
+        || row.attention
+        || (!row.completed && !row.transfer_outcome.is_empty())
 }
 
 fn copy_job_id(row: &OperationRow) -> Option<OperationId> {
@@ -235,13 +234,7 @@ impl Windows {
                 self.dismiss(&row.identity, None);
             }
             let unseen = !exists && self.seen.borrow_mut().insert(row.identity.clone());
-            if unseen
-                && matches!(row.kind, 0 | 1)
-                && worth_a_window(
-                    &row,
-                    copy_job_id(&row).is_some_and(|id| p.copies.drop_jobs.contains(&id)),
-                )
-            {
+            if unseen && matches!(row.kind, 0 | 1) && worth_a_window(&row) {
                 self.open(p, row, true);
             }
         }

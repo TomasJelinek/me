@@ -500,7 +500,7 @@ fn logical_gutter_and_grid_math_survive_density_font_and_window_changes() {
                 assert_eq!(h.ui.window.get_desktop_font_size(), font);
                 let grid = h.ui.window.get_left_list_grid_width();
                 let gutter = h.ui.window.get_left_list_width() - grid;
-                if mode == 1 && h.ui.window.get_left_view_columns() > 1 {
+                if mode == 1 {
                     // Brief leaves spare space after the last column.
                     assert!(grid > 0.0 && gutter >= 24.0 - 0.02);
                 } else {
@@ -545,6 +545,50 @@ fn navigation_during_drag_rejects_late_release_without_a_selection_command() {
             ..
         })
     )));
+}
+
+#[test]
+fn brief_rectangle_uses_the_scrolled_column_and_screen_position() {
+    let mut h = Harness::new(200);
+    h.ui.resize(800, 820);
+    h.ui.window.invoke_view_mode(0, 1);
+    h.draw();
+    let window = &h.ui.window;
+    let left = window.get_left_list_left();
+    let top = window.get_left_list_top();
+    let panel = window.get_left_list_width();
+    let grid = window.get_left_list_grid_width();
+    assert!(grid > panel);
+    let bar = top + window.get_left_list_height() + 7.0;
+    h.pointer(left + 40.0, bar, 1);
+    h.pointer(left + 40.0, bar, 0);
+    h.pointer(left + panel - 20.0, bar, 1);
+    h.pointer(left + panel - 20.0, bar, 2);
+    h.ui.draw();
+
+    let window = &h.ui.window;
+    let offset = window.get_left_list_content_x();
+    assert!(offset < 0.0 && grid + offset <= panel);
+    let first = ((window.get_left_view_columns() - 1) * window.get_left_view_rows()) as usize;
+    let height = window.get_left_view_row_height();
+    let right = left + grid + offset;
+    h.pointer(right + 5.0, top + 4.5 * height, 1);
+    h.pointer(right + 5.0, top + 4.5 * height, 0);
+    h.pointer(right - 35.0, top + 1.5 * height, 1);
+    let outline = window.global::<SelectionRectangle>();
+    assert!(outline.get_active());
+    assert!((outline.get_left() - (right - 35.0)).abs() < 0.1);
+    h.pointer(right - 35.0, top + 1.5 * height, 2);
+    let SelectionAction::Ranges { ranges, .. } = h.range_request().action else {
+        panic!()
+    };
+    assert_eq!(
+        ranges.spans(),
+        &[SelectionSpan {
+            first,
+            last: first + 3
+        }]
+    );
 }
 
 #[test]

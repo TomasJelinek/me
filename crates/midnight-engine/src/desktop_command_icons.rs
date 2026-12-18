@@ -1,4 +1,4 @@
-//! Visible executable artwork shares the existing serial desktop icon actor.
+//! Serial desktop artwork for ordinary icons, commands, tiles and overwrite prompts.
 use super::file_icons::Pending as Tiles;
 use super::*;
 
@@ -30,6 +30,27 @@ pub(super) fn valid_targets(targets: &[CommandIconTarget]) -> bool {
     })
 }
 
+/// Only type keys produced by IconKey::for_path. No paths or per-file artwork.
+pub(super) fn valid_conflicts(keys: &[IconKey]) -> bool {
+    keys.len() <= 2
+        && keys.iter().all(|key| {
+            (1..=MAX_ICON_EDGE).contains(&key.size)
+                && key.drive_root.is_none()
+                && matches!(
+                    key.kind,
+                    IconKind::File | IconKind::Folder | IconKind::Link | IconKind::FolderLink
+                )
+                && key.extension.as_ref().is_none_or(|ext| {
+                    key.kind == IconKind::File
+                        && ext.len() <= 128
+                        && !ext.as_encoded_bytes().iter().any(|&byte| {
+                            matches!(byte, 0 | b'.') || std::path::is_separator(char::from(byte))
+                        })
+                })
+        })
+        && !matches!(keys, [first, second] if first == second)
+}
+
 #[derive(Default)]
 struct Pending {
     generation: u64,
@@ -48,6 +69,7 @@ pub(super) struct Inputs {
     pub icons: mpsc::Receiver<IconKey>,
     pub commands: watch::Receiver<View>,
     pub files: watch::Receiver<file_icons::View>,
+    pub conflicts: watch::Receiver<Vec<IconKey>>,
     pub edges: watch::Receiver<IconEdges>,
 }
 
@@ -62,6 +84,7 @@ pub(super) async fn worker(
         mut icons,
         mut commands,
         mut files,
+        mut conflicts,
         mut edges,
     } = inputs;
     let mut cached = RecentIcons::default();
@@ -78,6 +101,7 @@ pub(super) async fn worker(
     let mut drawn = *edges.borrow_and_update();
     let (mut icons_open, mut commands_open, mut edges_open) = (true, true, true);
     let mut files_open = true;
+    let mut conflicts_open = true;
     let (mut prefer_command, mut prefer_files) = (false, false);
     loop {
         // Ordinary icons and command artwork take turns while both have work, and
@@ -86,6 +110,15 @@ pub(super) async fn worker(
         let turn = (!prefer_command || pending.targets.is_empty()) && others;
         tokio::select! {
             biased;
+            changed = conflicts.changed(), if conflicts_open => {
+                if changed.is_err() {
+                    conflicts_open = false;
+                    continue;
+                }
+                if let Some(service) = &services {
+                    deliver_conflicts(&scope, service, &outbox, &mut conflicts).await;
+                }
+            }
             changed = commands.changed(), if commands_open => {
                 if changed.is_err() {
                     commands_open = false;
@@ -208,6 +241,55 @@ pub(super) async fn worker(
                 }
             }
             else => break,
+        }
+    }
+}
+
+/// Serve the visible pair before queued listing artwork, without adding an edge
+/// to the type cache. Missing artwork leaves the prompt's vector icon in place.
+async fn deliver_conflicts(
+    scope: &TaskLifetime,
+    service: &Arc<dyn DesktopServices>,
+    outbox: &Outbox,
+    input: &mut watch::Receiver<Vec<IconKey>>,
+) {
+    let view = input.borrow_and_update().clone();
+    for key in &view {
+        if input.has_changed().unwrap_or(true) {
+            return;
+        }
+        let edge = service.icon_edge(key.size);
+        if !(1..=MAX_ICON_EDGE).contains(&edge) {
+            continue;
+        }
+        let requested = key.clone().sized(edge);
+        let provider = service.clone();
+        let Ok(Some(pixels)) = tokio::task::spawn_blocking(scope.blocking(move || {
+            provider
+                .load_icon(&requested)
+                .ok()
+                .flatten()
+                .filter(valid_pixels)
+        }))
+        .await
+        else {
+            continue;
+        };
+        let event = Event::ConflictIconLoaded {
+            key: key.clone(),
+            pixels: Arc::new(pixels),
+        };
+        match outbox
+            .send_if_latest(input, |latest| latest == &view, event)
+            .await
+        {
+            crate::Coalesced::Done => {}
+            crate::Coalesced::Newer => {
+                // send_if_latest observed the change on behalf of the main loop.
+                input.mark_changed();
+                return;
+            }
+            crate::Coalesced::Closed => return,
         }
     }
 }

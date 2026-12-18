@@ -342,6 +342,48 @@ fn reversed_marks(count: u64) -> (Rc<RefCell<Presenter>>, FindSessionId, Rc<Rows
 }
 
 #[test]
+fn delete_requests_trash_only_in_the_result_list() {
+    use crate::{
+        fitted_footer_focus_tests::{key, resize},
+        test_harness::Harness,
+    };
+    use i_slint_core::{accessibility::AccessibilityAction, items::AccessibleRole};
+    use slint::platform::Key;
+
+    let mut h = Harness::new(UserPreferences::default());
+    let (state, id, _, _) = reversed_marks(2);
+    h.presenter.borrow_mut().finds = std::mem::take(&mut state.borrow_mut().finds);
+    h.presenter.borrow_mut().find_select(id, FindSelect::All);
+    h.refresh();
+    let find = h.children.borrow().last().cloned().unwrap();
+    resize(&mut h, &find, 1000, 720);
+    let sent = h.sent.clone();
+    let count = || {
+        sent.borrow()
+            .iter()
+            .filter(|command| {
+                matches!(command, Command::PrepareCapturedDelete(request)
+                if request.sources.mode() == DeleteMode::Trash)
+            })
+            .count()
+    };
+    key(&mut h, &find, Key::Delete);
+    assert_eq!(count(), 0);
+    let row = super::log_tests::items(&find, AccessibleRole::ListItem)
+        .into_iter()
+        .find(|row| {
+            row.accessible_string_property(
+                i_slint_core::accessibility::AccessibleStringProperty::Value,
+            )
+            .is_some_and(|token| token == "1:2")
+        })
+        .expect("a visible Find result");
+    row.accessible_action(&AccessibilityAction::Default);
+    key(&mut h, &find, Key::Delete);
+    assert_eq!(count(), 1);
+}
+
+#[test]
 fn marks_read_the_selection_by_identity_and_notify_once_per_change() {
     use i_slint_core::model::ModelChangeListenerContainer;
     let (state, id, _rows, marks) = reversed_marks(1_000);

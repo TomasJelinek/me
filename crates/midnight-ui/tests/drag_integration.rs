@@ -151,14 +151,18 @@ impl Harness {
     }
 
     /// Press `name` and move it past the drag threshold at once, with no time passing.
-    fn flick_item(&mut self, name: &str) -> DragId {
+    fn start_gesture(&mut self, name: &str) {
+        self.press_and_drag(name, PointerEventButton::Left);
+    }
+
+    fn press_and_drag(&mut self, name: &str, button: PointerEventButton) {
         let start = ui::root_position(&self.ui.window, name, AccessibleRole::ListItem);
         self.ui
             .window
             .window()
             .dispatch_event(WindowEvent::PointerPressed {
                 position: start,
-                button: PointerEventButton::Left,
+                button,
             });
         self.ui
             .window
@@ -166,6 +170,10 @@ impl Harness {
             .dispatch_event(WindowEvent::PointerMoved {
                 position: slint::LogicalPosition::new(start.x + 16.0, start.y),
             });
+    }
+
+    fn flick_item(&mut self, name: &str) -> DragId {
+        self.start_gesture(name);
         self.commands
             .borrow()
             .iter()
@@ -578,7 +586,7 @@ fn published_regions_follow_swapping_zoom_and_modal_exclusion() {
 }
 
 #[test]
-fn touch_scrolling_and_right_button_movement_never_prepare_file_drags() {
+fn touch_scrolling_and_right_click_jitter_never_prepare_file_drags() {
     let mut h = Harness::new();
     for (touch, button) in [
         (true, PointerEventButton::Left),
@@ -590,7 +598,10 @@ fn touch_scrolling_and_right_button_movement_never_prepare_file_drags() {
         h.ui.window
             .window()
             .dispatch_event(WindowEvent::PointerPressed { position, button });
-        let moved = slint::LogicalPosition::new(position.x + 30.0, position.y + 8.0);
+        let moved = slint::LogicalPosition::new(
+            position.x + if touch { 30.0 } else { 3.0 },
+            position.y + 2.0,
+        );
         h.ui.window
             .window()
             .dispatch_event(WindowEvent::PointerMoved { position: moved });
@@ -735,13 +746,16 @@ fn folder_targets_follow_actual_scrolled_cells_in_details_brief_and_thumbnail_mo
             h.prepared(id);
             for row in first..last.min(first + 20) {
                 let item = h.ui.window.get_right_rows().row_data(row as usize).unwrap();
-                // Brief view's bounding row range also spans cells in other columns
-                // that are not instantiated at this vertical scroll offset.
+                // The center of a partially visible cell may lie outside the viewport.
                 let Some(position) =
                     ui::try_root_position(&h.ui.window, &item.name, AccessibleRole::ListItem)
                 else {
                     continue;
                 };
+                let left = h.ui.window.get_right_list_left();
+                if position.x < left || position.x >= left + h.ui.window.get_right_list_width() {
+                    continue;
+                }
                 let top = h.ui.window.get_right_list_top();
                 if position.y < top || position.y >= top + h.ui.window.get_right_list_height() {
                     continue;
@@ -785,7 +799,7 @@ fn folder_targets_follow_actual_scrolled_cells_in_details_brief_and_thumbnail_mo
 #[test]
 fn scrolling_during_a_stationary_drag_drops_on_the_newly_visible_folder() {
     use slint::Model;
-    // Keep a second page even when Brief packs the short folder names tightly.
+    // Keep columns off screen even when Brief packs short folder names tightly.
     let mut h = Harness::with_targets(250);
     for mode in [0, 1, 2] {
         h.ui.window.invoke_view_mode(1, mode);
@@ -802,22 +816,33 @@ fn scrolling_during_a_stationary_drag_drops_on_the_newly_visible_folder() {
         h.preview_result(&preview, position, Some(TransferIntent::Copy));
         assert!(h.ui.window.get_drag_label().contains("hovered subfolder"));
 
-        let next_row = if mode == 2 {
-            1 + h.ui.window.get_right_view_columns()
-        } else {
-            2
+        let next_row = match mode {
+            1 => 1 + h.ui.window.get_right_view_rows(),
+            2 => 1 + h.ui.window.get_right_view_columns(),
+            _ => 2,
         };
         let next =
             h.ui.window
                 .get_right_rows()
                 .row_data(next_row as usize)
                 .unwrap();
-        h.ui.window
-            .invoke_scroll_selection(1, -h.ui.window.get_right_view_row_height());
+        let step = if mode == 1 {
+            h.ui.window.get_right_brief_edges().row_data(0).unwrap()
+        } else {
+            h.ui.window.get_right_view_row_height()
+        };
+        h.ui.window.invoke_scroll_selection(1, -step);
         h.ui.draw();
-        assert!(h.ui.window.get_right_list_content_y() < 0.0, "mode {mode}");
+        if mode == 1 {
+            assert!(h.ui.window.get_right_list_content_x() < 0.0);
+            assert_eq!(h.ui.window.get_right_list_content_y(), 0.0);
+        } else {
+            assert!(h.ui.window.get_right_list_content_y() < 0.0);
+        }
         let next_position = ui::root_position(&h.ui.window, &next.name, AccessibleRole::ListItem);
-        assert!((next_position.x - position.x).abs() < 1.0);
+        if mode != 1 {
+            assert!((next_position.x - position.x).abs() < 1.0);
+        }
         assert!((next_position.y - position.y).abs() < 1.0);
         // No pointer-moved event follows scrolling. Release must read the live layout,
         // not the last highlighted folder or a row cached before the scroll.
@@ -885,8 +910,7 @@ fn rejected_directory_and_late_preview_cannot_highlight_or_submit_a_drop() {
 #[test]
 fn parent_rows_take_internal_drops_into_the_parent_folder() {
     let mut h = Harness::new();
-    // The other panel's `..`, twice, and the source panel's own: the panel a drag
-    // started from refuses every other drop, but `..` takes it one folder up.
+    // The other panel's `..`, twice, and the source panel's own.
     for pane in [PaneId::Right, PaneId::Right, PaneId::Left] {
         let id = h.start();
         h.prepared(id);
@@ -1180,10 +1204,75 @@ fn directory_drop_over_empty_thumbnail_content_still_targets_the_panel() {
 }
 
 #[test]
-fn returning_to_the_source_panel_cancels_the_preview_and_drops_nothing() {
+fn same_panel_folder_rows_take_moves_and_control_copies() {
+    let mut h = Harness::with_targets(2);
+    for (source, target, pane, intent, resolved) in [
+        (
+            "hovered subfolder",
+            "Folder 001",
+            PaneId::Right,
+            InternalDropIntent::Auto,
+            TransferIntent::Move,
+        ),
+        (
+            "hovered subfolder",
+            "Folder 001",
+            PaneId::Right,
+            InternalDropIntent::Copy,
+            TransferIntent::Copy,
+        ),
+        (
+            "file 文档.bin",
+            "local destination",
+            PaneId::Left,
+            InternalDropIntent::Auto,
+            TransferIntent::Move,
+        ),
+    ] {
+        let id = h.start_item(source);
+        h.prepared(id);
+        if intent == InternalDropIntent::Copy {
+            h.ui.window
+                .window()
+                .dispatch_event(WindowEvent::KeyPressed {
+                    text: Key::Control.into(),
+                });
+        }
+        let position = ui::root_position(&h.ui.window, target, AccessibleRole::ListItem);
+        h.ui.window
+            .window()
+            .dispatch_event(WindowEvent::PointerMoved { position });
+        h.ui.draw();
+        let preview = h.preview_request(id, pane, EntryId(3), intent);
+        h.preview_result(&preview, position, Some(resolved));
+        assert_eq!(h.ui.window.get_drag_hover_pane(), pane.index() as i32);
+        assert!(h.ui.window.get_drag_label().contains(target));
+        h.ui.window
+            .window()
+            .dispatch_event(WindowEvent::PointerReleased {
+                position,
+                button: PointerEventButton::Left,
+            });
+        if intent == InternalDropIntent::Copy {
+            h.ui.window
+                .window()
+                .dispatch_event(WindowEvent::KeyReleased {
+                    text: Key::Control.into(),
+                });
+        }
+        assert!(h.commands.borrow().iter().any(|command| matches!(command,
+            Command::InternalDrop(request) if request.id == id && request.intent == intent
+                && matches!(request.destination, InternalDropDestination::PanelEntry { pane: target, entry: EntryId(3), .. } if target == pane)
+        )));
+        h.settle();
+    }
+}
+
+#[test]
+fn returning_to_a_source_item_or_file_row_cancels_the_preview_and_drops_nothing() {
     let mut h = Harness::new();
     for (source, target) in [
-        ("file 文档.bin", "local destination"),
+        ("local destination", "file 文档.bin"),
         ("file 文档.bin", "file 文档.bin"),
         ("hovered subfolder", "hovered subfolder"),
     ] {
@@ -1221,5 +1310,279 @@ fn returning_to_the_source_panel_cancels_the_preview_and_drops_nothing() {
         }));
         h.settle();
         assert_eq!(h.targets().lock().unwrap().targets.len(), 2);
+    }
+}
+
+#[test]
+fn dragging_an_archive_folder_onto_its_parent_extracts_beside_the_archive() {
+    #[derive(Debug)]
+    struct Mount;
+    impl ArchiveMount for Mount {
+        fn id(&self) -> u64 {
+            42
+        }
+        fn list(&self, _: u64, _: &Cancellation) -> Result<Vec<ArchiveNode>, FsError> {
+            panic!("listing on UI")
+        }
+        fn read(&self, _: u64, _: u64, _: u32, _: &Cancellation) -> Result<Vec<u8>, FsError> {
+            panic!("reading on UI")
+        }
+        fn validate(&self) -> Result<(), FsError> {
+            panic!("validation on UI")
+        }
+    }
+
+    let mut h = Harness::new();
+    let navigation = h
+        .commands
+        .borrow()
+        .iter()
+        .rev()
+        .find_map(|command| match command {
+            Command::Navigate {
+                pane: PaneId::Left,
+                navigation,
+                ..
+            } => Some(*navigation),
+            _ => None,
+        })
+        .unwrap();
+    let folder = std::env::temp_dir().join("archive folder 文档");
+    let location = ArchiveLocation {
+        mount: Some(Arc::new(Mount)),
+        address: ArchiveAddress {
+            nested: vec![],
+            provider: "midnight.archive".into(),
+            format: None,
+            container: folder.join("bundle.zip"),
+            source_version: vec![1],
+            components: vec![],
+        },
+        directory: 1,
+        trail: vec![(1, "bundle.zip".into())],
+    };
+    let entries: Arc<[Entry]> = Arc::from([Entry::from_archive(ArchiveNode {
+        id: VirtualEntryId {
+            mount: 42,
+            entry: 2,
+        },
+        parent: 1,
+        raw_name: b"libs".as_slice().into(),
+        display_name: "libs".into(),
+        kind: EntryKind::Directory,
+        size: None,
+        readable: false,
+        modified: None,
+        unix_mode: None,
+        windows_attributes: None,
+        access: Default::default(),
+    })]);
+    owned_commands::run(&h.presenter, &h.begin, |p, send| {
+        p.apply_with_sender(
+            Event::ArchiveListed {
+                pane: PaneId::Left,
+                navigation,
+                result: Ok(ArchiveListing {
+                    location,
+                    index: Arc::new(DirectoryIndex::from_entries(&entries)),
+                    entries,
+                }),
+            },
+            send,
+        )
+    });
+    refresh(&h.ui.window, &h.presenter.borrow());
+    h.ui.draw();
+    h.start_gesture("libs");
+    ui::advance(&h.clock, DRAG_HOLD);
+    let window = &h.ui.window;
+    let position = slint::LogicalPosition::new(
+        window.get_left_list_left() + 70.0,
+        window.get_left_list_top() + window.get_left_view_row_height() / 2.0,
+    );
+    window
+        .window()
+        .dispatch_event(WindowEvent::PointerMoved { position });
+    assert_eq!(window.get_drag_feedback_state(), 3);
+    assert_eq!(window.get_drag_hover_row(), 0);
+    window
+        .window()
+        .dispatch_event(WindowEvent::PointerReleased {
+            position,
+            button: PointerEventButton::Left,
+        });
+    let commands = h.commands.borrow();
+    assert!(
+        !commands
+            .iter()
+            .any(|c| matches!(c, Command::PrepareDrag { .. } | Command::InternalDrop(_)))
+    );
+    let mut requests = commands.iter().filter_map(|c| match c {
+        Command::EnqueueArchiveCopy(request) => Some(request),
+        _ => None,
+    });
+    let request = requests.next().expect("drag submitted an archive copy");
+    assert_eq!(request.destination, folder);
+    assert_eq!(request.fallback, Some(EntryId(2)));
+    assert!(requests.next().is_none());
+}
+
+impl Harness {
+    fn right_drop(&mut self) -> DragId {
+        self.press_and_drag("file 文档.bin", PointerEventButton::Right);
+        let id = self
+            .commands
+            .borrow()
+            .iter()
+            .rev()
+            .find_map(|command| match command {
+                Command::PrepareDrag { id, .. } => Some(*id),
+                _ => None,
+            })
+            .expect("right drag prepared");
+        ui::advance(&self.clock, DRAG_HOLD);
+        self.prepared(id);
+        let position = self.target();
+        self.ui
+            .window
+            .window()
+            .dispatch_event(WindowEvent::PointerMoved { position });
+        self.ui.draw();
+        let request = self.preview_request(id, PaneId::Right, EntryId(2), InternalDropIntent::Auto);
+        self.preview_result(&request, position, Some(TransferIntent::Move));
+        self.ui
+            .window
+            .window()
+            .dispatch_event(WindowEvent::PointerReleased {
+                position,
+                button: PointerEventButton::Right,
+            });
+        self.settle();
+        assert_eq!(self.ui.window.get_drop_menu(), 2);
+        assert!(!self.ui.window.get_drag_active());
+        assert!(
+            !self
+                .commands
+                .borrow()
+                .iter()
+                .any(|c| matches!(c, Command::InternalDrop(_)))
+        );
+        id
+    }
+}
+
+#[test]
+fn right_drop_copy_uses_the_captured_folder_and_overrides_move() {
+    let mut h = Harness::new();
+    let id = h.right_drop();
+    render::snapshot(&h.ui, "right-drop-menu");
+    ui::click_root(&h.ui.window, "Copy here", AccessibleRole::Button);
+    h.settle();
+    assert_eq!(h.ui.window.get_drop_menu(), 0);
+    assert!(h.commands.borrow().iter().any(|c| matches!(c, Command::InternalDrop(r)
+        if r.id == id && r.intent == InternalDropIntent::Copy &&
+        matches!(r.destination, InternalDropDestination::PanelEntry { pane: PaneId::Right, entry: EntryId(2), .. }))));
+}
+
+#[test]
+fn right_drop_escape_cancels_without_a_transfer() {
+    let mut h = Harness::new();
+    let id = h.right_drop();
+    ui::key(&h.ui.window, Key::Escape);
+    h.settle();
+    assert_eq!(h.ui.window.get_drop_menu(), 0);
+    assert!(
+        h.commands
+            .borrow()
+            .iter()
+            .any(|c| matches!(c, Command::CancelDrag(d) if *d == id))
+    );
+    assert!(
+        !h.commands
+            .borrow()
+            .iter()
+            .any(|c| matches!(c, Command::InternalDrop(_)))
+    );
+}
+
+#[test]
+fn right_drop_options_asks_before_the_suggested_move() {
+    let mut h = Harness::new();
+    let id = h.right_drop();
+    ui::click_root(&h.ui.window, "Options…", AccessibleRole::Button);
+    h.settle();
+    assert!(
+        h.commands
+            .borrow()
+            .iter()
+            .any(|c| matches!(c, Command::InternalDrop(r)
+        if r.id == id && r.intent == InternalDropIntent::Move))
+    );
+    owned_commands::run(&h.presenter, &h.begin, |p, send| {
+        p.apply_with_sender(
+            Event::DragDrop(DragDropEvent::DropAccepted {
+                confirm_move: false,
+                drag: Some(id),
+                token: DropToken(42),
+                pane: PaneId::Right,
+                item_count: 1,
+                destination: Arc::new(std::env::temp_dir().join("hovered subfolder")),
+                intent: TransferIntent::Move,
+                verification: Some(TransferVerification::FullSha256),
+            }),
+            send,
+        );
+    });
+    refresh(&h.ui.window, &h.presenter.borrow());
+    h.settle();
+    assert!(!h.ui.window.get_copy_draft_token().is_empty());
+    assert!(!h.commands.borrow().iter().any(|c| matches!(
+        c,
+        Command::AcceptDrop { .. } | Command::AcceptDropWithOptions(_)
+    )));
+}
+
+#[test]
+fn right_drop_move_uses_one_explicit_move() {
+    let mut h = Harness::new();
+    let id = h.right_drop();
+    ui::click_root(&h.ui.window, "Move here", AccessibleRole::Button);
+    h.settle();
+    let transfers: Vec<_> = h
+        .commands
+        .borrow()
+        .iter()
+        .filter_map(|command| match command {
+            Command::InternalDrop(request) => Some((request.id, request.intent)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(transfers, [(id, InternalDropIntent::Move)]);
+}
+
+#[test]
+fn right_drop_cancel_and_click_outside_release_the_capture() {
+    let mut h = Harness::new();
+    for outside in [false, true] {
+        let id = h.right_drop();
+        if outside {
+            ui::click(&h.ui.window, 100.0, 100.0);
+        } else {
+            ui::click_root(&h.ui.window, "Cancel", AccessibleRole::Button);
+        }
+        h.settle();
+        assert_eq!(h.ui.window.get_drop_menu(), 0);
+        assert!(
+            h.commands
+                .borrow()
+                .iter()
+                .any(|c| matches!(c, Command::CancelDrag(d) if *d == id))
+        );
+        assert!(
+            !h.commands
+                .borrow()
+                .iter()
+                .any(|c| matches!(c, Command::InternalDrop(_)))
+        );
     }
 }

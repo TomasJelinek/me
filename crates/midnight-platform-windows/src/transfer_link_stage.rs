@@ -215,7 +215,7 @@ impl Directory {
                     note: Some(note),
                 })
             }
-            TransferLinkKind::LinuxSymbolicLink => Err(unsupported(
+            TransferLinkKind::LinuxSymbolicLink | TransferLinkKind::LinuxFifo => Err(unsupported(
                 &self.path,
                 "Windows recreates only Windows links",
             )),
@@ -419,7 +419,9 @@ fn create_native(
                 },
             )
         }
-        TransferLinkKind::LinuxSymbolicLink => Err(io::ErrorKind::Unsupported.into()),
+        TransferLinkKind::LinuxSymbolicLink | TransferLinkKind::LinuxFifo => {
+            Err(io::ErrorKind::Unsupported.into())
+        }
     }
 }
 

@@ -106,6 +106,5 @@ fn cooperative_version_preserves_timestamps_and_strict_frame_limits() {
         )
         .is_err()
     );
-    // Protocol 4 (API 0.5) is the newest version; later ones are unknown.
-    assert!(Protocol::try_from(6).is_err());
+    assert!(Protocol::try_from(7).is_err());
 }

@@ -42,6 +42,7 @@ impl Harness {
         owned_commands::run(&presenter, &begin, |presenter, send| {
             presenter.apply_with_sender(
                 Event::DragDrop(DragDropEvent::DropAccepted {
+                    confirm_move: false,
                     drag: None,
                     token: DropToken(1),
                     pane: PaneId::Right,
@@ -180,6 +181,7 @@ fn locally_cancelled_admissions_keep_session_job_history() {
             owned_commands::run(&h.presenter, &h.begin, |presenter, send| {
                 presenter.apply_with_sender(
                     Event::DragDrop(DragDropEvent::DropAccepted {
+                        confirm_move: false,
                         drag: None,
                         token: DropToken(token),
                         pane: PaneId::Right,

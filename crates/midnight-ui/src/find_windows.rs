@@ -4,7 +4,7 @@ use crate::tool_window_failure::Failures;
 use crate::{
     FindDraft, FindRootRow, FindRow, FindWindow, MainWindow, Presenter, Theme,
     presenter::find::{
-        FindCopy, FindForm, FindRoot, FindSelect,
+        FileAction, FindCopy, FindForm, FindRoot, FindSelect,
         result_selection::{group_text, modified_text, size_text, slot},
     },
     shown_text,
@@ -52,7 +52,7 @@ impl Model for Rows {
                 .finds
                 .sessions
                 .get(&self.session)
-                .map_or(0, |s| s.results.len())
+                .map_or(0, |s| s.visible_count())
         })
     }
     fn row_data(&self, row: usize) -> Option<FindRow> {
@@ -107,9 +107,7 @@ impl Rows {
             self.view
                 .borrow()
                 .as_ref()
-                .and_then(|order| order.ids.get(row))
-                .copied()
-                .unwrap_or(FindResultId(row as u64 + 1)),
+                .map_or(FindResultId(row as u64 + 1), |order| order.id_at(row)),
         )
     }
     fn row_for_id(&self, id: FindResultId) -> Option<usize> {
@@ -118,9 +116,7 @@ impl Rows {
             .view
             .borrow()
             .as_ref()
-            .and_then(|order| order.positions.get(index))
-            .copied()
-            .unwrap_or(index);
+            .map_or(Some(index), |order| order.row_of(index))?;
         (row < self.structure.get().1).then_some(row)
     }
     fn update(
@@ -217,7 +213,7 @@ pub(crate) fn install(
     let windows: Windows = Rc::new(RefCell::new(HashMap::new()));
     let sessions = RefCell::new(DialogSessions::default());
     let closing = Rc::new(Cell::new(false));
-    let feeds = feed::install(main, &state, &send, &begin_owned);
+    feed::install(main, &state, &send, &begin_owned);
     let failures = Failures::new(
         main,
         &state,
@@ -255,7 +251,7 @@ pub(crate) fn install(
                 return;
             };
             refresh(&main, &windows, &sessions, &state, &send, &failures);
-            feeds.refresh(&main, &state.borrow());
+            feed::refresh(&main, &state.borrow());
             let focus = state.borrow().finds.feed_focus.take();
             if let Some(pane) = focus {
                 main.set_active_pane(pane.index() as i32);
@@ -404,9 +400,11 @@ fn refresh(
             )
             .into(),
         );
-        // The context menu shows the current bindings beside View and Edit.
+        // The context menu follows the current file action bindings.
         w.set_view_keys(view_keys.into());
         w.set_edit_keys(edit_keys.into());
+        w.set_delete_keys(p.shortcut_hint("files.trash").into());
+        w.set_permanent_delete_keys(p.shortcut_hint("files.delete").into());
         let selection_changed = record.marks.shown.get() != Some(s.selection_revision);
         if record.revision == Some(s.revision) && !selection_changed {
             crate::tooltip::synchronize_find(w);
@@ -424,6 +422,7 @@ fn refresh(
         // one notification re-reads for the visible rows.
         if record.marks.show(s.selection_revision) {
             w.set_selected_count(i32::try_from(s.selection.len()).unwrap_or(i32::MAX));
+            w.set_selection_has_archive(s.selection_has_archive);
         }
         w.set_selected_row(
             s.selection
@@ -434,6 +433,8 @@ fn refresh(
         );
         w.set_progress(if s.feeding {
             "Preparing results for the panel…".into()
+        } else if s.deleting.is_some() {
+            "Delete in progress. See the main window for confirmation and details.".into()
         } else {
             status(s, &p).into()
         });
@@ -474,8 +475,8 @@ fn show_session(
 ) -> Option<Arc<FindOrder>> {
     w.set_running(s.running);
     w.set_search_finished(s.summary.is_some());
-    w.set_feeding(s.feeding);
-    w.set_found_count(p.number_locale.format_u64(s.results.len() as u64).into());
+    w.set_results_busy(s.feeding || s.deleting.is_some());
+    w.set_found_count(p.number_locale.format_u64(s.visible_count() as u64).into());
     w.set_stopping(s.stopping);
     w.set_duplicate_results(s.duplicates);
     // Copy details formats the session again, with raw paths.
@@ -521,7 +522,7 @@ fn show_session(
     }
     record
         .rows
-        .update(s.generation.0, s.results.len(), s.order.clone())
+        .update(s.generation.0, s.visible_count(), s.order.clone())
 }
 
 /// The status line: the search's progress, then how many results are selected and the
@@ -671,11 +672,6 @@ fn create(
     callback!(on_feed_panel, |p, send| {
         p.request_feed_find_results(id, send);
     });
-    callback!(on_file_action, |p, send, row, action| {
-        if let Some(action) = file_action(action) {
-            p.find_file_action(id, &row, action, send);
-        }
-    });
     callback!(on_copy_results, |p, send, row, kind| {
         let copy = match kind {
             0 => FindCopy::Names,
@@ -749,27 +745,39 @@ fn create(
     }
     {
         let host = host.clone();
-        let state = state.clone();
+        let presenter = state.clone();
         let send = send.clone();
         let main = main.as_weak();
-        window.on_action_key(move |event, token| {
+        let dispatch = move |token: &str, action| {
             if !host.is_current(session) {
                 return false;
             }
-            let Some(chord) = crate::shortcut_input::chord(&event) else {
-                return false;
-            };
-            let action = state.borrow().find_action_key(&chord);
-            let Some(action) = action else {
-                return false;
-            };
-            state
-                .borrow_mut()
-                .find_file_action(id, &token, action, send.as_ref());
+            let accepted =
+                presenter
+                    .borrow_mut()
+                    .find_file_action(id, token, action, send.as_ref());
             if let Some(main) = main.upgrade() {
-                crate::refresh(&main, &state.borrow());
+                crate::refresh(&main, &presenter.borrow());
+                // The Delete confirmation is embedded in the main window.
+                if accepted && matches!(action, FileAction::Delete(_)) {
+                    crate::dialog_native::activate(main.window());
+                }
             }
             true
+        };
+        window.on_file_action({
+            let dispatch = dispatch.clone();
+            move |token, code| {
+                if let Some(action) = file_action(code) {
+                    dispatch(&token, action);
+                }
+            }
+        });
+        let state = state.clone();
+        window.on_action_key(move |event, token| {
+            let action = crate::shortcut_input::chord(&event)
+                .and_then(|chord| state.borrow().find_action_key(&chord));
+            action.is_some_and(|action| dispatch(&token, action))
         });
     }
     callback!(on_copy_details, |p, send| {
@@ -874,6 +882,7 @@ fn sort_index(column: FindSortColumn) -> i32 {
         FindSortColumn::Path => 2,
         FindSortColumn::Size => 3,
         FindSortColumn::Modified => 4,
+        FindSortColumn::Attributes | FindSortColumn::FileType => -1,
     }
 }
 
@@ -899,7 +908,7 @@ fn progress(s: &crate::presenter::find::FindSession, locale: &NumberLocale) -> S
     };
     let mut text = format!(
         "{status} · {} found · {} examined",
-        locale.format_u64(s.results.len() as u64),
+        locale.format_u64(s.visible_count() as u64),
         locale.format_u64(s.progress.examined)
     );
     if s.duplicates {
@@ -1005,13 +1014,14 @@ fn budget(budget: FindBudget) -> &'static str {
     }
 }
 
-fn file_action(action: i32) -> Option<crate::presenter::find::FileAction> {
-    use crate::presenter::find::FileAction;
+fn file_action(action: i32) -> Option<FileAction> {
     Some(match action {
         0 => FileAction::View(false),
         1 => FileAction::View(true),
         2 => FileAction::Edit,
         3 => FileAction::Open,
+        4 => FileAction::Delete(DeleteMode::Trash),
+        5 => FileAction::Delete(DeleteMode::Permanent),
         _ => return None,
     })
 }

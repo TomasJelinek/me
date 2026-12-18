@@ -9,7 +9,13 @@ pub(super) fn refresh(window: &MainWindow, presenter: &Presenter) {
     presenter.number_locale.group_separator.hash(&mut key);
     presenter.number_locale.grouping.hash(&mut key);
     presenter.number_locale.repeat_last_group.hash(&mut key);
-    for state in &presenter.panes {
+    for side in [PaneId::Left, PaneId::Right] {
+        let state = &presenter.panes[side.index()];
+        if let Some(feed) = presenter.feed(side) {
+            feed.rows_serial.hash(&mut key);
+            feed.projection.view_revision.hash(&mut key);
+            continue;
+        }
         state.generation.hash(&mut key);
         let index = state.tree_view().map_or(state.index.as_ref(), |view| {
             view.stamp.revision.0.hash(&mut key);
@@ -32,7 +38,10 @@ pub(super) fn refresh(window: &MainWindow, presenter: &Presenter) {
         let index = state
             .tree_view()
             .map_or(state.index.as_ref(), |view| view.index.directory.as_ref());
-        let samples = &index.column_samples;
+        let samples = &presenter
+            .feed(pane)
+            .map_or(index, |feed| feed.index.as_ref())
+            .column_samples;
         let display = presenter.preferences.values.size_display;
         let mut sizes = samples
             .sizes
@@ -42,7 +51,9 @@ pub(super) fn refresh(window: &MainWindow, presenter: &Presenter) {
         if samples.has_directory {
             sizes.push("<DIR>".into());
         }
-        if let Some(folders) = state.folder_column_samples() {
+        if presenter.feed(pane).is_none()
+            && let Some(folders) = state.folder_column_samples()
+        {
             sizes.extend(folders.values().map(|value| {
                 format!(
                     "⚠ ≈ {}",

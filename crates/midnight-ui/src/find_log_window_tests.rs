@@ -117,7 +117,7 @@ fn the_log_of_a_search_standing_still_follows_the_main_windows_fonts() {
 }
 
 /// Every shown item of the log with this accessible role, in tree order.
-fn items(log: &MinimalSoftwareWindow, role: AccessibleRole) -> Vec<ItemRc> {
+pub(super) fn items(log: &MinimalSoftwareWindow, role: AccessibleRole) -> Vec<ItemRc> {
     let window = WindowInner::from_pub(log.window());
     window.ensure_tree_instantiated();
     let mut found = Vec::new();

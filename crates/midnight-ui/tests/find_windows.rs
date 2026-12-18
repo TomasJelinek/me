@@ -1167,7 +1167,8 @@ fn find_copy_menu_and_feed_act_on_the_selected_results_or_the_acted_on_row() {
     assert!(!feed.get_left().open, "wait for the captured worker result");
     search.complete_feed_build();
     assert!(feed.get_left().open);
-    let marks: Vec<bool> = feed
+    let marks: Vec<bool> = search
+        .main
         .get_left_rows()
         .iter()
         .map(|row| row.selected)
@@ -1178,7 +1179,40 @@ fn find_copy_menu_and_feed_act_on_the_selected_results_or_the_acted_on_row() {
     let mut lines = status.lines();
     assert!(lines.next().unwrap().contains("file-3.txt"));
     assert!(lines.any(|line| line.starts_with("3 of 5 selected")));
+    let original_mode = search.main.get_left_view_mode();
+    let real_path = search.main.get_left_path();
+    let rows = search.main.get_left_rows();
+    assert_eq!(rows.row_count(), 5);
+    assert_eq!(rows.row_data(2).unwrap().name, "file-3.txt");
+    assert_eq!(
+        rows.row_data(2).unwrap().folder.as_str(),
+        search.path(3).parent().unwrap().to_str().unwrap()
+    );
+    for mode in [1, 2, 0] {
+        search.main.invoke_view_mode(0, mode);
+        draw(&windows.borrow()[0], 1600, 700);
+        assert_eq!(search.main.get_left_view_mode(), mode);
+        assert_eq!(search.main.get_left_cursor(), 2);
+        assert!(rows.row_data(2).unwrap().cursor);
+        assert!(rows.row_data(2).unwrap().selected);
+        if mode == 2 {
+            search.main.invoke_key(0, 12);
+            assert_eq!(search.main.get_left_cursor(), 3);
+            search.main.invoke_key(0, 11);
+        }
+    }
     feed_headings_show_the_sort_they_ask_for(&search, &windows.borrow()[0]);
+    search.main.invoke_action(0, 0);
+    assert!(!feed.get_left().open);
+    assert_eq!(search.main.get_left_view_mode(), original_mode);
+    assert_eq!(search.main.get_left_path(), real_path);
+    assert!(
+        !search
+            .main
+            .get_left_rows()
+            .iter()
+            .any(|row| row.identity.starts_with("results:"))
+    );
     search.close();
 }
 
@@ -1193,14 +1227,14 @@ fn feed_headings_show_the_sort_they_ask_for(search: &Search, main: &MinimalSoftw
     let feed = search.main.global::<FeedPresentation>();
     draw(main, 1600, 700);
     let state = |title: &str| {
-        modeless::accessible_item(main, AccessibleRole::Button, &format!("{title} column"))
+        modeless::accessible_item(main, AccessibleRole::Button, &format!("Sort by {title}"))
             .unwrap_or_else(|| panic!("no {title} heading"))
             .accessible_string_property(AccessibleStringProperty::Value)
             .unwrap_or_default()
             .to_string()
     };
     let sort = |title: &str| {
-        modeless::accessible_item(main, AccessibleRole::Button, &format!("{title} column"))
+        modeless::accessible_item(main, AccessibleRole::Button, &format!("Sort by {title}"))
             .unwrap()
             .accessible_action(&AccessibilityAction::Default);
         draw(main, 1600, 700);
@@ -1225,20 +1259,18 @@ fn feed_headings_show_the_sort_they_ask_for(search: &Search, main: &MinimalSoftw
     sort("Size");
     assert_eq!(
         (feed.get_left().sort_column, feed.get_left().descending),
-        (2, false)
+        (1, false)
     );
     assert_eq!(
         ["Name", "Folder", "Size", "Modified"].map(state),
         ["Not sorted", "Not sorted", "Ascending", "Not sorted"]
     );
-    assert!(modeless::accessible_item(main, AccessibleRole::Text, "Size ↑").is_some());
     sort("Size");
     assert_eq!(
         (feed.get_left().sort_column, feed.get_left().descending),
-        (2, true)
+        (1, true)
     );
     assert_eq!(state("Size"), "Descending");
-    assert!(modeless::accessible_item(main, AccessibleRole::Text, "Size ↓").is_some());
     assert_eq!(
         sent(),
         Some(FindSortSpec {
@@ -1250,7 +1282,7 @@ fn feed_headings_show_the_sort_they_ask_for(search: &Search, main: &MinimalSoftw
     sort("Modified");
     assert_eq!(
         (feed.get_left().sort_column, feed.get_left().descending),
-        (3, false)
+        (2, false)
     );
 }
 

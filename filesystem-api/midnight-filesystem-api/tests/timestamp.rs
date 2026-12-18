@@ -131,7 +131,7 @@ fn streaming_nodes_reject_reserved_or_self_parented_ids() {
 }
 
 #[test]
-fn recorded_attributes_round_trip_only_in_protocol_five() {
+fn recorded_attributes_round_trip_from_protocol_five() {
     use midnight_filesystem_api::Attributes;
 
     let attributes = Attributes {
@@ -150,6 +150,7 @@ fn recorded_attributes_round_trip_only_in_protocol_five() {
     for (protocol, expected) in [
         (Protocol::V4, Attributes::default()),
         (Protocol::V5, attributes),
+        (Protocol::V6, attributes),
     ] {
         let mut bytes = Vec::new();
         write_message_with_protocol(&mut bytes, protocol, &message).unwrap();
@@ -158,5 +159,50 @@ fn recorded_attributes_round_trip_only_in_protocol_five() {
             panic!("expected an Entries reply");
         };
         assert_eq!(entries[0].attributes, expected);
+    }
+}
+
+#[test]
+fn only_protocol_six_directories_can_carry_setgid() {
+    for (protocol, kind, mode, allowed) in [
+        (Protocol::V6, Kind::Directory, 0o2755, true),
+        (Protocol::V5, Kind::Directory, 0o2755, false),
+        (Protocol::V6, Kind::File, 0o2755, false),
+        (Protocol::V6, Kind::Directory, 0o4755, false),
+        (Protocol::V6, Kind::Directory, 0o1755, false),
+    ] {
+        let mut message = entries(None);
+        let Message::Entries { entries, .. } = &mut message else {
+            unreachable!()
+        };
+        let node = &mut entries[0];
+        node.kind = kind;
+        if kind == Kind::Directory {
+            node.readable = false;
+            node.size = None;
+        }
+        node.attributes.unix_mode = Some(mode);
+        let mut bytes = Vec::new();
+        assert_eq!(
+            write_message_with_protocol(&mut bytes, protocol, &message).is_ok(),
+            allowed
+        );
+        if allowed {
+            assert_eq!(
+                read_message_with_protocol(&mut bytes.as_slice(), protocol).unwrap(),
+                message
+            );
+        } else {
+            assert!(bytes.is_empty());
+            let Message::Entries { entries, .. } = &mut message else {
+                unreachable!()
+            };
+            entries[0].attributes.unix_mode = Some(0o755);
+            write_message_with_protocol(&mut bytes, protocol, &message).unwrap();
+            // The final mode precedes the Windows presence flag and the batch's more flag.
+            let start = bytes.len() - 4;
+            bytes[start..start + 2].copy_from_slice(&mode.to_le_bytes());
+            assert!(read_message_with_protocol(&mut bytes.as_slice(), protocol).is_err());
+        }
     }
 }

@@ -274,6 +274,8 @@ struct Worker {
     captured: Option<(usize, crate::capture::Captured)>,
     /// Captures other files on demand; absent for single-source launches.
     prefetch: Option<crate::capture_prefetch::Prefetch>,
+    /// Find captures are revocable throughout the window's life, including link history.
+    from_find: bool,
     capture_request: Option<(u64, usize)>,
     /// Browser events beyond one drained batch remain queued without another wake.
     web_backlog: bool,
@@ -396,7 +398,7 @@ pub(crate) fn run(
         .capture
         .map(|capture| {
             crate::capture_prefetch::Prefetch::spawn(
-                order.files.len(),
+                launch.find.is_none().then_some(order.files.len()),
                 order.current,
                 order.focused.as_ref().ok().cloned(),
                 capture,
@@ -469,6 +471,7 @@ pub(crate) fn run(
         current: order.current,
         captured: Some((order.current, order.focused)),
         prefetch,
+        from_find: launch.find.is_some(),
         capture_request: None,
         web_backlog: false,
         basic: launch.basic,
@@ -1273,7 +1276,11 @@ impl Worker {
                     })
                 else {
                     // Said once; the file's own status returns with its next frame.
-                    let note = "No other selected file in the panel.";
+                    let note = if self.from_find {
+                        "No other selected file in the Find results."
+                    } else {
+                        "No other selected file in the panel."
+                    };
                     output.put(ViewerOutput::Status(note.into()));
                     return;
                 };

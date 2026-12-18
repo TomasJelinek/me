@@ -245,9 +245,9 @@ bundle containing the worker, thumbnail, filesystem and image-viewer APIs/SDKs; 
 fails if any of them is missing. Its
 `.cargo/registry.toml` declares the registry without redirecting third-party
 dependencies. Independent plugins pin registry versions and have no host path
-dependencies. The bundle packages `midnight-filesystem-api` 0.6.0 (protocol 5: member attributes, archive
-passwords and member diagnostics, see [the filesystem API](filesystem-api.md)), which
-depends on crates.io `zeroize`; the archive plugin pins `=0.6.0`. The worker SDK is
+dependencies. The bundle packages `midnight-filesystem-api` 0.7.0
+([protocol 6](filesystem-api.md#protocol-6-symbolic-link-targets)), which depends on
+crates.io `zeroize`. The archive plugin pins `=0.7.0`. The worker SDK is
 0.2.2; `midnight-thumbnail-sdk` 0.2.4 and `midnight-image-viewer-sdk` 0.6.3 pin it. The bundle holds only the current versions, so a new version of any of its
 packages changes the lockfile checksums of every plugin that pins it.
 

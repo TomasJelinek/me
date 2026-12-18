@@ -86,19 +86,20 @@ pub(super) fn resolve(
     // Progress shows each member where it lies, as a native file shows its folder: the
     // archive file's path, the folders inside it, then the member's own name.
     let folder = PathBuf::from(request.location.display_text());
-    let compressed_tar = matches!(
+    let independent_reads = matches!(
         request.location.address.format,
         Some(
-            ArchiveFormat::TarGzip
+            ArchiveFormat::Zip
+                | ArchiveFormat::TarGzip
                 | ArchiveFormat::TarXz
                 | ArchiveFormat::TarBzip2
                 | ArchiveFormat::TarZstd
         )
     );
     let visited = Arc::new(Mutex::new(Traversal {
-        // The bundled worker verifies and stages the entire decompressed TAR at open.
-        // Solid codecs may still need an expensive decode to serve a small member.
-        ready_bytes: compressed_tar
+        // The bundled worker stages compressed TAR at open and can decode ZIP
+        // entries independently. A solid codec may need the whole block instead.
+        read_ahead: independent_reads
             && request.location.address.provider == "midnight.fs.archive"
             && mount.supports_member_staging(),
         ..Traversal::default()
@@ -123,6 +124,7 @@ pub(super) fn resolve(
             || node.kind != expected.kind
             || node.size != expected.size
             || node.readable != expected.readable
+            || node.access != expected.access
             || node.modified != expected.modified
             || node.unix_mode != expected.unix_mode
             || node.windows_attributes != expected.windows_attributes
@@ -149,8 +151,10 @@ pub(super) fn resolve(
 /// bytes per member, beside the listing of each folder on the current path.
 #[derive(Default)]
 pub(crate) struct Traversal {
-    ready_bytes: bool,
+    read_ahead: bool,
     seen: HashSet<VirtualEntryId>,
+    #[cfg(windows)]
+    folders: names::Folders,
 }
 
 /// One member being copied. A copy holds a source for each selected member until it
@@ -183,6 +187,7 @@ struct Member {
     id: VirtualEntryId,
     kind: EntryKind,
     size: Option<u64>,
+    symbolic_link: bool,
 }
 
 /// Every Copy-owned clone, including a failed construction or recursive source,
@@ -261,9 +266,12 @@ impl Source {
                 "Archive copy refuses foreign members and excessive nesting.",
             ));
         }
-        // A member that cannot be read says why (its provider's reason).
-        if !matches!(node.kind, EntryKind::File | EntryKind::Directory)
-            || (node.kind == EntryKind::File && !node.readable)
+        // A link is a leaf. Only an explicit symbolic link supplies a target,
+        // and even that never grants regular file reads or directory traversal.
+        if !matches!(
+            node.kind,
+            EntryKind::File | EntryKind::Directory | EntryKind::Symlink
+        ) || (node.kind == EntryKind::File && !node.readable)
         {
             return Err(error(
                 Path::new(""),
@@ -294,6 +302,8 @@ impl Source {
                     "Archive traversal is cyclic: a member was listed twice.",
                 ));
             }
+            #[cfg(windows)]
+            ids.folders.record(&node);
         }
         let shown = folder.join(&name);
         let entry = TransferEntry {
@@ -322,6 +332,8 @@ impl Source {
                 id: node.id,
                 kind: node.kind,
                 size: node.size,
+                symbolic_link: node.kind == EntryKind::Symlink
+                    && node.access.unreadable == Some(ArchiveUnreadable::SymbolicLink),
             },
             recorded: node.modified,
             entry,
@@ -335,6 +347,52 @@ impl Source {
     }
 }
 impl TransferSource for Source {
+    fn link_representation(
+        &self,
+        cancel: &Cancellation,
+    ) -> Result<TransferLinkRepresentation, FsError> {
+        let refuse = |reason: &str| {
+            FsError::from_io(
+                "copy archive link",
+                &self.shown,
+                io::Error::new(io::ErrorKind::Unsupported, reason.to_owned()),
+            )
+        };
+        if !self.member.symbolic_link {
+            return Err(refuse(
+                "The archive provides no symbolic link target for this entry.",
+            ));
+        }
+        let Some(length @ 1..=4095) = self.member.size else {
+            return Err(refuse("The archive link target is empty or too long."));
+        };
+        // Protocol 6 stages only the raw target. Request one byte beyond its declared
+        // length to catch a longer reply without ever accepting a truncated target.
+        check(&*self.mount, cancel)?;
+        let target = crate::archive_shared::read(
+            &*self.mount,
+            self.member.id.entry,
+            0,
+            length as u32 + 1,
+            cancel,
+        );
+        crate::copy_nested_retirement::observe_archive(&*self.mount);
+        let target = target?;
+        if target.len() as u64 != length {
+            return Err(error(
+                &self.shown,
+                io::ErrorKind::InvalidData,
+                "The archive link target length changed.",
+            ));
+        }
+        if !safe_link_target(&target, self.depth) {
+            return Err(refuse("The symbolic link target is unsafe for extraction."));
+        }
+        let representation = names::symbolic_link(self, &target, cancel)?;
+        check(&*self.mount, cancel)?;
+        Ok(representation)
+    }
+
     fn virtual_identity(&self) -> Option<VirtualEntryId> {
         Some(self.member.id)
     }
@@ -428,7 +486,7 @@ impl TransferSource for Source {
     fn read_chunk(&mut self, buffer: &mut [u8], cancel: &Cancellation) -> Result<usize, FsError> {
         stopped(&*self.mount, cancel)?;
         if self.member.kind != EntryKind::File {
-            return Err(failure("Archive directory has no content."));
+            return Err(failure("Only regular archive files have readable content."));
         }
         if buffer.is_empty() {
             return Ok(0);
@@ -503,12 +561,13 @@ impl TransferSource for Source {
             .is_some_and(|node| {
                 node.kind == EntryKind::File
                     && node.readable
+                    && !node.needs_password()
                     && node.size.is_some_and(|size| size <= max_bytes)
                     && self
                         .visited
                         .lock()
                         .unwrap_or_else(|e| e.into_inner())
-                        .ready_bytes
+                        .read_ahead
             })
     }
 
@@ -526,7 +585,7 @@ impl TransferSource for Source {
         self.open_node(node)
             .map(|source| Some(Box::new(source) as Box<dyn TransferSource>))
     }
-    /// A member that cannot be copied (a link, an unreadable or encrypted member, a name
+    /// A member that cannot be opened (an unreadable or encrypted member, a name
     /// that cannot exist on disk) is a failure of that member alone: the copy can skip
     /// it and go on with its siblings, instead of ending the whole folder.
     fn next_child_or_failure(
@@ -605,6 +664,25 @@ impl Source {
     }
 }
 
+/// A relative target may climb only through known extraction parents. Once a
+/// name occurs, it might itself be a link, so a later '..' cannot be checked
+/// lexically. Never resolve a target through the destination filesystem.
+fn safe_link_target(target: &[u8], mut depth: usize) -> bool {
+    if target.is_empty() || target.starts_with(b"/") || target.iter().any(|b| b"\\:\0".contains(b))
+    {
+        return false;
+    }
+    for component in target.split(|&b| b == b'/') {
+        match component {
+            b"" | b"." => {}
+            b".." if depth > 0 => depth -= 1,
+            b".." => return false,
+            _ => depth = 0,
+        }
+    }
+    true
+}
+
 /// Stop, without validating the archive file.
 fn stopped(mount: &dyn ArchiveMount, cancel: &Cancellation) -> Result<(), FsError> {
     crate::copy_nested_retirement::observe_archive(mount);
@@ -668,6 +746,7 @@ pub(crate) fn captured_root(
         || node.kind != expected.kind
         || node.size != expected.size
         || node.readable != expected.readable
+        || node.access != expected.access
         || node.modified != expected.modified
         || node.unix_mode != expected.unix_mode
         || node.windows_attributes != expected.windows_attributes

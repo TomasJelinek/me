@@ -195,7 +195,7 @@ impl Archive {
             // The index keeps its own copy; block decoding never reads entry names.
             let name = std::mem::take(&mut entry.name);
             let id = self.add(name.as_bytes(), &name, kind, None, access)?;
-            let readable = match self.member_mut(id) {
+            let stageable = match self.member_mut(id) {
                 Some(member) => {
                     member.modified = entry
                         .has_last_modified_date
@@ -203,18 +203,22 @@ impl Archive {
                     if entry.has_windows_attributes {
                         let windows = entry.windows_attributes & 0xffff;
                         if let Some(mode) = mode {
-                            member.attributes.unix_mode = Some((mode & 0o777) as u16);
+                            member.set_unix_mode(Some(mode));
                             let windows = windows & !UNIX_EXTENSION;
                             member.attributes.windows = (windows != 0).then_some(windows);
                         } else {
                             member.attributes.windows = Some(windows);
                         }
                     }
+                    // A Windows reparse point alone has no POSIX link payload.
                     member.readable
+                        || (mode.and_then(tree::special_posix_kind) == Some(Kind::Link)
+                            && !entry.is_directory
+                            && member.index_symlink(entry.size))
                 }
                 None => false,
             };
-            if readable {
+            if stageable {
                 let id = self.indexed_size(entry.size)?;
                 file_nodes.push(Some(id));
             } else {

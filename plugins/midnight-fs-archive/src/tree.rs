@@ -59,8 +59,29 @@ pub(crate) struct Member {
     pub(crate) reason: Reason,
 }
 impl Member {
+    /// Use the final kind: an unsafe directory name becomes a non-directory.
+    pub(crate) fn set_unix_mode(&mut self, mode: Option<u32>) {
+        let mask = midnight_filesystem_api::Protocol::V6.unix_mode_mask(self.kind);
+        self.attributes.unix_mode = mode.map(|mode| mode as u16 & mask);
+    }
+
     pub(crate) fn size(&self) -> Option<u64> {
         self.sized.then_some(self.size)
+    }
+
+    /// Once the format confirms a symbolic link, permit staging its raw target
+    /// only for a safe, unambiguous entry with a supported codec. Keep the link
+    /// unreadable as a file, even when its target can be staged.
+    pub(crate) fn index_symlink(&mut self, length: u64) -> bool {
+        if self.kind == Kind::Link
+            && self.reason == Reason::Link
+            && (1..=midnight_filesystem_api::MAX_LINK_TARGET).contains(&length)
+        {
+            self.kind = Kind::SymbolicLink;
+            true
+        } else {
+            false
+        }
     }
 }
 
@@ -204,7 +225,7 @@ impl Archive {
         }
     }
 
-    /// Add the bounded declared length to the just-indexed regular file.
+    /// Add the bounded declared length to the just-indexed file or link target.
     pub(crate) fn indexed_size(&mut self, size: u64) -> Result<u64, Error> {
         self.total = self.total.checked_add(size).ok_or_else(Error::limit)?;
         if size > self.limits.max_entry || self.total > self.limits.max_total {

@@ -19,6 +19,8 @@ pub(crate) enum DraftItems {
     /// Paths of a pasted Cut, whose kinds only the job learns: their number, and the name
     /// of the only one.
     Clipboard { count: u64, name: Option<String> },
+    /// The number of dropped roots when the backend alone holds their paths.
+    Dropped(u64),
 }
 
 impl DraftItems {
@@ -118,6 +120,7 @@ impl DraftItems {
                 count(*files, "file", "files", locale),
                 count(*folders, "folder", "folders", locale)
             ),
+            Self::Dropped(items) => count(*items, "item", "items", locale),
             Self::Clipboard {
                 name: Some(name), ..
             } => format!("{} from the clipboard", quoted(name)),

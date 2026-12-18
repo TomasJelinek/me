@@ -6,6 +6,7 @@
 //! the requested edge and reduced once with a premultiplied-alpha filter
 //! (`icon_scale::fit`), so it is never enlarged while larger artwork exists.
 use super::{Dib, OwnedIcon, straight_rgba};
+use midnight_core::IconPixels;
 use midnight_platform_common::icon_scale;
 use windows::Win32::UI::{
     Controls::IImageList,
@@ -67,7 +68,7 @@ fn lists() -> Vec<List> {
 
 /// `image` as straight-alpha RGBA of `edge` by `edge` pixels, drawn from the
 /// smallest list at least as large as `edge`, else from the largest.
-pub(super) fn render(image: SystemImage, edge: u16) -> Option<Vec<u8>> {
+pub(super) fn render(image: SystemImage, edge: u16) -> Option<IconPixels> {
     let lists = lists();
     let at = lists
         .iter()
@@ -81,16 +82,19 @@ pub(super) fn render(image: SystemImage, edge: u16) -> Option<Vec<u8>> {
         // That list's own bitmap is then the largest true one.
         let smaller = at.checked_sub(1).map(|smaller| &lists[smaller]);
         let corner = smaller.map_or(48, |list| list.edge);
-        if corner_art(&rgba, source.edge, corner)
-            && let Some(smaller) = smaller
-            && let Some(drawn) = draw(smaller, image)
-        {
-            source = smaller;
-            rgba = drawn;
+        if corner_art(&rgba, source.edge, corner) {
+            source = smaller?;
+            rgba = draw(source, image)?;
         }
     }
+    // Keep the real list size through resampling. An enlarged 60px Shell
+    // fallback in an 80px buffer must not pass for an 80px original.
     let source_edge = u32::from(source.edge);
-    icon_scale::fit(&rgba, source_edge, source_edge, u32::from(edge))
+    let edge = u32::from(edge);
+    let rgba = icon_scale::fit(&rgba, source_edge, source_edge, edge)?;
+    let mut pixels = IconPixels::new(edge, edge, rgba).ok()?;
+    pixels.source_edge = source_edge;
+    Some(pixels)
 }
 
 fn draw(source: &List, image: SystemImage) -> Option<Vec<u8>> {

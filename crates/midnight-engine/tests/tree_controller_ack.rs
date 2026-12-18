@@ -158,23 +158,35 @@ async fn probe_publications_wait_for_ack_without_blocking_navigation() {
     )
     .await;
     let loading = publication(&mut events).await;
-    // No second publication may invalidate the unacknowledged one. A navigation
-    // command is an engine/model barrier and must still be admitted and serviced.
-    tree(
-        &commands,
-        TreeCommand::Navigate {
-            view: visible.view,
-            request: TreeRequestId(1),
-            row: loading.view.rows[1].id,
-            navigation: NavigationId(2),
-        },
-    )
-    .await;
-    let received = event(&mut events).await;
-    assert!(
-        matches!(received, TreeEvent::Navigated { .. }),
-        "publication overran acknowledgement: {received:?}"
-    );
+    // The flat listing sends ListingFinished before releasing its pane permit.
+    // While a second probe holds the other permit, navigation can report busy.
+    // Keep the new projection unacknowledged throughout: no further publication
+    // may arrive, and navigation must succeed as soon as a permit is available.
+    let row = loading.view.rows[1].id;
+    let busy = midnight_engine::providers::ProviderError::ResourceLimited.to_string();
+    tokio::time::timeout(Duration::from_secs(3), async {
+        loop {
+            tree(
+                &commands,
+                TreeCommand::Navigate {
+                    view: visible.view.clone(),
+                    request: TreeRequestId(1),
+                    row,
+                    navigation: NavigationId(2),
+                },
+            )
+            .await;
+            match event(&mut events).await {
+                TreeEvent::Navigated { row: target, .. } if target == row => break,
+                TreeEvent::Rejected { error, .. } if error.as_str() == busy => {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+                event => panic!("unexpected tree event before acknowledgement: {event:?}"),
+            }
+        }
+    })
+    .await
+    .expect("navigation must complete before the probe publication is acknowledged");
     tree(&commands, TreeCommand::Commit(loading.view)).await;
     let next = publication(&mut events).await;
     assert!(next.view.stamp.revision.0 > 1);

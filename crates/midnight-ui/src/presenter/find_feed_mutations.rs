@@ -3,8 +3,7 @@ use super::*;
 
 pub(super) struct PendingMutation {
     id: OperationId,
-    metadata: bool,
-    paths: Vec<PathBuf>,
+    rename_from: Option<PathBuf>,
 }
 
 fn captured(entry: &Entry) -> CapturedPath {
@@ -20,7 +19,7 @@ impl Presenter {
         let Some(feed) = self.feed(pane) else {
             return false;
         };
-        if feed.mutation.is_some() || feed.deleting.is_some() {
+        if feed.mutation.is_some() || feed.deleting.is_some() || feed.projection.paths_pending() {
             self.desktop.report(
                 "File change pending",
                 "Wait for the previous change to these search results to finish.".into(),
@@ -35,31 +34,40 @@ impl Presenter {
         pane: PaneId,
         send: &dyn Fn(Command) -> bool,
     ) {
+        self.prepare_feed_rename(pane, None, send);
+    }
+
+    pub(in crate::presenter) fn prepare_feed_rename(
+        &mut self,
+        pane: PaneId,
+        inline_name: Option<String>,
+        send: &dyn Fn(Command) -> bool,
+    ) -> bool {
         if self.operations.closing
             || self.comparison_refuses("Rename")
             || !self.feed_mutation_ready(pane)
         {
-            return;
+            return false;
         }
         let Some(target) = self.feed(pane).and_then(FeedPane::focused).map(captured) else {
-            return;
+            return false;
         };
         let Some(serial) = self.finds.feed_serial.checked_add(1) else {
-            return;
+            return false;
         };
         let source = match CapturedPathRename::new(pane, serial, target) {
             Ok(source) => Arc::new(source),
             Err(error) => {
                 self.desktop.report("Rename", error.into());
-                return;
+                return false;
             }
         };
         let path = source.target().path.clone();
         let Some(directory) = path.parent().map(std::path::Path::to_owned) else {
-            return;
+            return false;
         };
         let Some(id) = self.next_operation_id(send) else {
-            return;
+            return false;
         };
         self.retired.push(Box::new(source.clone()));
         if send(Command::PrepareCapturedRename(PrepareCapturedRename {
@@ -69,16 +77,18 @@ impl Presenter {
         })) {
             self.finds.feed_serial = serial;
             self.register_preparing_operation(id, MutationKind::Rename, directory);
+            self.operations.inline_rename = inline_name.map(|name| (id, name));
             if let Some(feed) = self.feed_mut(pane) {
                 feed.mutation = Some(PendingMutation {
                     id,
-                    metadata: false,
-                    paths: vec![path],
+                    rename_from: Some(path),
                 });
             }
+            true
         } else {
             self.desktop
                 .report("Rename queue busy", "Try the action again.".into());
+            false
         }
     }
 
@@ -89,6 +99,7 @@ impl Presenter {
         send: &dyn Fn(Command) -> bool,
     ) {
         if self.operations.closing
+            || self.feed_selection_waiting(pane)
             || self.comparison_refuses("Attributes, times and case")
             || !self.feed_mutation_ready(pane)
         {
@@ -114,14 +125,10 @@ impl Presenter {
                 return;
             }
         };
-        let paths: Vec<_> = sources
+        let Some(directory) = sources
             .targets()
-            .iter()
-            .map(|target| target.path.clone())
-            .collect();
-        let Some(directory) = paths
             .first()
-            .and_then(|path| path.parent())
+            .and_then(|target| target.path.parent())
             .map(std::path::Path::to_owned)
         else {
             return;
@@ -147,8 +154,7 @@ impl Presenter {
             if let Some(feed) = self.feed_mut(pane) {
                 feed.mutation = Some(PendingMutation {
                     id,
-                    metadata: true,
-                    paths,
+                    rename_from: None,
                 });
             }
         } else {
@@ -157,41 +163,46 @@ impl Presenter {
         }
     }
 
-    /// Return stale roots after a confirmed change. The feed's shared row-removal
-    /// path also removes descendants, preserving unaffected rows and their marks.
-    pub(in crate::presenter) fn completed_feed_mutation_paths(
-        &mut self,
-        pane: PaneId,
-    ) -> Option<Vec<PathBuf>> {
-        let pending = self.feed(pane)?.mutation.as_ref()?;
-        let (id, metadata) = (pending.id, pending.metadata);
+    /// Rebase a confirmed rename on the worker, keeping row IDs and marks.
+    /// Attribute edits refresh the snapshot, including previously hidden rows.
+    pub(in crate::presenter) fn finish_feed_mutation(&mut self, pane: PaneId) {
+        let Some(pending) = self.feed(pane).and_then(|feed| feed.mutation.as_ref()) else {
+            return;
+        };
+        let id = pending.id;
         let Some(progress) = self
             .operations
             .progress
             .iter()
             .find(|progress| progress.id == id)
         else {
-            let pending = self.feed_mut(pane)?.mutation.take();
-            self.retired.push(Box::new(pending));
-            return None;
+            if let Some(feed) = self.feed_mut(pane) {
+                feed.mutation = None;
+            }
+            return;
         };
         if !progress.state.is_terminal() {
-            return None;
+            return;
         }
-        let changed = if metadata {
-            self.operations
-                .metadata_results
-                .get(&id)
-                .map_or(progress.completed > 0, |result| result.changed > 0)
-        } else {
-            progress.renamed_to.is_some()
+        let renamed = progress.renamed_to.clone();
+        let changed = self
+            .operations
+            .metadata_results
+            .get(&id)
+            .map_or(progress.completed > 0, |result| result.changed > 0);
+        let Some(feed) = self.feed_mut(pane) else {
+            return;
         };
-        let pending = self.feed_mut(pane)?.mutation.take()?;
-        if changed {
-            Some(pending.paths)
-        } else {
-            self.retired.push(Box::new(pending));
-            None
+        let Some(mutation) = feed.mutation.take() else {
+            return;
+        };
+        if let Some(old) = mutation.rename_from {
+            if let Some(new) = renamed {
+                feed.projection.renamed = Some((old, new));
+                feed.projection.changed();
+            }
+        } else if changed {
+            self.refresh_feed(pane);
         }
     }
 }

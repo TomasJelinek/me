@@ -36,6 +36,42 @@ fn striped_rows_preview_cancel_restores_and_ok_saves() {
 }
 
 #[test]
+fn drop_confirmation_uses_the_committed_policy_until_options_save_succeeds() {
+    let mut p = loaded();
+    p.begin_options();
+    p.change_drop_confirmation(0, &|_| panic!("preview cannot save"));
+    assert_eq!(
+        p.preferences.values.drop_confirmation,
+        DropConfirmation::Never
+    );
+    assert_eq!(
+        p.preferences.persistable_values().drop_confirmation,
+        DropConfirmation::WhenAdvisable
+    );
+    assert_eq!(p.drop_confirmation(), DropConfirmation::WhenAdvisable);
+    let commands = RefCell::new(Vec::new());
+    p.accept_options(&|command| {
+        commands.borrow_mut().push(command);
+        true
+    });
+    let writes = saved(&commands.borrow());
+    assert_eq!(writes.len(), 1);
+    assert_eq!(writes[0].1.drop_confirmation, DropConfirmation::Never);
+    assert_eq!(p.drop_confirmation(), DropConfirmation::WhenAdvisable);
+    p.preferences_saved(writes[0].0, Ok(()));
+    assert_eq!(p.drop_confirmation(), DropConfirmation::Never);
+
+    p.begin_options();
+    p.reset_options(&|_| panic!("reset preview cannot save"));
+    assert_eq!(
+        p.preferences.values.drop_confirmation,
+        DropConfirmation::WhenAdvisable
+    );
+    p.cancel_options(&|_| panic!("Cancel cannot save"));
+    assert_eq!(p.drop_confirmation(), DropConfirmation::Never);
+}
+
+#[test]
 fn keep_replaced_files_takes_effect_only_after_options_save() {
     let mut p = loaded();
     assert!(!p.keep_replaced_files());

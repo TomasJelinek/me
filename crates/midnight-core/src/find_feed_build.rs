@@ -105,7 +105,13 @@ impl FindFeedBuildRequest {
         }
         let order = self.order.as_ref();
         if order.is_some_and(|order| {
-            order.ids.len() > self.results.len() || order.positions.len() != order.ids.len()
+            order.positions.len() > self.results.len()
+                || order
+                    .positions
+                    .iter()
+                    .filter(|&&row| row != usize::MAX)
+                    .count()
+                    != order.ids.len()
         }) {
             return Err(invalid("Search result order exceeds its captured prefix."));
         }
@@ -115,7 +121,8 @@ impl FindFeedBuildRequest {
         let mut selected: Vec<bool> = Vec::with_capacity(self.results.len());
         let mut cursor = 0;
         let mut omitted = 0;
-        for position in 0..self.results.len() {
+        let removed = order.map_or(0, |order| order.removed());
+        for position in 0..self.results.len() - removed {
             self.check()?;
             let slot = match order.filter(|order| position < order.ids.len()) {
                 Some(order) => {
@@ -123,7 +130,7 @@ impl FindFeedBuildRequest {
                         .0
                         .checked_sub(1)
                         .and_then(|slot| usize::try_from(slot).ok())
-                        .filter(|slot| *slot < order.ids.len())
+                        .filter(|slot| *slot < order.positions.len())
                         .ok_or_else(|| {
                             invalid("Search result order contains an unknown prefix identity.")
                         })?;
@@ -134,7 +141,7 @@ impl FindFeedBuildRequest {
                     }
                     slot
                 }
-                None => position,
+                None => position + removed,
             };
             if std::mem::replace(&mut used[slot], true) {
                 return Err(invalid(
@@ -147,6 +154,9 @@ impl FindFeedBuildRequest {
             {
                 omitted += 1;
                 continue;
+            }
+            if !super::valid_find_path(&result.entry.path) {
+                return Err(invalid("A search result has an invalid native path."));
             }
             let row = if let Some(row) = seen.get(result.entry.path.as_path()) {
                 *row
@@ -208,6 +218,77 @@ impl FindFeedBuildRequest {
         })
     }
 }
+
+/// The immutable result rows and marks at pointer press. The native panel
+/// snapshot contains only the original folder, so a drag across folders must
+/// resolve its own listing instead. The drag worker expands this capture.
+#[derive(Debug)]
+pub struct FindFeedDrag {
+    pub entries: Arc<[Entry]>,
+    pub selected: Arc<Vec<bool>>,
+    pub dragged: usize,
+}
+
+impl crate::CapturedClipboardFiles for FindFeedDrag {
+    fn release_on_worker(self: Arc<Self>) -> Result<(), FsError> {
+        // Only snapshot memory is retained, no provider resources.
+        drop(self);
+        Ok(())
+    }
+
+    fn intent(&self) -> crate::FileClipboardIntent {
+        crate::FileClipboardIntent::Copy
+    }
+
+    fn resolve(&self, cancel: &Cancellation) -> Result<crate::FileClipboard, FsError> {
+        if self.entries.len() > FindLimits::default().max_results
+            || self.entries.len() != self.selected.len()
+            || self.dragged >= self.entries.len()
+        {
+            return Err(invalid("The captured result selection is invalid."));
+        }
+        let marked = self.selected[self.dragged];
+        let rows = if marked {
+            0..self.entries.len()
+        } else {
+            self.dragged..self.dragged + 1
+        };
+        let mut bytes = 0usize;
+        let mut paths = Vec::new();
+        for row in rows {
+            if cancel.is_cancelled() {
+                return Err(FsError::from_io(
+                    "drag search results",
+                    Path::new(""),
+                    io::ErrorKind::Interrupted.into(),
+                ));
+            }
+            if marked && !self.selected[row] {
+                continue;
+            }
+            let entry = &self.entries[row];
+            let path = entry
+                .native_path()
+                .ok_or_else(|| invalid("Only native results can be dragged."))?;
+            bytes = bytes.saturating_add(path.as_os_str().as_encoded_bytes().len());
+            if bytes > crate::MAX_FILE_CLIPBOARD_BYTES {
+                return Err(invalid("The drag exceeds the file list size limit."));
+            }
+            let target = crate::CapturedPath {
+                path: path.to_owned(),
+                kind: entry.kind,
+                size: entry.metadata.size,
+            };
+            crate::path_mutation::validate_target(&target).map_err(invalid)?;
+            paths.push(target.path);
+        }
+        Ok(crate::FileClipboard {
+            paths,
+            intent: self.intent(),
+        })
+    }
+}
+
 #[cfg(test)]
 #[path = "find_feed_build_tests.rs"]
 mod tests;

@@ -12,3 +12,8 @@ pub(super) fn case_variant<'a>(_: &'a [Entry], _: &OsStr) -> Option<&'a Entry> {
 pub(super) fn lists_file_in_other_case(_: &[Entry], _: &OsStr) -> bool {
     false
 }
+
+/// Whether the captured native entry is hidden when revealing its parent.
+pub(super) fn hidden(entry: &Entry) -> bool {
+    entry.name.as_encoded_bytes().starts_with(b".")
+}

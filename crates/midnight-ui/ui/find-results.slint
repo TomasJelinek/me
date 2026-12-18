@@ -117,6 +117,9 @@ export component FindResults inherits FocusScope {
     in property <length> surface-height;
     in property <string> view-keys;
     in property <string> edit-keys;
+    in property <string> delete-keys;
+    in property <string> permanent-delete-keys;
+    in property <bool> can-delete;
     out property <length> header-height: root.show-header ? Theme.column-height : 0px;
     // The cursor's row: the keyboard's row and the row the footer actions act on.
     in-out property <int> selected-row: -1;
@@ -136,7 +139,7 @@ export component FindResults inherits FocusScope {
     callback menu-row(int);
     // Copy names (0), full paths (1) or row details (2) for an action on this row.
     callback copy-results(string, int);
-    // View (0), basic view (1), Edit (2) or Open (3) of this row, from the menu.
+    // View (0), basic view (1), Edit (2), Open (3), Trash (4) or permanent deletion (5).
     callback file-action(string, int);
     // Room for the selection square before the first column, in rows and header alike.
     private property <length> lead: (Theme.touch ? 9px : 7px) + 5px;
@@ -256,8 +259,10 @@ export component FindResults inherits FocusScope {
         else if code == 2 { root.file-action(token, 2); }
         else if code == 3 { root.file-action(token, 3); }
         else if code <= 6 { root.copy-results(token, code - 4); }
-        else if code == 7 { root.select-all(); }
-        else if code == 8 { root.deselect-all(); }
+        else if code == 7 { root.file-action(token, 4); }
+        else if code == 8 { root.file-action(token, 5); }
+        else if code == 9 { root.select-all(); }
+        else if code == 10 { root.deselect-all(); }
     }
     changed selected-row => {
         root.reveal-active = true;
@@ -369,13 +374,15 @@ export component FindResults inherits FocusScope {
             max(4px, root.surface-width - self.width - 4px)) - root.absolute-position.x;
         y: clamp(root.absolute-position.y + root.menu-y, 4px,
             max(4px, root.surface-height - self.height - 4px)) - root.absolute-position.y;
-        width: min(Theme.font-size * 22, root.surface-width - 8px);
-        height: min(root.surface-height - 8px, 9 * Theme.control-height + 12px);
+        width: min(Theme.font-size * 30, root.surface-width - 8px);
+        height: min(root.surface-height - 8px, 11 * Theme.control-height + 12px);
         close-policy: close-on-click-outside;
         FindResultMenu {
             width: parent.width; height: parent.height;
             native: root.menu-native; any-rows: root.rows.length > 0;
             count: root.selected-count; view-keys: root.view-keys; edit-keys: root.edit-keys;
+            delete-keys: root.delete-keys; can-delete: root.can-delete;
+            permanent-delete-keys: root.permanent-delete-keys;
             chosen(code) => { root.menu-chosen(code); }
             dismissed => { menu.close(); root.focus(); }
         }

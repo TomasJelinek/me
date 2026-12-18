@@ -72,8 +72,15 @@ pub(super) fn refresh(window: &MainWindow, presenter: &Presenter) {
     window.set_right_can_target_cursor(presenter.can_target_cursor(PaneId::Right));
     window.set_left_can_target_selection(presenter.can_target_selection(PaneId::Left));
     window.set_right_can_target_selection(presenter.can_target_selection(PaneId::Right));
-    window.set_left_free_space(volume_presentation::panel_space(presenter, PaneId::Left).into());
-    window.set_right_free_space(volume_presentation::panel_space(presenter, PaneId::Right).into());
+    let space = |pane| {
+        if presenter.feed(pane).is_some() {
+            SharedString::default()
+        } else {
+            volume_presentation::panel_space(presenter, pane).into()
+        }
+    };
+    window.set_left_free_space(space(PaneId::Left));
+    window.set_right_free_space(space(PaneId::Right));
     window.set_glyph_fitting_index(presenter.preferences.values.glyph_fitting.index());
     crate::scroll_glide::apply(window, presenter.preferences.values.scroll_glide);
     crate::scroll_glide::apply_wheel_speed(window, presenter.preferences.values.wheel_speed);
@@ -135,9 +142,17 @@ pub(super) fn refresh(window: &MainWindow, presenter: &Presenter) {
             })
             .collect();
         refresh_details(window, details_rows(presenter, pane), pane);
-        let empty = presenter.panes[pane.index()]
-            .empty_message(&presenter.number_locale)
-            .into();
+        let empty = if let Some(feed) = presenter.feed(pane) {
+            if feed.entries.is_empty() {
+                "No results to show".into()
+            } else {
+                SharedString::default()
+            }
+        } else {
+            presenter.panes[pane.index()]
+                .empty_message(&presenter.number_locale)
+                .into()
+        };
         if pane == PaneId::Left {
             navigation_models::update(
                 window.get_left_path_parts(),

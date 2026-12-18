@@ -70,6 +70,7 @@ fn early_theme_preview_defers_saving_and_preserves_every_untouched_loaded_field(
         copy_checksum_verification: true,
         copy_preserve_metadata: false,
         keep_replaced_files: true,
+        drop_confirmation: DropConfirmation::Always,
         review_metadata_changes: false,
         disk_io_concurrency: DiskIoConcurrency::Manual(32),
         file_list: Default::default(),

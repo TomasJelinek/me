@@ -6,8 +6,7 @@
 use super::*;
 use midnight_core::{
     StagedTransferLink, TransferDirectoryLinkMoveCapture, TransferDirectoryLinkRemoval,
-    TransferLinkRepresentation, TransferNativeMoveOutcome, TransferPublication,
-    TransferReplacementPolicy,
+    TransferNativeMoveOutcome, TransferPublication, TransferReplacementPolicy,
 };
 
 #[cfg(test)]
@@ -60,17 +59,12 @@ impl Capture {
         replace: Replacement,
         cancel: &Cancellation,
     ) -> Result<TransferNativeMoveOutcome, FsError> {
-        let representation = TransferLinkRepresentation::linux_symbolic_link(
-            self.original.payload(),
-        )
-        .map_err(|mut failure| {
-            failure.path = self.path().to_owned();
-            failure
-        })?;
         self.revalidate(cancel)?;
         let target =
             native::bind_link_destination(destination, &self.original, &self.parent, cancel)?;
-        midnight_core::TransferDirectory::admit_link(&target, &representation, cancel)?;
+        let representation = target
+            .plan_link(&self.original.representation()?, cancel)?
+            .representation;
         let mut stage =
             match midnight_core::TransferDirectory::stage_link(&target, &representation, cancel) {
                 Ok(stage) => stage,

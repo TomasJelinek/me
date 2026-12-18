@@ -76,6 +76,24 @@ impl Presenter {
     /// Capture the exact displayed ordering without walking or opening any files.
     pub fn viewer_launch(&self, pane: PaneId, basic: bool) -> Option<ViewerLaunch> {
         let disabled_plugins = self.viewer_plugins.startup_disabled.clone()?;
+        if let Some(feed) = self.feed(pane) {
+            let entry = feed
+                .focused()
+                .filter(|entry| entry.kind == EntryKind::File)?;
+            return Some(ViewerLaunch {
+                find: None,
+                associations: self.viewer_plugins.startup_associations.clone(),
+                tree: None,
+                generated: None,
+                preferences: Arc::new(self.preferences.values.viewer.clone()),
+                archive: None,
+                entries: feed.entries.clone(),
+                view: feed.index.clone(),
+                focused: entry.path.clone(),
+                basic,
+                disabled_plugins,
+            });
+        }
         let panel = &self.panes[pane.index()];
         if panel.loading || panel.parent_cursor || !panel.focus_actionable() {
             return None;

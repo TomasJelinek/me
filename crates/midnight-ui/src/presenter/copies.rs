@@ -273,7 +273,7 @@ impl Presenter {
             }
             CopyEvent::Progress(progress) => {
                 if progress.state.is_terminal() {
-                    self.forget_copy_selection(progress.id);
+                    self.finish_copy_selection(&progress);
                 }
                 let old = self
                     .copies

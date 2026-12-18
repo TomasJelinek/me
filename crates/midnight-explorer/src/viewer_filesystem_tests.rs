@@ -625,7 +625,10 @@ fn find_viewer_reads_exact_native_result_and_rejects_replacement() {
     request.entries = Arc::from([]);
     request.view = Arc::new(DirectoryIndex::from_entries(&[]));
     request.focused = root.join("unrelated.txt");
-    request.find = Some(capture.clone());
+    request.find = Some(midnight_core::FindViewer {
+        source: capture.clone(),
+        navigation: Arc::from([]),
+    });
     let mut runtime = TestRuntime::new(
         tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)

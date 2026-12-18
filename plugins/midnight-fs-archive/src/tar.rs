@@ -248,15 +248,26 @@ impl Archive {
             if size > self.limits.max_entry {
                 return Err(Error::limit());
             }
-            let unix_mode = entry.header().mode().ok().map(|mode| (mode & 0o777) as u16);
+            let unix_mode = entry.header().mode().ok();
             let modified = timestamps::tar_modified(&mut entry);
             // Links and special records get their reason from the index; an unsafe
             // name overrides it.
             let id = self.add(&raw, &display, kind, None, Access::READABLE)?;
+            // A hard link names another archive record, never a symbolic target.
+            if typ.is_symlink()
+                && size == 0
+                && let Some(target) = entry.link_name_bytes()
+                && let Some(member) = self.member_mut(id)
+                && member.index_symlink(target.len() as u64)
+            {
+                self.indexed_size(target.len() as u64)?;
+                self.tar_links
+                    .push((id, target.into_owned().into_boxed_slice()));
+            }
             let readable = match self.member_mut(id) {
                 Some(member) => {
                     member.modified = modified;
-                    member.attributes.unix_mode = unix_mode;
+                    member.set_unix_mode(unix_mode);
                     member.readable
                 }
                 None => false,

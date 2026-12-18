@@ -3,14 +3,14 @@ resolver = "2"
 
 [package]
 name = "midnight-fs-archive"
-version = "0.3.0"
+version = "0.4.0"
 license = "GPL-3.0-or-later"
 edition = "2024"
 rust-version = "1.99"
 publish = false
 
 [dependencies]
-midnight-filesystem-api = { version = "=0.6.0", registry = "midnight" }
+midnight-filesystem-api = { version = "=0.7.0", registry = "midnight" }
 midnight-worker-sdk = { version = "=0.2.2", registry = "midnight" }
 # `aes-crypto` decrypts WinZip AES members (traditional ZipCrypto needs no feature);
 # `aes256` decrypts 7-Zip AES blocks and headers. Both use RustCrypto crates.

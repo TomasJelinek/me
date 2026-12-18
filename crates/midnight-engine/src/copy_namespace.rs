@@ -463,6 +463,8 @@ struct Index {
     subtrees: HashMap<TransferIdentity, Bucket>,
     ancestors: HashMap<TransferIdentity, Bucket>,
     parents: HashMap<TransferIdentity, ParentFacts>,
+    // Only parents containing selected roots. Private aliases still contribute to
+    // `ancestors` for conflicts, but have no root for `related` to collect.
     ancestor_parents: HashMap<TransferIdentity, HashSet<TransferIdentity>>,
     #[cfg(test)]
     visits: usize,
@@ -545,27 +547,31 @@ impl Index {
                 .expect("parent was installed");
             opaque |= group.domain != parent.lookup_domain || group.ancestors != parent.ancestors;
             let before = group.bucket.mask();
+            let had_roots = !group.bucket.roots.is_empty();
             group.bucket.change(mask, pin.root, add)?;
+            let has_roots = !group.bucket.roots.is_empty();
             let after = group.bucket.mask();
-            let ancestors = group.ancestors.clone();
-            for ancestor in ancestors.iter() {
-                for bit in [READ, WRITE] {
-                    if before & bit != after & bit {
-                        adjust(&mut self.ancestors, *ancestor, bit, None, after & bit != 0)?;
+            if before != after || had_roots != has_roots {
+                for ancestor in group.ancestors.iter() {
+                    for bit in [READ, WRITE] {
+                        if before & bit != after & bit {
+                            adjust(&mut self.ancestors, *ancestor, bit, None, after & bit != 0)?;
+                        }
                     }
-                }
-                if before == 0 {
-                    self.ancestor_parents
-                        .entry(*ancestor)
-                        .or_default()
-                        .insert(parent.identity);
-                }
-                if after == 0
-                    && let Some(parents) = self.ancestor_parents.get_mut(ancestor)
-                {
-                    parents.remove(&parent.identity);
-                    if parents.is_empty() {
-                        self.ancestor_parents.remove(ancestor);
+                    if !had_roots && has_roots {
+                        self.ancestor_parents
+                            .entry(*ancestor)
+                            .or_default()
+                            .insert(parent.identity);
+                    }
+                    if had_roots
+                        && !has_roots
+                        && let Some(parents) = self.ancestor_parents.get_mut(ancestor)
+                    {
+                        parents.remove(&parent.identity);
+                        if parents.is_empty() {
+                            self.ancestor_parents.remove(ancestor);
+                        }
                     }
                 }
             }

@@ -221,7 +221,8 @@ impl Presenter {
 
     pub(crate) fn can_target_selection(&self, pane: PaneId) -> bool {
         if let Some(feed) = self.feed(pane) {
-            return feed.selected_count > 0 || feed.focused().is_some();
+            return !feed.projection.selection_pending()
+                && (feed.selected_count > 0 || feed.focused().is_some());
         }
         let p = &self.panes[pane.index()];
         !p.search_view_waiting()

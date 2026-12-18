@@ -62,7 +62,7 @@ impl Harness {
                 let origin = item.map_to_window(geometry.origin);
                 let (left, top, right, bottom) = bounds;
                 let (y0, y1) = (origin.y, origin.y + geometry.height());
-                if origin.x >= left - 0.5
+                if origin.x + geometry.width() > left
                     && origin.x < right
                     && y1 > top
                     && y0 < bottom
@@ -107,7 +107,11 @@ impl Harness {
     /// top, between rows or at its bottom.
     #[track_caller]
     fn assert_rows_cover(&self, pane: usize, context: &str) {
-        let (_, top, _, bottom) = self.list_bounds(pane);
+        let (_, top, _, mut bottom) = self.list_bounds(pane);
+        if pane == 0 && self.window.get_left_view_mode() == 1 {
+            // Brief draws only whole rows and leaves the remaining fraction unused.
+            bottom = top + self.window.get_left_view_rows() as f32 * self.row_height(0);
+        }
         let mut spans = self.row_spans(pane);
         spans.sort_by(|a, b| a.0.total_cmp(&b.0));
         let mut reached = top;

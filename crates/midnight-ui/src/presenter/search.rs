@@ -255,6 +255,16 @@ impl Presenter {
         query: &str,
         send: &dyn Fn(Command) -> bool,
     ) {
+        let filter_matches = self.preferences.values.quick_search_filter;
+        if let Some(feed) = self.feed_mut(pane) {
+            if feed.projection.desired.query != query {
+                feed.projection.desired.query = query.to_owned();
+                feed.projection.desired.filter_matches = filter_matches;
+                feed.projection.changed();
+                self.flush_feed_projections(send);
+            }
+            return;
+        }
         if self.panes[pane.index()].search.query == query {
             return;
         }
@@ -486,6 +496,13 @@ impl Presenter {
     pub(super) fn search_filter_changed(&mut self) {
         for pane in [PaneId::Left, PaneId::Right] {
             let enabled = self.preferences.values.quick_search_filter;
+            if let Some(feed) = self.feed_mut(pane)
+                && feed.projection.desired.filter_matches != enabled
+                && !feed.projection.desired.query.is_empty()
+            {
+                feed.projection.desired.filter_matches = enabled;
+                feed.projection.changed();
+            }
             let persistent = self.preferences.values.panel_filters[pane.index()].clone();
             if self.panes[pane.index()].tree_view().is_some() {
                 if self.panes[pane.index()].search.panel_filter != persistent {

@@ -236,6 +236,39 @@ async fn captures_validate_changes_and_reject_directory_or_unknown_identity() {
 }
 
 #[tokio::test]
+async fn find_viewer_siblings_require_a_live_generation_and_unchanged_native_file() {
+    let root = tempfile::tempdir().unwrap();
+    let next = root.path().join("next");
+    std::fs::write(root.path().join("first"), b"one").unwrap();
+    std::fs::write(&next, b"two").unwrap();
+    std::fs::create_dir(root.path().join("folder")).unwrap();
+    let (send, mut receive, engine) = engine();
+    let results = search(&send, &mut receive, root.path(), 1).await;
+    let id = |name: &str| {
+        results
+            .iter()
+            .find(|r| r.entry.path == root.path().join(name))
+            .unwrap()
+            .id
+    };
+    let source = capture(&send, &mut receive, id("first"), 1, 1)
+        .await
+        .unwrap();
+    let cancel = Cancellation::default();
+    assert!(source.sibling(id("folder")).is_none());
+    assert!(source.sibling(FindResultId(0)).is_none());
+    assert_eq!(source.sibling(id("next")).unwrap().entry.path, next);
+    source.validate_sibling(id("next"), &cancel).unwrap();
+    std::fs::write(next, b"changed").unwrap();
+    assert!(source.validate_sibling(id("next"), &cancel).is_err());
+    search(&send, &mut receive, root.path(), 2).await;
+    assert!(source.sibling(id("next")).is_none());
+    assert!(source.validate_sibling(id("first"), &cancel).is_err());
+    send.send(Command::Shutdown).await.unwrap();
+    engine.await.unwrap();
+}
+
+#[tokio::test]
 async fn stop_keeps_file_actions_but_restart_and_close_revoke_captures() {
     let root = tempfile::tempdir().unwrap();
     std::fs::write(root.path().join("file"), b"contents").unwrap();

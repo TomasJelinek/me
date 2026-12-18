@@ -97,6 +97,9 @@ impl Harness {
                 0
             };
             if stable == STABLE_FRAMES {
+                if self.window.get_left_view_mode() == 1 {
+                    assert_eq!(self.window.get_left_list_content_y(), 0.0);
+                }
                 return;
             }
             previous = current;
@@ -147,6 +150,9 @@ impl Harness {
     }
 
     fn offset(&self, pane: usize) -> f32 {
+        if pane == 0 && self.window.get_left_view_mode() == 1 {
+            return self.window.get_left_list_content_x();
+        }
         let (x, y) = if pane == 0 {
             (
                 self.window.get_left_list_left(),

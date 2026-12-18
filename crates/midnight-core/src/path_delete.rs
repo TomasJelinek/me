@@ -1,4 +1,4 @@
-//! Delete of native paths that a Find captured, for a result list fed to a panel.
+//! Delete of native paths captured in Find or in a result list fed to a panel.
 //! It enters the ordinary captured-Delete preparation, confirmation and progress
 //! flow. Each target is pinned by the mutation service on a backend worker and
 //! must still be the kind (and, for a file, the size) that the search found; the

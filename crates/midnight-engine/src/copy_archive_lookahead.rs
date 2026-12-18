@@ -1,12 +1,32 @@
-//! Start writeback for at most one small sibling while the current stage awaits sync.
+//! Stage small independent archive siblings in order. With per-file sync,
+//! also submit their pages for writeback before the first fsync.
 use super::*;
 
-const MAX_SIBLING_BYTES: u64 = 64 * 1024;
+// A group holds at most 4 MiB of copy buffers, including the current file.
+// Each step prepares or syncs at most one sibling so Stop and Pause stay responsive.
+pub(super) const GROUP_FILES: usize = 16;
+const MAX_SIBLING_BYTES: u64 = 256 * 1024;
 type Child = Result<Option<TransferChild>, FsError>;
 
-pub(super) enum Next {
-    Child(Child),
-    File(Box<EntryWork>, Result<(), FsError>),
+#[derive(Default)]
+pub(super) struct Queue {
+    files: VecDeque<(Box<EntryWork>, Result<(), FsError>)>,
+    // A conflict or failed lookup must wait behind every already staged sibling.
+    child: Option<Child>,
+}
+
+impl Queue {
+    fn can_extend(&self) -> bool {
+        self.child.is_none()
+            && self.files.len() < GROUP_FILES - 1
+            && self.files.back().is_none_or(|(work, result)| {
+                result.is_ok()
+                    && work
+                        .copy
+                        .as_ref()
+                        .is_some_and(|copy| copy.phase() == CopyPhase::Syncing)
+            })
+    }
 }
 
 impl Job {
@@ -15,7 +35,7 @@ impl Job {
         current: &mut VerifiedFileCopy,
         current_size: Option<u64>,
     ) -> Result<bool, FsError> {
-        if self.archive_lookahead.is_some()
+        if !self.archive_lookahead.can_extend()
             || self.reopened_child.is_some()
             || !self.is_archive_folder_copy()
             || current_size.is_none_or(|size| size > MAX_SIBLING_BYTES)
@@ -28,14 +48,19 @@ impl Job {
             .last_mut()
             .expect("archive folder copy has a frame");
         if !frame.source.has_ready_file_child(MAX_SIBLING_BYTES)
-            || !current.prepare_writeback(&self.cancel)?
+            || (self.copy_sync.is_none()
+                && self.archive_lookahead.files.is_empty()
+                && !current.prepare_writeback(&self.cancel)?)
         {
             return Ok(false);
         }
 
+        if self.archive_lookahead.files.is_empty() {
+            current.mark_read_ahead();
+        }
         let child = frame.source.next_child_or_failure(&self.cancel);
         let Ok(Some(Ok(source))) = child else {
-            self.archive_lookahead = Some(Next::Child(child));
+            self.archive_lookahead.child = Some(child);
             return Ok(true);
         };
         let destination = frame.destination.clone();
@@ -50,7 +75,7 @@ impl Job {
                 .is_none_or(|size| size > MAX_SIBLING_BYTES)
             || name.is_none()
         {
-            self.archive_lookahead = Some(Next::Child(Ok(Some(Ok(source)))));
+            self.archive_lookahead.child = Some(Ok(Some(Ok(source))));
             return Ok(true);
         }
         let name = name.expect("validated sibling name").to_owned();
@@ -67,13 +92,15 @@ impl Job {
                 .source
                 .take()
                 .expect("sibling source is still unstarted");
-            self.archive_lookahead = Some(Next::Child(Ok(Some(Ok(source)))));
+            self.archive_lookahead.child = Some(Ok(Some(Ok(source))));
             drop(work.into_inner());
             return Ok(true);
         }
         // Keep the stage and any error in order behind the preceding file.
         let result = target.and_then(|_| self.write_archive_sibling(&mut work));
-        self.archive_lookahead = Some(Next::File(Box::new(work.into_inner()), result));
+        self.archive_lookahead
+            .files
+            .push_back((Box::new(work.into_inner()), result));
         Ok(true)
     }
 
@@ -83,7 +110,8 @@ impl Job {
         source.open_for_reading(&self.cancel)?;
         work.preserved = self.read_preserved(source.as_ref());
         source.mark_read_ahead();
-        let stage = preserve_job::job_stage(self.preserve, &work.destination, &self.cancel)?;
+        let stage =
+            preserve_job::job_stage(self.stages_metadata(), &work.destination, &self.cancel)?;
         let source = work.source.take().expect("unstarted sibling source");
         let copy = VerifiedFileCopy::new_with_verification(source, stage, self.verification)?;
         let copy = work.copy.insert(copy);
@@ -94,47 +122,39 @@ impl Job {
                 break;
             }
             if copy.step(&self.cancel)? == CopyPhase::Syncing {
-                copy.prepare_writeback(&self.cancel)?;
+                if self.copy_sync.is_none() {
+                    copy.prepare_writeback(&self.cancel)?;
+                }
                 break;
             }
         }
         Ok(())
     }
 
-    /// Complete the sibling's checked sync before either file enters the namespace.
-    /// A sibling failure is kept behind the current file, as with a write failure.
+    /// Keep each checked sync ahead of the first publication in this group.
+    /// A sibling failure is reported in order, as with a write failure.
     pub(super) fn sync_archive_sibling(&mut self) -> bool {
         if self.cancel.is_cancelled() || self.cancel.pause_requested() {
             return false;
         }
-        if let Some(Next::File(work, result @ Ok(()))) = self.archive_lookahead.as_mut()
-            && let Some(copy) = &mut work.copy
-            && copy.phase() == CopyPhase::Syncing
-        {
-            *result = copy.step(&self.cancel).map(|_| ());
-            return true;
+        for (work, result) in &mut self.archive_lookahead.files {
+            if result.is_ok()
+                && let Some(copy) = &mut work.copy
+                && copy.phase() == CopyPhase::Syncing
+            {
+                *result = copy.step(&self.cancel).map(|_| ());
+                return true;
+            }
         }
         false
     }
 
     pub(super) fn take_archive_child(&mut self) -> Option<Child> {
-        match self.archive_lookahead.take() {
-            Some(Next::Child(child)) => Some(child),
-            next => {
-                self.archive_lookahead = next;
-                None
-            }
-        }
+        self.archive_lookahead.child.take()
     }
 
     pub(super) fn resume_archive_sibling(&mut self, allow_deferred: bool) -> Option<Step> {
-        let (work, result) = match self.archive_lookahead.take() {
-            Some(Next::File(work, result)) => (work, result),
-            next => {
-                self.archive_lookahead = next;
-                return None;
-            }
-        };
+        let (work, result) = self.archive_lookahead.files.pop_front()?;
         let work = ownership::Armed::new(*work);
         let result = if let Some(copy) = &work.copy {
             self.progress
@@ -165,8 +185,9 @@ impl Job {
         })
     }
 
-    pub(super) fn cleanup_archive_sibling(&mut self) {
-        if let Some(Next::File(work, result)) = self.archive_lookahead.take() {
+    pub(super) fn cleanup_archive_siblings(&mut self) {
+        self.archive_lookahead.child.take();
+        while let Some((work, result)) = self.archive_lookahead.files.pop_front() {
             let mut work = ownership::Armed::new(*work);
             self.cleanup_work(&mut work);
             drop(work.into_inner());

@@ -28,6 +28,7 @@ import { ShortcutHints } from "shortcut-hints.slint";
 
 component OptionPicker inherits Rectangle {
     in property <string> label;
+    in property <length> label-width: max(138px, Theme.font-size * 8);
     in property <string> hint;
     in property <[string]> model;
     in property <int> current-index;
@@ -48,7 +49,7 @@ component OptionPicker inherits Rectangle {
             row: 0; col: 0;
             text: root.label; color: Theme.text; font-size: Theme.font-size;
             min-width: 0px;
-            preferred-width: root.narrow ? 0px : max(138px, Theme.font-size * 8);
+            preferred-width: root.narrow ? 0px : root.label-width;
             wrap: word-wrap; vertical-alignment: center;
         }
         // On the centre of a caption that wraps beside it.
@@ -194,6 +195,7 @@ export component OptionsBody inherits Rectangle {
     in-out property <bool> quick-search-filter;
     in-out property <bool> show-system-folders: true;
     in-out property <bool> keep-replaced-files: false;
+    in property <int> drop-confirmation-index: 1;
     in-out property <bool> sizes-in-bytes;
     in-out property <bool> remember-command-history;
     in property <int> disk-io-concurrency-index;
@@ -214,6 +216,7 @@ export component OptionsBody inherits Rectangle {
     callback remember-command-history-changed(bool);
     callback show-system-folders-changed(bool);
     callback keep-replaced-files-changed(bool);
+    callback drop-confirmation-changed(int);
     callback disk-io-concurrency-changed(bool, int);
     callback glyph-fitting-changed(int);
     callback scroll-glide-changed(int);
@@ -230,6 +233,14 @@ export component OptionsBody inherits Rectangle {
     private property <bool> compact: root.height < 350px;
     private property <length> page-scrollbar-room: root.compact ? 4px : FluentScrollMetrics.overlay-size;
     private property <bool> narrow: root.width < max(700px, Theme.font-size * 34);
+    // Align the General pickers on the longer caption, measured in the user's font.
+    drop-caption := Text {
+        visible: false; text: "Ask before copying or moving"; font-size: Theme.font-size;
+    }
+    drop-condition := Text {
+        visible: false; text: "For moves to another drive or network folder"; font-size: Theme.font-size;
+    }
+    private property <length> general-label-width: max(138px, ceil(drop-caption.preferred-width / 1px) * 1px);
     private property <bool> header-topic: root.compact && root.narrow;
     // Pages that fit their lists to the shown height get room for a few rows at least:
     // in the smallest windows the page scrolls instead of squeezing its lists, and
@@ -548,6 +559,7 @@ export component OptionsBody inherits Rectangle {
                 OptionPicker {
                     narrow: root.narrow;
                     label: "Disk I/O concurrency";
+                    label-width: root.general-label-width;
                     model: ["Automatic (4)", "Manual: 1", "Manual: 2", "Manual: 3", "Manual: 4",
                         "Manual: 5", "Manual: 6", "Manual: 7", "Manual: 8", "Manual: 9",
                         "Manual: 10", "Manual: 11", "Manual: 12", "Manual: 13", "Manual: 14",
@@ -564,6 +576,19 @@ export component OptionsBody inherits Rectangle {
                     checked <=> root.keep-replaced-files; min-height: Theme.control-height;
                     toggled => { root.keep-replaced-files-changed(self.checked); }
                     hint: "When you replace a file, keep the original in a private recovery folder where supported. Turning this off leaves existing recovery folders untouched.";
+                }
+                OptionsRule { }
+                Text { text: "Drag and drop"; color: Theme.strong-text; font-size: Theme.font-size; font-weight: 600; }
+                OptionPicker {
+                    // Allow for the column gap, picker padding and arrow before stacking.
+                    narrow: content.visible-width < root.general-label-width + 12px
+                        + drop-condition.preferred-width + Theme.control-height + 20px;
+                    label: drop-caption.text;
+                    label-width: root.general-label-width;
+                    model: ["Never", drop-condition.text, "Always"];
+                    current-index: root.drop-confirmation-index;
+                    hint: "Review the destination and options before the transfer starts. The default also asks if the drive is unknown. Progress still appears automatically and overwrite prompts are unchanged.";
+                    selected(index) => { root.drop-confirmation-changed(index); }
                 }
                 OptionsRule { }
                 Text { text: "Command line"; color: Theme.strong-text; font-size: Theme.font-size; font-weight: 600; }

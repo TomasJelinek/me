@@ -29,10 +29,16 @@ impl Archive {
             let metadata = raw.get_metadata();
             // A ZIP may carry only DOS attributes; a zero POSIX field is absent
             // unless the producer marked the record as Unix.
-            let unix_mode = (metadata.external_attributes >> 16 != 0
-                || metadata.system == zip::System::Unix)
-                .then(|| mode.map(|mode| (mode & 0o777) as u16))
-                .flatten();
+            let recorded = metadata.external_attributes >> 16;
+            let unix_mode = if metadata.system == zip::System::Unix {
+                // zip's unix_mode() drops special bits. Keep the recorded bits
+                // until set_unix_mode masks them for the final member kind.
+                mode.map(|_| recorded)
+            } else if recorded != 0 {
+                mode
+            } else {
+                None
+            };
             let windows = (metadata.external_attributes & 0xffff != 0
                 || metadata.system == zip::System::Dos)
                 .then_some(metadata.external_attributes & 0xffff);
@@ -41,7 +47,7 @@ impl Archive {
             let encryption = encryption(raw.encrypted(), strong, aes);
             // The real method: the AES extra field replaces method 99 with it.
             let method = compression_name(raw.compression());
-            let reason = if kind != Kind::File {
+            let reason = if !matches!(kind, Kind::File | Kind::Link) {
                 Reason::None
             } else if merged {
                 Reason::AmbiguousName
@@ -65,12 +71,12 @@ impl Archive {
                 continue;
             };
             member.modified = modified;
-            member.attributes = midnight_filesystem_api::Attributes { unix_mode, windows };
-            let (readable, kind) = (member.readable, member.kind);
-            if readable {
+            member.set_unix_mode(unix_mode);
+            member.attributes.windows = windows;
+            if member.readable || member.index_symlink(size) {
                 let id = self.indexed_size(size)?;
                 self.zip_members.push((id, index));
-            } else if kind == Kind::File && !merged {
+            } else if member.kind == Kind::File && !merged {
                 // Merged records leave one entry standing for several sizes.
                 self.declared_size(size);
             }

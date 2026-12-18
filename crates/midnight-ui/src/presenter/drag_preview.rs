@@ -3,6 +3,7 @@ use super::*;
 
 #[derive(Default)]
 pub(crate) struct State {
+    archive_allowed: bool,
     revision: u64,
     pending: Option<Pending>,
 }
@@ -71,6 +72,7 @@ fn same_destination(left: &InternalDropDestination, right: &InternalDropDestinat
 
 impl Presenter {
     pub(crate) fn cancel_drag_preview(&mut self) {
+        self.drag_drop.preview.archive_allowed = false;
         if let Some(pending) = self.drag_drop.preview.pending.as_mut() {
             pending.request.cancel.cancel();
             pending.retire_requested = true;
@@ -115,6 +117,16 @@ impl Presenter {
             self.cancel_drag_preview();
             return;
         };
+        let id = DragId(gesture.id);
+        if self.archive_drag(id).is_some() {
+            self.drag_drop.preview.archive_allowed = self
+                .archive_drop_folder(id, Some(&destination), intent)
+                .is_some();
+            if matches!(destination, InternalDropDestination::TreeOccurrence { .. }) {
+                self.retired.push(Box::new(destination));
+            }
+            return;
+        }
         let same = self
             .drag_drop
             .preview
@@ -182,6 +194,9 @@ impl Presenter {
     }
 
     pub(crate) fn drag_preview_status(&self) -> Status {
+        if self.drag_drop.preview.archive_allowed {
+            return Status::Allowed(TransferIntent::Copy);
+        }
         match self.drag_drop.preview.pending.as_ref() {
             Some(pending) if pending.retire_requested => Status::Rejected,
             Some(pending) if !pending.completed => Status::Pending,

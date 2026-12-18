@@ -10,11 +10,13 @@ pub struct FindFeedOptions {
     pub sort: FindSortSpec,
     pub filter: PanelFilter,
     pub show_hidden: bool,
+    pub query: String,
+    pub filter_matches: bool,
 }
 
 /// Two coalescing backend slots (one per pane) project at most the Find result
 /// budget. All arrays are immutable snapshots; matching, indexing and sorting
-/// execute on the worker. Row identities and paths remain unchanged.
+/// execute on the worker. Surviving rows keep their IDs across refresh and rename.
 #[derive(Clone, Debug)]
 pub struct FindFeedProjectionRequest {
     pub id: u64,
@@ -26,6 +28,11 @@ pub struct FindFeedProjectionRequest {
     pub selected: Arc<Vec<bool>>,
     pub cursor: Option<EntryId>,
     pub options: FindFeedOptions,
+    /// Re-read all original paths, including results hidden by the current filter.
+    pub refresh: bool,
+    /// One completed native rename. Both paths are absolute siblings and any
+    /// captured descendants of the old path follow it to the new path.
+    pub renamed: Option<(PathBuf, PathBuf)>,
     /// Applies only to members of `visible`; never to filtered-out source rows.
     pub mask: Option<Arc<MaskSelection>>,
     /// At most 64 completed mutation batches (100,000 paths in total); a removed directory also removes
@@ -46,6 +53,8 @@ pub struct FindFeedProjection {
     pub selected_count: usize,
     pub selected_bytes: u64,
     pub cursor: usize,
+    /// Sorted pairs of displayed row and grapheme-safe display prefix end.
+    pub matches: Arc<[(usize, usize)]>,
 }
 
 #[derive(Clone, Copy, Debug)]

@@ -5,9 +5,9 @@ Each operation can open one owned, modeless window identified by its exact job I
 and window session. Multiple operations may have visible windows at once.
 The Jobs window is a session ledger; Open displays a selected operation's progress
 or retained diagnostics. It does not mix an active transfer with previous jobs.
-Drag-and-drop transfers open progress on request from Jobs. Their result appears in
-a three-second floating message when their progress window is closed. Any decision
-still opens its prompt, owned by the main window if progress is closed.
+Drag-and-drop transfers follow the same automatic window rules as F5 and F6.
+If no progress window is open when a drop finishes, a three-second floating
+message reports the result. The main window owns any decision prompt in that case.
 
 ## Lifetime and controls
 

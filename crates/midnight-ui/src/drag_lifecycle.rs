@@ -7,6 +7,8 @@ pub(crate) struct SourceStamp {
     pub(crate) displayed: u64,
     pub(crate) view: u64,
     pub(crate) tree: Option<midnight_core::TreeViewStamp>,
+    /// Source rows and displayed order of a temporary search folder.
+    pub(crate) feed: Option<(u64, u64)>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -123,6 +125,7 @@ mod tests {
             displayed: 6,
             view: 3,
             tree: None,
+            feed: None,
         }
     }
 
@@ -208,6 +211,10 @@ mod tests {
             },
             SourceStamp {
                 displayed: 8,
+                ..stamp()
+            },
+            SourceStamp {
+                feed: Some((1, 0)),
                 ..stamp()
             },
             SourceStamp { view: 4, ..stamp() },

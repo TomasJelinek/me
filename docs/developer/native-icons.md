@@ -41,6 +41,28 @@ request. The UI keeps one bitmap per icon and edge and gives each place the bitm
 of its edge, else the next larger, else the largest: a placeholder shows at once
 and sharpens when the bitmap of its edge arrives.
 
+## Overwrite dialog
+
+The source and destination cards each reserve a 64 logical pixel square.
+The decision window reports its own scale, so moving it to a different display
+updates the request even when the main window stays put. The two cards need
+80×80 pixels at 125%, 96×96 at 150% and 128×128 at 200%.
+
+The thumbnail pulse sends `Command::SetConflictIcons` for at most two distinct
+type keys. This works with thumbnails disabled and requires no file access.
+The desktop icon worker serves just those keys, independently of listing sizes.
+The dialog uses a sufficiently large cached icon or a bundled vector glyph
+while waiting. A matching reply updates the open cards without resetting the
+alternate name. A thumbnail takes precedence when available. `PreviewFit.icon`
+filters larger images down to the card size and keeps the original thumbnail
+for the hover preview.
+
+On Windows the Shell can supply a smaller bitmap inside a jumbo canvas.
+`IconPixels::source_edge` records the size of the image list used after
+checking for this placeholder. Both cached and newly delivered icons must
+have sufficient source resolution for the card. Otherwise the card uses its
+vector glyph. Listing rows and tiles keep their usual fallback policy.
+
 ## Thumbnails tiles
 
 A tile keeps its size: at least the thumbnail size plus 60 px wide (the panel's grid

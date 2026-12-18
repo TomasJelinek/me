@@ -1,4 +1,4 @@
-//! Owned link stages. Linux cannot create an anonymous symbolic link, so a link is
+//! Owned link and FIFO stages. Each leaf is
 //! created as `item` in a private, owner-only `.midnight-link-<random>` directory
 //! beneath the destination, read back without following it, and published with a
 //! no-replace rename. A consented replacement moves it into a private
@@ -12,7 +12,8 @@ use midnight_core::{
     TransferLinkRepresentation, TransferLinkStageError, TransferRecovery,
 };
 use recovery::{Displaced, Revision, StageRemovalError, open_target};
-use rustix::fs::{RenameFlags, readlinkat, renameat_with, symlinkat, unlinkat};
+use rustix::fs::{RenameFlags, mkfifoat, readlinkat, renameat_with, symlinkat, unlinkat};
+use std::os::unix::fs::FileTypeExt;
 
 /// The staged link's name inside its private directory, and a displaced entry's
 /// name inside a recovery directory.
@@ -29,13 +30,16 @@ impl Directory {
         cancel: &Cancellation,
     ) -> Result<(), FsError> {
         checked(cancel, &self.path)?;
+        if representation.linux_fifo_mode().is_some() {
+            return self.revalidate(cancel);
+        }
         if representation.kind() != TransferLinkKind::LinuxSymbolicLink
             || representation.format() != TransferLinkFormat::LinuxSymlinkBytes
             || representation.linux_target().is_none()
         {
             return Err(unsupported(
                 &self.path,
-                "Linux recreates only Linux symbolic links",
+                "Linux recreates only Linux symbolic links and named pipes",
             ));
         }
         // Refused before anything is created: the destination says why.
@@ -55,14 +59,8 @@ impl Directory {
         representation: &TransferLinkRepresentation,
         cancel: &Cancellation,
     ) -> Result<Box<dyn StagedTransferLink>, TransferLinkStageError> {
-        let Some(target) = representation.linux_target() else {
-            return Err(TransferLinkStageError {
-                error: unsupported(&self.path, "Linux recreates only Linux symbolic links"),
-                stage: None,
-            });
-        };
         let created = namespace::change(cancel, |mut change| {
-            Ok(self.create_link_stage_in(target, cancel, &mut change))
+            Ok(self.create_link_stage_in(representation, cancel, &mut change))
         });
         match created {
             Err(error) => Err(TransferLinkStageError { error, stage: None }),
@@ -77,11 +75,13 @@ impl Directory {
     /// On failure, the stage is returned when something remains to clean up.
     fn create_link_stage_in(
         &self,
-        target: &[u8],
+        representation: &TransferLinkRepresentation,
         cancel: &Cancellation,
         change: &mut namespace::Change<'_>,
     ) -> Result<LinkStage, (FsError, Option<Box<LinkStage>>)> {
-        self.revalidate(cancel).map_err(|error| (error, None))?;
+        self.admit_link_representation(representation, cancel)
+            .map_err(|error| (error, None))?;
+        let fifo_mode = representation.linux_fifo_mode().map(published_mode);
         let stage = recovery::create_named_directory(self, cancel, ".midnight-link-", change)
             .map_err(|error| (error, None))?;
         let path = stage.path.join(ITEM);
@@ -90,7 +90,18 @@ impl Directory {
             .and_then(|()| stage.namespace_announce(item(), change, cancel))
             .and_then(|()| checked(cancel, &path))
             .and_then(|()| {
-                symlinkat(target, &*stage.file, ITEM).map_err(|failure| match failure {
+                let result = if let Some(mode) = fifo_mode {
+                    mkfifoat(&*stage.file, ITEM, Mode::from_raw_mode(mode))
+                } else if let Some(target) = representation.linux_target() {
+                    symlinkat(target, &*stage.file, ITEM)
+                } else {
+                    return Err(unsupported(&path, "The entry has no Linux representation"));
+                };
+                result.map_err(|failure| match failure {
+                    rustix::io::Errno::PERM | rustix::io::Errno::OPNOTSUPP if fifo_mode.is_some() => unsupported(
+                        &path,
+                        "This filesystem cannot create a named pipe here. Choose a Linux filesystem or skip this entry.",
+                    ),
                     rustix::io::Errno::PERM | rustix::io::Errno::OPNOTSUPP => unsupported(
                         &path,
                         "This filesystem cannot store symbolic links, so the link cannot be \
@@ -101,17 +112,18 @@ impl Directory {
             });
         if let Err(failure) = created {
             // Nothing was created in the stage this turn made; remove it in this turn.
-            let mut owned = LinkStage::new(self.clone(), stage);
+            let mut owned = LinkStage::new(self.clone(), stage, fifo_mode);
             return Err(match owned.remove_stage(change) {
                 Ok(()) => (failure, None),
                 Err(cleanup) => (with_cleanup(failure, &cleanup), Some(Box::new(owned))),
             });
         }
         stage.namespace_changed(item());
-        let mut owned = LinkStage::new(self.clone(), stage);
+        let mut owned = LinkStage::new(self.clone(), stage, fifo_mode);
         match owned.staged_identity() {
-            Ok(identity) => {
+            Ok((identity, pin)) => {
                 owned.link = Some(identity);
+                owned.pin = Some(pin);
                 Ok(owned)
             }
             // A link exists that cannot be identified: cleanup authority only.
@@ -150,6 +162,9 @@ struct LinkStage {
     stage: Option<Directory>,
     /// The created link's identity; None when it could not be read.
     link: Option<TransferIdentity>,
+    /// Keep the inode alive through publication and cleanup so it cannot be reused.
+    pin: Option<File>,
+    fifo_mode: Option<u32>,
     location: Location,
     published: Option<OsString>,
     replacement: Option<LinkReplacement>,
@@ -162,11 +177,13 @@ struct LinkStage {
 }
 
 impl LinkStage {
-    fn new(parent: Directory, stage: Directory) -> Self {
+    fn new(parent: Directory, stage: Directory, fifo_mode: Option<u32>) -> Self {
         Self {
             parent,
             stage: Some(stage),
             link: None,
+            pin: None,
+            fifo_mode,
             location: Location::Staged,
             published: None,
             replacement: None,
@@ -183,16 +200,23 @@ impl LinkStage {
             .ok_or_else(|| invalid(&self.parent.path, "the link stage is no longer available"))
     }
 
-    fn staged_identity(&self) -> Result<TransferIdentity, FsError> {
+    fn matches_kind(&self, metadata: &std::fs::Metadata) -> bool {
+        if self.fifo_mode.is_some() {
+            metadata.file_type().is_fifo()
+        } else {
+            metadata.is_symlink()
+        }
+    }
+
+    fn staged_identity(&self) -> Result<(TransferIdentity, File), FsError> {
         let stage = self.stage_directory()?;
         let path = stage.path.join(ITEM);
-        let metadata = open_target(stage, item())?
-            .metadata()
-            .map_err(|failure| error(&path, failure))?;
-        if !metadata.file_type().is_symlink() {
-            return Err(invalid(&path, "the staged entry is not a link"));
+        let file = open_target(stage, item())?;
+        let metadata = file.metadata().map_err(|failure| error(&path, failure))?;
+        if !self.matches_kind(&metadata) {
+            return Err(invalid(&path, "the staged entry has the wrong type"));
         }
-        Ok(identity_of(&metadata))
+        Ok((identity_of(&metadata), file))
     }
 
     /// Check that `name` in `directory` is still our link with exactly `expected`.
@@ -206,13 +230,19 @@ impl LinkStage {
         let file = open_target(directory, name)?;
         let metadata = file.metadata().map_err(|failure| error(&path, failure))?;
         let identity = identity_of(&metadata);
-        if !metadata.file_type().is_symlink() || Some(identity) != self.link {
+        if !self.matches_kind(&metadata) || Some(identity) != self.link {
             return Err(invalid(&path, "the staged link changed"));
         }
-        if let Some(expected) = expected
-            && read_representation(&file, &path)? != *expected
+        if self
+            .fifo_mode
+            .is_some_and(|mode| metadata.mode() & 0o7777 != mode)
         {
-            return Err(invalid(&path, "the staged link text changed"));
+            return Err(invalid(&path, "the staged named pipe permissions changed"));
+        }
+        if let Some(expected) = expected
+            && read_representation(&file, &metadata, &path)? != *expected
+        {
+            return Err(invalid(&path, "the staged entry changed"));
         }
         Ok(identity)
     }
@@ -242,7 +272,15 @@ impl LinkStage {
         let Some(stage) = self.stage.take() else {
             return Ok(());
         };
-        match self.parent.remove_empty_stage_checked(stage, change) {
+        let removed = if self.location == Location::Published
+            && self.replacement.is_none()
+            && self.parent.copy_dirty.is_some()
+        {
+            self.parent.remove_empty_stage_unsynced(stage, change)
+        } else {
+            self.parent.remove_empty_stage_checked(stage, change)
+        };
+        match removed {
             Ok(()) | Err(StageRemovalError::Unsynced(_)) => Ok(()),
             Err(StageRemovalError::Retained(failure, stage)) => {
                 self.stage = Some(*stage);
@@ -264,6 +302,7 @@ impl LinkStage {
         self.parent.namespace_reserve_file(name, change, cancel)?;
         self.parent.namespace_announce(name, change, cancel)?;
         stage.namespace_announce(item(), change, cancel)?;
+        self.verify_link(&stage, item(), None)?;
         checked(cancel, &path)?;
         renameat_with(
             &*stage.file,
@@ -279,7 +318,11 @@ impl LinkStage {
         stage.namespace_changed(item());
         // The stage's removal certifies its close only if it holds the stage's last handle.
         drop(stage);
-        let synced = self.parent.file.sync_all();
+        let synced = if self.parent.defer_copy_sync() {
+            Ok(())
+        } else {
+            self.parent.file.sync_all()
+        };
         // The empty stage goes in this turn; one that remains is left to cleanup.
         let _ = self.remove_stage(change);
         Ok(match synced {
@@ -323,6 +366,7 @@ impl LinkStage {
         let stage = self.stage_directory()?.clone();
         self.parent.revalidate(cancel)?;
         expected.revalidate(cancel)?;
+        self.verify_link(&stage, item(), None)?;
         let path = self.parent.path.join(name);
         // The name holds the consented file or link until the exchange.
         self.parent
@@ -424,7 +468,7 @@ impl LinkStage {
                     })?;
                     // Remove only our own link: never an unknown or substituted entry.
                     if self.link.is_none()
-                        || !metadata.file_type().is_symlink()
+                        || !self.matches_kind(&metadata)
                         || Some(identity_of(&metadata)) != self.link
                     {
                         self.cleanup_uncertain = true;
@@ -477,15 +521,18 @@ impl StagedTransferLink for LinkStage {
         let path = stage.path.join(ITEM);
         let file = open_target(stage, item())?;
         let metadata = file.metadata().map_err(|failure| error(&path, failure))?;
-        if !metadata.file_type().is_symlink() || Some(identity_of(&metadata)) != self.link {
+        if !self.matches_kind(&metadata) || Some(identity_of(&metadata)) != self.link {
             return Err(invalid(&path, "the staged link changed"));
         }
-        read_representation(&file, &path)
+        read_representation(&file, &metadata, &path)
     }
 
     fn sync(&mut self, cancel: &Cancellation) -> Result<(), FsError> {
         let stage = self.stage_directory()?;
         checked(cancel, &stage.path)?;
+        if self.parent.copy_dirty.is_some() {
+            return Ok(());
+        }
         stage
             .file
             .sync_all()
@@ -596,6 +643,14 @@ impl StagedTransferLink for LinkStage {
                 "the link was already copied to its destination",
             ));
         }
+        if self.parent.copy_dirty.is_some() {
+            let stage = self.stage_directory()?;
+            checked(cancel, &stage.path)?;
+            stage
+                .file
+                .sync_all()
+                .map_err(|failure| error(&stage.path, failure))?;
+        }
         namespace::change(cancel, |mut change| {
             self.replace_in(name, cancel, &mut change)
         })
@@ -612,6 +667,11 @@ impl StagedTransferLink for LinkStage {
                 cleanup_unconfirmed: true,
             });
         }
+        // Successful publication normally removed the stage in its own turn.
+        // An empty change here would refresh every binding the job has retained.
+        if self.stage.is_none() {
+            return Ok(());
+        }
         let result = namespace::change(&Cancellation::default(), |mut change| {
             Ok(self.cleanup_in(&mut change))
         })
@@ -627,7 +687,14 @@ impl StagedTransferLink for LinkStage {
     }
 }
 
-fn read_representation(file: &File, path: &Path) -> Result<TransferLinkRepresentation, FsError> {
+fn read_representation(
+    file: &File,
+    metadata: &std::fs::Metadata,
+    path: &Path,
+) -> Result<TransferLinkRepresentation, FsError> {
+    if metadata.file_type().is_fifo() {
+        return Ok(TransferLinkRepresentation::linux_fifo(metadata.mode()));
+    }
     let target = readlinkat(file, "", Vec::new()).map_err(|failure| error(path, failure.into()))?;
     TransferLinkRepresentation::linux_symbolic_link(target.as_bytes()).map_err(|mut failure| {
         failure.path = path.to_owned();

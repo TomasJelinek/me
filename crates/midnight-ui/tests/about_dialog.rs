@@ -959,14 +959,14 @@ fn library_headings_stay_whole(width: usize, height: usize, font: i32) {
     }
     about.licenses();
     for title in ["Version", "License"] {
-        // Sorted, the caption also shows its arrow.
-        about.click(&format!("Sort by {title}"), AccessibleRole::Button);
-        about.ui.draw();
-        let heading = ui::popup_item(
-            about.window(),
-            &format!("Sort by {title}"),
-            AccessibleRole::Button,
-        );
+        // In a short dialog the entire tab scrolls. A clipped heading's
+        // center can be over Close until the heading is scrolled into view.
+        let label = format!("Sort by {title}");
+        let heading = ui::popup_item(about.window(), &label, AccessibleRole::Button);
+        reveal(&mut about, &heading, bounds(&heading));
+        about.click(&label, AccessibleRole::Button);
+        assert_eq!(sort_state(&about, title), "Ascending");
+        let heading = ui::popup_item(about.window(), &label, AccessibleRole::Button);
         let caption = heading.first_child().expect("the heading's caption");
         let needed = preferred(&caption, Orientation::Horizontal, -1.0);
         let has = caption.geometry().width().min(heading.geometry().width());

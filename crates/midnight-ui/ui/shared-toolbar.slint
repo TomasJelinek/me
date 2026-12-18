@@ -19,6 +19,7 @@ export component SharedToolbar inherits Rectangle {
     in property <bool> can-compare-directories;
     in property <bool> show-custom-commands;
     in property <ActionIcons> action-icons;
+    in property <bool> results-open;
     in property <[NavigationChoiceRow]> back-history;
     in property <[NavigationChoiceRow]> forward-history;
     in property <int> history-revision;
@@ -129,7 +130,8 @@ export component SharedToolbar inherits Rectangle {
             HistoryNavigation {
                 primary-width: root.tool-width; arrow-width: root.arrow-width; control-height: root.control-height;
                 native-icon: root.action-icons.back; icon: FallbackIcons.back;
-                hint: ShortcutHints.hint("Back", "panel.back"); model: root.back-history;
+                return-to-folder: root.results-open;
+                hint: ShortcutHints.hint(root.results-open ? "Back to folder" : "Back", "panel.back"); model: root.back-history;
                 revision: root.history-revision; context: root.context-key; press-context: root.press-context; press-cancelled: root.press-cancelled;
                 step => { root.action(0); root.focus-files(); }
                 selected(identity) => { root.history-choice(false, identity); root.focus-files(); }
@@ -146,7 +148,7 @@ export component SharedToolbar inherits Rectangle {
             }
             NavigationButton { width: root.tool-width; height: root.control-height; context: root.context-key; press-context: root.press-context; press-cancelled: root.press-cancelled; native-icon: root.action-icons.parent; icon: FallbackIcons.parent; hint: ShortcutHints.hint("Parent folder", "panel.parent"); clicked => { root.action(2); root.focus-files(); } }
             NavigationButton { width: root.tool-width; height: root.control-height; context: root.context-key; press-context: root.press-context; press-cancelled: root.press-cancelled; native-icon: root.action-icons.refresh; icon: FallbackIcons.refresh; accessible-label: "Refresh everything"; hint: ShortcutHints.hint("Refresh everything", "panel.refresh") + "\nRead both panels again, with their free space, and the drive list."; clicked => { root.action(3); root.focus-files(); } }
-            NavigationButton { width: root.tool-width; height: root.control-height; context: root.context-key; press-context: root.press-context; press-cancelled: root.press-cancelled; native-icon: root.action-icons.new-file; icon: FallbackIcons.new-file; hint: ShortcutHints.hint("New empty file", "files.create-file"); enabled: root.native-filesystem; clicked => { root.mutation(4); root.focus-files(); } }
+            NavigationButton { width: root.tool-width; height: root.control-height; context: root.context-key; press-context: root.press-context; press-cancelled: root.press-cancelled; native-icon: root.action-icons.new-file; icon: FallbackIcons.new-file; hint: ShortcutHints.hint("New empty file", "files.create-file"); enabled: root.native-filesystem && !root.results-open; clicked => { root.mutation(4); root.focus-files(); } }
             NavigationButton { width: root.tool-width; height: root.control-height; context: root.context-key; press-context: root.press-context; press-cancelled: root.press-cancelled; icon: FallbackIcons.attributes; hint: ShortcutHints.hint("Attributes, times and case", "files.attributes"); enabled: root.native-filesystem && root.can-target-selection; clicked => { root.attributes(); } }
             NavigationButton { width: root.tool-width; height: root.control-height; context: root.context-key; press-context: root.press-context; press-cancelled: root.press-cancelled; native-icon: root.action-icons.find; icon: FallbackIcons.find; hint: ShortcutHints.hint("Find files and text", "files.find"); enabled: root.native-filesystem; clicked => { root.find-files(); } }
             NavigationButton {

@@ -1,4 +1,4 @@
-//! Protocol 4 passwords over the real wire codec: scripted worker replies.
+//! Archive passwords over the real wire codec with scripted worker replies.
 use super::*;
 use midnight_plugin_host::{ContentSource, Error};
 use std::io::{Seek, SeekFrom};
@@ -301,6 +301,46 @@ fn listings_carry_the_reasons_and_encryption_of_protocol_four_nodes() {
     );
     assert!(nodes[1].unreadable_reason().contains("Implode"));
     assert!(nodes[2].access.contains_encrypted && nodes[2].needs_password());
+}
+
+#[test]
+fn only_the_symbolic_target_of_an_encrypted_link_needs_the_password() {
+    use midnight_core::ArchiveUnreadable;
+    let node = |id, kind| api::Node {
+        id,
+        parent: 1,
+        name: format!("n{id}").into_bytes(),
+        display: format!("n{id}"),
+        kind,
+        size: Some(4),
+        readable: false,
+        modified: None,
+        encryption: api::Encryption::Aes256,
+        attributes: Default::default(),
+        contains_encrypted: false,
+        unreadable: Some(api::Unreadable::Link),
+    };
+    let fixture = Fixture::new(
+        Protocol::V6,
+        vec![Message::Entries {
+            request: 1,
+            entries: vec![node(2, api::Kind::SymbolicLink), node(3, api::Kind::Link)],
+            more: false,
+        }],
+    );
+    let nodes = fixture.mount.list(1, &Cancellation::default()).unwrap();
+    assert_eq!(
+        nodes[0].access.unreadable,
+        Some(ArchiveUnreadable::SymbolicLink)
+    );
+    assert!(nodes[0].needs_password());
+    assert_eq!(nodes[1].access.unreadable, Some(ArchiveUnreadable::Link));
+    assert!(!nodes[1].needs_password());
+    for node in nodes {
+        assert_eq!(node.kind, EntryKind::Symlink);
+        assert!(!node.readable);
+        assert!(node.unreadable_reason().contains("links are not opened"));
+    }
 }
 
 /// An unlock or a listing that waits for the channel while another exchange of the mount

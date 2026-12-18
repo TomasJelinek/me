@@ -30,7 +30,14 @@ impl Origin {
 pub(super) const LOCAL_DESELECTION: usize = 4096;
 
 /// Freeze the panel contexts at the gesture, before delayed drag admission.
-pub(super) struct CapturedOrigins([Origin; 2]);
+pub(super) struct CapturedOrigins([CopyOrigin; 2]);
+
+enum CopyOrigin {
+    Listing(Origin),
+    /// Temporary search folders survive re-sorts and worker refreshes. A
+    /// replacement in the same native directory has a different identity.
+    Feed(u64),
+}
 
 #[derive(Clone, PartialEq, Eq, Hash)]
 enum Item {
@@ -51,7 +58,7 @@ struct Pending {
 }
 #[derive(Default)]
 pub(super) struct CopySelections {
-    origins: HashMap<OperationId, [Origin; 2]>,
+    origins: HashMap<OperationId, [CopyOrigin; 2]>,
     pending: [Option<Pending>; 2],
 }
 impl CopySelections {
@@ -72,7 +79,12 @@ impl CopySelections {
 
 impl Presenter {
     pub(super) fn capture_copy_origins(&self) -> CapturedOrigins {
-        CapturedOrigins(self.panes.each_ref().map(Origin::of))
+        CapturedOrigins(
+            [PaneId::Left, PaneId::Right].map(|pane| match self.feed(pane) {
+                Some(feed) => CopyOrigin::Feed(feed.session_id),
+                None => CopyOrigin::Listing(Origin::of(&self.panes[pane.index()])),
+            }),
+        )
     }
 
     pub(super) fn track_captured_copy_selection(
@@ -94,14 +106,21 @@ impl Presenter {
         id: OperationId,
         sources: Vec<CompletedCopySource>,
     ) {
-        let Some(origins) = self.copies.selection.origins.get(&id) else {
-            return;
-        };
         for pane in [PaneId::Left, PaneId::Right] {
             let slot = pane.index();
+            let Some(origins) = self.copies.selection.origins.get(&id) else {
+                return;
+            };
+            let captured = match &origins[slot] {
+                CopyOrigin::Feed(session) => {
+                    self.deselect_copied_results(pane, *session, &sources);
+                    continue;
+                }
+                CopyOrigin::Listing(origin) => origin,
+            };
             let p = &self.panes[slot];
             let origin = Origin::of(p);
-            if origin != origins[slot] {
+            if &origin != captured || self.feed(pane).is_some() {
                 continue;
             }
             let items: Vec<Item> = sources
@@ -155,8 +174,51 @@ impl Presenter {
         }
     }
 
-    pub(super) fn forget_copy_selection(&mut self, id: OperationId) {
-        self.copies.selection.origins.remove(&id);
+    fn deselect_copied_results(
+        &mut self,
+        pane: PaneId,
+        session: u64,
+        sources: &[CompletedCopySource],
+    ) {
+        let Some(feed) = self
+            .feed_mut(pane)
+            .filter(|feed| feed.session_id == session)
+        else {
+            return;
+        };
+        let before = feed.selected_count;
+        for source in sources {
+            if let CompletedCopySource::Native(path) = source
+                && let Some(id) = feed.index.by_path.get(path)
+                && let Some(&row) = feed.index.by_id.get(id)
+            {
+                feed.set_mark(row, false);
+            }
+        }
+        if feed.selected_count != before {
+            // Copy completion can race with a new mask. Reapply the mask to the
+            // remaining marks just as we would reapply a pending sort.
+            feed.rebase_selection();
+        }
+    }
+
+    pub(super) fn finish_copy_selection(&mut self, progress: &CopyProgress) {
+        let Some(origins) = self.copies.selection.origins.remove(&progress.id) else {
+            return;
+        };
+        // Refresh once after Move, including a partial job. Only the worker
+        // can tell which paths remain, including descendants hidden by filters.
+        if progress.intent == TransferIntent::Move {
+            for (pane, origin) in [PaneId::Left, PaneId::Right].into_iter().zip(origins) {
+                if let CopyOrigin::Feed(session) = origin
+                    && self
+                        .feed(pane)
+                        .is_some_and(|feed| feed.session_id == session)
+                {
+                    self.refresh_feed(pane);
+                }
+            }
+        }
     }
 
     pub(super) fn copy_selection_result(
@@ -258,7 +320,7 @@ impl Presenter {
                 continue;
             };
             let p = &self.panes[slot];
-            if pending.origin != Origin::of(p) {
+            if self.feed(pane).is_some() || pending.origin != Origin::of(p) {
                 self.retired.push(Box::new(pending));
                 continue;
             }
@@ -370,6 +432,7 @@ mod tests {
         let mut p = Presenter::new(root.clone(), root.clone());
         p.apply_with_sender(
             Event::DragDrop(DragDropEvent::DropAccepted {
+                confirm_move: false,
                 drag: None,
                 intent: TransferIntent::Copy,
                 verification: None,

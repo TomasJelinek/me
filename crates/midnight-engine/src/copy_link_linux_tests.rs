@@ -453,3 +453,56 @@ fn moving_a_link_onto_an_existing_file_can_replace_it() {
     assert_eq!(done.recovery_count, 1, "{done:?}");
     assert_eq!(fs::read(&done.recovery_paths[0]).unwrap(), b"existing");
 }
+
+#[tokio::test]
+async fn paste_preserves_selected_and_nested_links_without_reading_targets() {
+    let (_temp, parent) = protected_fixture();
+    let links = links_fixture(&parent);
+    let destination = new_folder(parent.join("destination"));
+    symlink("missing", parent.join("dangling")).unwrap();
+    let paths = [parent.join("dangling"), links.clone()];
+    let command = Command::EnqueueCopy(request(1, &paths, &destination));
+    let input = CopyInput::from_command(command).expect("native paste");
+    let mut h = Harness::native();
+    h.controller.enqueue_input(input).await;
+    let done = h.terminal(1).await;
+    h.close().await;
+    assert_eq!(done.state, CopyOperationState::Completed, "{done:?}");
+    assert_eq!(done.completed_roots, 2);
+    assert_eq!(tree(&destination.join("links")), tree(&links));
+    assert_eq!(
+        fs::read_link(destination.join("dangling")).unwrap(),
+        Path::new("missing")
+    );
+}
+
+#[test]
+fn named_pipe_is_a_leaf_for_both_copy_policies_and_move() {
+    use std::os::unix::fs::{FileTypeExt, MetadataExt};
+    for (moving, policy) in [
+        (false, CopyLinkPolicy::Preserve),
+        (false, CopyLinkPolicy::FollowLinks),
+        (true, CopyLinkPolicy::Preserve),
+    ] {
+        let (_temp, parent) = protected_fixture();
+        let pipe = parent.join("events");
+        assert!(
+            std::process::Command::new("mkfifo")
+                .arg(&pipe)
+                .status()
+                .unwrap()
+                .success()
+        );
+        let original = fs::symlink_metadata(&pipe).unwrap();
+        let destination = new_folder(parent.join("destination"));
+        let mut transfer = job(std::slice::from_ref(&pipe), &destination, moving, policy);
+        run(&mut transfer);
+        let done = transfer.finish();
+        assert_eq!(done.state, CopyOperationState::Completed, "{done:?}");
+        assert_eq!((done.completed_roots, done.skipped, done.failed), (1, 0, 0));
+        let copied = fs::symlink_metadata(destination.join("events")).unwrap();
+        assert!(copied.file_type().is_fifo());
+        assert_eq!(original.ino() == copied.ino(), moving);
+        assert_eq!(pipe.exists(), !moving);
+    }
+}

@@ -337,14 +337,7 @@ macro_rules! copy_family {
                         match transfer {
                             $(Command::$variant($request) => {
                                 let mut input: Self = $input;
-                                if mask {
-                                    // A mask that is not text never matches: `validate`
-                                    // refuses the empty one.
-                                    input.name_mask =
-                                        Some(name.into_string().unwrap_or_default());
-                                } else {
-                                    input.target_name = Some(name);
-                                }
+                                input.set_name(name, mask);
                                 Ok(input)
                             })+
                             transfer => Err(Command::EnqueueTransferAs(Box::new(
@@ -359,7 +352,7 @@ macro_rules! copy_family {
     };
 }
 copy_family! {
-    EnqueueCopy(request) => request.id, request.into();
+    EnqueueCopy(request) => request.id, Self::paste(request);
     EnqueueSelectedCopy(request) => request.id, request.into();
     EnqueueMove(request) => request.id, Self::move_paths(request);
     EnqueueSelectedMove(request) => request.id, Self::move_selection(request);
@@ -371,6 +364,53 @@ copy_family! {
 }
 
 impl CopyInput {
+    fn set_name(&mut self, name: OsString, mask: bool) {
+        if mask {
+            // Validate refuses an empty mask, including a non-text one.
+            self.name_mask = Some(name.into_string().unwrap_or_default());
+        } else {
+            self.target_name = Some(name);
+        }
+    }
+
+    pub(super) fn from_drop(
+        files: FileClipboard,
+        intent: TransferIntent,
+        links: CopyLinkPolicy,
+        options: DropTransferOptions,
+    ) -> Self {
+        let mut input = Self::metadata(MetadataTransferRequest {
+            input: MetadataTransferInput::Paths(CopyRequest {
+                id: options.id,
+                clipboard: files,
+                destination: options.destination,
+                verification: options.verification,
+                start_policy: options.start_policy,
+            }),
+            intent,
+            metadata: options.metadata,
+            extras: options.extras,
+        });
+        // An external source supplied only paths. Even an explicit dialog choice
+        // cannot give those paths permission to follow links.
+        input.links = match links {
+            CopyLinkPolicy::Reject => CopyLinkPolicy::Reject,
+            _ => options.links.unwrap_or(links),
+        };
+        if let Some((name, mask)) = options.name {
+            input.set_name(name, mask);
+        }
+        input
+    }
+
+    /// Ctrl+V carries names, never permission to follow a link.
+    fn paste(request: CopyRequest) -> Self {
+        Self {
+            links: CopyLinkPolicy::Preserve,
+            ..Self::from(request)
+        }
+    }
+
     pub(super) fn initialize_captured_intent(&mut self) {
         if let Sources::Captured(sources) = &self.sources {
             self.intent = sources.intent();

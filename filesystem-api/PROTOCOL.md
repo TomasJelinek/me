@@ -235,3 +235,21 @@ an unknown value. Protocols 1–4 omit these fields and decode them as absent.
 Workers leave attributes absent for synthetic folders. The destination applies
 only the attributes its platform supports. All request and staging rules are
 unchanged.
+
+# Protocol 6 symbolic link targets (API 0.7)
+
+A worker that declares `protocol = 6` uses the protocol 5 layout and adds node kind
+5 (`SymbolicLink`). Earlier versions reject this kind. Its size must give the exact
+length of the recorded target in bytes, from 1 to 4095 inclusive. Its readable flag
+must be false and its unreadable reason must be 3 (link). Hard links and links
+without an available symbolic target retain kind 3 (`Link`).
+
+Protocol 6 also admits the set-group-ID bit (02000) in a directory's POSIX
+mode, for group inheritance. All other kinds remain limited to 0777.
+The host applies this bit only to new directories during extraction.
+
+For a `SymbolicLink` ID, a `Read` stages the raw target bytes through the usual
+verified `ContentReady` exchange. Neither side follows the link. The host may
+request these bytes to recreate the link during copy-out. It checks the staged
+length against the listing and validates the untrusted target before creating
+the link. The member remains unavailable for ordinary file reads and viewing.

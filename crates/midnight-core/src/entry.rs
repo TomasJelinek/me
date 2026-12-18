@@ -19,6 +19,22 @@ pub enum EntryKind {
     Other,
 }
 
+impl EntryKind {
+    /// File type text shared by directory entries and captured search results.
+    pub fn file_type_label(self, extension: Option<&OsStr>) -> String {
+        match self {
+            EntryKind::Directory => "Folder".into(),
+            EntryKind::DirectoryLink => "Folder link".into(),
+            EntryKind::Symlink => "Symbolic link".into(),
+            EntryKind::File => match extension.filter(|suffix| !suffix.is_empty()) {
+                Some(suffix) => format!("{} file", suffix.to_string_lossy().to_uppercase()),
+                None => "File".into(),
+            },
+            EntryKind::Other => "Special file".into(),
+        }
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct EntryMetadata {
     pub size: Option<u64>,
@@ -31,6 +47,17 @@ pub struct EntryMetadata {
     pub native_attributes: Option<u32>,
     /// POSIX file type and permission bits, including setuid/setgid/sticky bits.
     pub unix_mode: Option<u32>,
+}
+
+impl EntryMetadata {
+    /// Sort key for the Attributes column of a captured native result.
+    pub fn attribute_bits(&self) -> Option<(u32, u32)> {
+        attribute_bits(self.native_attributes, self.unix_mode)
+    }
+}
+
+fn attribute_bits(attributes: Option<u32>, mode: Option<u32>) -> Option<(u32, u32)> {
+    (attributes.is_some() || mode.is_some()).then(|| (attributes.unwrap_or(0), mode.unwrap_or(0)))
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -238,19 +265,7 @@ impl Entry {
     /// The File type column's text: "Folder", "Folder link", "Symbolic link", "Special
     /// file", "File", or the extension in capitals and " file" ("TXT file").
     pub fn file_type_label(&self) -> String {
-        match self.kind {
-            EntryKind::Directory => "Folder".into(),
-            EntryKind::DirectoryLink => "Folder link".into(),
-            EntryKind::Symlink => "Symbolic link".into(),
-            EntryKind::File => match self
-                .filename_extension()
-                .filter(|suffix| !suffix.is_empty())
-            {
-                Some(suffix) => format!("{} file", suffix.to_string_lossy().to_uppercase()),
-                None => "File".into(),
-            },
-            EntryKind::Other => "Special file".into(),
-        }
+        self.kind.file_type_label(self.filename_extension())
     }
 
     /// What a creation-time or link-target sort compares, once read (`set_sort_facts`).
@@ -276,8 +291,7 @@ impl Entry {
             Some(node) => (node.windows_attributes, node.unix_mode),
             None => (self.metadata.native_attributes, self.metadata.unix_mode),
         };
-        (attributes.is_some() || mode.is_some())
-            .then(|| (attributes.unwrap_or(0), mode.unwrap_or(0)))
+        attribute_bits(attributes, mode)
     }
 
     /// Accepts an owned or already boxed discovery node.

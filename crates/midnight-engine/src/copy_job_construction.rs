@@ -265,10 +265,11 @@ impl Job {
         let mut identities = HashSet::new();
         for source in &roots {
             source.revalidate(&cancel)?;
-            if !matches!(
-                source.entry().item.kind,
-                EntryKind::File | EntryKind::Directory
-            ) && !(links.recreates_links() && link_job::is_link_kind(source.entry().item.kind))
+            let kind = source.entry().item.kind;
+            // A captured archive link, like one from a panel, fails at its own turn.
+            if !matches!(kind, EntryKind::File | EntryKind::Directory)
+                && !(kind == EntryKind::Symlink && source.virtual_identity().is_some())
+                && !(links.recreates_links() && link_job::is_leaf_kind(kind))
             {
                 return Err(error(
                     &path,
@@ -425,7 +426,8 @@ impl Job {
             committed: None,
             warning: None,
             archive_publication: None,
-            archive_lookahead: None,
+            copy_sync: None,
+            archive_lookahead: Default::default(),
             preserve: false,
             extras: TransferExtras::default(),
             uncarried_all: false,

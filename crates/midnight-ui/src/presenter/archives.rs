@@ -368,6 +368,9 @@ impl Presenter {
             }
             return false;
         }
+        if mode == Reload::Navigate && self.feed(pane).is_some() {
+            self.feed_close(pane);
+        }
         if opens_session {
             self.replacement_sent(pane);
         }
@@ -950,6 +953,9 @@ impl Presenter {
         true
     }
     pub(crate) fn native_action_allowed(&mut self, pane: PaneId) -> bool {
+        if self.feed_refuses(pane, "A folder destination") {
+            return false;
+        }
         if self.panes[pane.index()].native_capabilities() {
             return true;
         }
@@ -964,6 +970,10 @@ impl Presenter {
         pane: PaneId,
         send: &dyn Fn(Command) -> bool,
     ) -> bool {
+        if self.refresh_feed(pane) {
+            self.flush_feed_projections(send);
+            return true;
+        }
         if self.panes[pane.index()].network_pending.is_some() {
             let Some(action) = self.panes[pane.index()].pending_network_browse() else {
                 return false;

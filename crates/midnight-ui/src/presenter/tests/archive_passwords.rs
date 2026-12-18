@@ -511,3 +511,27 @@ fn the_status_line_marks_encrypted_members_and_names_why_one_cannot_be_read() {
         "old.bin is compressed with Implode, which the archive plugin cannot decompress."
     );
 }
+
+#[test]
+fn archive_parent_drop_asks_for_the_dragged_folder_and_keeps_its_destination() {
+    let (mut p, _) = share();
+    let pane = PaneId::Left;
+    let folder = p.panes[0].entry_by_id(EntryId(2)).unwrap();
+    let identity = p.panes[0].row_identity(folder);
+    // Only the plain text file is marked. The dragged folder needs a password.
+    p.panes[0].archive.as_mut().unwrap().selected = Arc::new([EntryId(4)].into());
+    let send = |_| panic!("password before extraction");
+    assert!(p.begin_file_drag(pane, 1, &identity, &send));
+    let target = p.preview_internal_drag_target(pane, Some((0, "")));
+    p.release_file_drag(target, InternalDropIntent::Auto, &send);
+    assert!(p.archive_password.open);
+    assert!(p.copies.draft.is_none());
+    p.cancel_archive_password();
+    let draft = p.copies.draft.as_ref().unwrap();
+    assert_eq!(draft.destination, test_root());
+    let crate::presenter::copy_dialog::CopyDraftInput::Archive(request) = &draft.input else {
+        panic!("archive draft")
+    };
+    assert!(request.selected.is_empty());
+    assert_eq!(request.fallback, Some(EntryId(2)));
+}

@@ -6,6 +6,7 @@ pub(crate) enum FileAction {
     View(bool),
     Edit,
     Open,
+    Delete(DeleteMode),
 }
 pub(super) struct PendingFile {
     request: FindValidationRequest,
@@ -38,6 +39,9 @@ impl Presenter {
         else {
             return false;
         };
+        if let FileAction::Delete(mode) = action {
+            return self.delete_find_results(id, found.id, mode, send);
+        }
         if found.entry.kind == EntryKind::Directory {
             return self.reveal_find(id, row_token, send);
         }
@@ -86,6 +90,8 @@ impl Presenter {
             "files.view" => Some(FileAction::View(false)),
             "files.view-basic" => Some(FileAction::View(true)),
             "files.edit" => Some(FileAction::Edit),
+            "files.trash" => Some(FileAction::Delete(DeleteMode::Trash)),
+            "files.delete" => Some(FileAction::Delete(DeleteMode::Permanent)),
             _ => None,
         }
     }
@@ -139,7 +145,10 @@ impl Presenter {
                 let launch = ViewerLaunch {
                     associations: self.viewer_plugins.startup_associations.clone(),
                     preferences: Arc::new(self.preferences.values.viewer.clone()),
-                    find: Some(source),
+                    find: Some(FindViewer {
+                        source,
+                        navigation: s.visible_ids().collect(),
+                    }),
                     generated: None,
                     archive: None,
                     tree: None,
@@ -156,7 +165,7 @@ impl Presenter {
                 let operation = match action {
                     FileAction::Open => FindFileOperation::Open,
                     FileAction::Edit => FindFileOperation::Edit(pending.editor),
-                    FileAction::View(_) => unreachable!(),
+                    FileAction::View(_) | FileAction::Delete(_) => unreachable!(),
                 };
                 let desktop_request = self.desktop.request();
                 let accepted = send(Command::ExecuteFindFile {
@@ -185,14 +194,14 @@ impl Presenter {
             .sessions
             .values_mut()
             .find_map(|s| Some((s.viewer.take()?, s.viewer_query.clone())));
-        let (launch, query) = match found {
-            Some((launch, query)) => (Some(launch), query),
-            None => (self.finds.feed_viewer.take(), None),
-        };
-        self.finds.taken_viewer_query = query;
-        self.finds.taken_viewer_source = launch
-            .as_ref()
-            .and_then(|launch| self.find_viewer_source(launch));
+        if let Some((launch, query)) = found {
+            self.finds.taken_viewer_query = query;
+            self.finds.taken_viewer_source = ViewerSource::from_find(&launch);
+            return Some(launch);
+        }
+        self.finds.taken_viewer_query = None;
+        let (launch, source) = self.finds.feed_viewer.take().unzip();
+        self.finds.taken_viewer_source = source;
         launch
     }
 }

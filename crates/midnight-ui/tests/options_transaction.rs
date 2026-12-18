@@ -197,6 +197,41 @@ fn disk_io_general_picker_keeps_a_failed_save_draft_and_cancel_restores_automati
 }
 
 #[test]
+fn drop_confirmation_picker_stages_choices_and_only_ok_saves() {
+    let mut h = Harness::new();
+    assert_eq!(h.ui.window.get_drop_confirmation_index(), 1);
+    for (key, index, action) in [(Key::UpArrow, 0, "Cancel"), (Key::DownArrow, 2, "OK")] {
+        h.ui.window.set_options_topic_index(0);
+        h.ui.window.invoke_show_options();
+        h.ui.draw();
+        popup_scroll::click(
+            &mut h.ui,
+            "Ask before copying or moving",
+            AccessibleRole::Combobox,
+        );
+        if index == 0 {
+            h.ui.draw();
+            render::snapshot(&h.ui, "drop-confirmation-options");
+        }
+        ui::key(&h.ui.window, key);
+        ui::key(&h.ui.window, Key::Return);
+        h.ui.draw();
+        assert_eq!(h.ui.window.get_drop_confirmation_index(), index);
+        assert!(h.saves().is_empty());
+        ui::click_popup(&h.ui.window, action, AccessibleRole::Button);
+        h.ui.draw();
+        if action == "Cancel" {
+            assert_eq!(h.ui.window.get_drop_confirmation_index(), 1);
+            assert!(h.saves().is_empty());
+        } else {
+            let writes = h.saves();
+            assert_eq!(writes.len(), 1);
+            assert_eq!(writes[0].1.drop_confirmation, DropConfirmation::Always);
+        }
+    }
+}
+
+#[test]
 fn keep_replaced_files_checkbox_defaults_off_and_saves_both_choices() {
     let mut h = Harness::new();
     assert!(!h.ui.window.get_keep_replaced_files());

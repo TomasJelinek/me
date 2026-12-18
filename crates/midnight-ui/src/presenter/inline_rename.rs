@@ -8,10 +8,17 @@ impl Presenter {
             || self.operations.pending.is_some()
             || self.operations.tree_rename.is_some()
             || self.comparison.running()
-            || self.feed(pane).is_some()
             || !panel.native_capabilities()
+        {
+            return None;
+        }
+        if let Some(feed) = self.feed(pane) {
+            let entry = feed.focused()?;
+            return (!feed.projection.search_pending() && feed.row_identity(entry) == identity)
+                .then_some((entry, feed.cursor));
+        }
+        if panel.parent_cursor
             || (panel.loading && !panel.keeps_rows_in_background())
-            || panel.parent_cursor
             || panel.search_view_waiting()
         {
             return None;
@@ -74,6 +81,9 @@ impl Presenter {
             self.desktop.status =
                 "Wait for the file list to finish updating, then try again.".into();
             return false;
+        }
+        if self.feed(pane).is_some() {
+            return self.prepare_feed_rename(pane, Some(name), send);
         }
         if let Some(view) = panel.tree_view() {
             return self.prepare_tree_rename_target(

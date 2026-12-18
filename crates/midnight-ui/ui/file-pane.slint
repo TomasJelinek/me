@@ -1,3 +1,5 @@
+import { FeedPresentation, FeedView } from "find-feed.slint";
+import { HintedActionButton } from "hinted-inputs.slint";
 import { ProgressIndicator } from "std-widgets.slint";
 import { ScrollView } from "scroll-view.slint";
 import { Theme } from "theme.slint";
@@ -39,7 +41,7 @@ export component FilePane inherits Rectangle {
     in property <bool> drop-highlight;
     in property <int> drop-row: -1;
     in property <string> drag-label;
-    callback row-drag(int, string, float, float) -> bool;
+    callback row-drag(int, string, float, float, bool) -> bool;
     callback drag-moved(float, float);
     callback drag-modifiers(bool, bool, bool);
     callback drag-released(float, float);
@@ -64,6 +66,7 @@ export component FilePane inherits Rectangle {
     in property <int> volumes-revision;
     in property <int> volume-index;
     in property <[FileRow]> rows;
+    private property <FeedView> results: root.pane-id == 0 ? FeedPresentation.left : FeedPresentation.right;
     in property <int> view-mode;
     in property <int> thumbnail-size: 96;
     out property <string> hovered-row;
@@ -75,31 +78,53 @@ export component FilePane inherits Rectangle {
     in property <[BriefSample]> brief-samples;
     in property <bool> brief-files-only;
     private property <length> brief-tree-slot: root.brief-files-only ? 4px : (Theme.touch ? 26px : 20px);
-    out property <[length]> brief-edges: root.view-mode == 1 && !root.minimal && root.brief-samples.length > 0
-        ? BriefLayout.edges(root.brief-samples, root.rows.length, root.view-rows,
+    pure function measure-brief(rows: int) -> [length] {
+        return BriefLayout.edges(root.brief-samples, root.rows.length, rows,
             root.available-grid-width, 12px + root.brief-tree-slot + Theme.file-icon-size + 4px,
-            Theme.font-size) : [];
-    out property <int> view-columns: root.minimal || root.view-mode == 0 ? 1
-        : root.brief-edges.length > 0 ? root.brief-edges.length
-        : root.view-mode == 1 ? max(1, min(ceil(root.rows.length / root.view-rows),
-            floor(root.available-grid-width / 144px)))
+            Theme.font-size);
+    }
+    // Probe the full height first. Using visible-height for this decision would
+    // make the presence of the horizontal bar depend on its own height.
+    private property <int> full-rows: max(1, floor(list.height / root.row-height));
+    private property <[length]> full-edges: root.view-mode == 1
+        ? root.measure-brief(root.full-rows) : [];
+    pure function brief-width(edges: [length], rows: int) -> length {
+        return edges.length == 0 ? 0px : edges.length == 1
+            ? edges[0] * ceil(root.rows.length / rows) : edges[edges.length - 1];
+    }
+    private property <bool> brief-overflow: root.brief-width(root.full-edges, root.full-rows) > root.available-grid-width;
+    out property <int> view-rows: root.brief-overflow
+        ? max(1, floor((list.height - 14px) / root.row-height)) : root.full-rows;
+    out property <[length]> brief-edges: root.view-rows != root.full-rows
+        ? root.measure-brief(root.view-rows) : root.full-edges;
+    out property <int> view-columns: root.view-mode == 1 ? max(1, ceil(root.rows.length / root.view-rows))
+        : root.minimal || root.view-mode == 0 ? 1
         : max(1, floor(root.available-grid-width / (root.thumbnail-size * 1px + 60px)));
     pure function column-edge(index: int) -> length {
-        return index <= 0 ? 0px : root.brief-edges.length > 0 ? root.brief-edges[index - 1]
+        return index <= 0 ? 0px : root.brief-edges.length == 1 ? index * root.brief-edges[0]
+            : root.brief-edges.length > 1 ? root.brief-edges[index - 1]
             : index * (root.list-grid-width / root.view-columns);
     }
-    out property <int> view-rows: max(1, floor(list.visible-height / root.row-height));
-    private property <int> page-size: root.view-columns * root.view-rows;
-    private property <int> page-count: ceil(root.rows.length / root.page-size);
-    private property <int> band-count: root.view-mode == 1
-        ? max(0, root.page-count - 1) * root.view-rows
-            + min(root.view-rows, root.rows.length - max(0, root.page-count - 1) * root.page-size)
+    pure function column-at(x: length) -> int {
+        return root.brief-edges.length > 1 ? BriefLayout.column-at(root.brief-edges, x)
+            : floor(x / max(1px, root.column-edge(1)));
+    }
+    // Only instantiate columns intersecting the horizontal viewport.
+    private property <int> first-column: root.view-mode == 1
+        ? clamp(root.column-at(-list.content-x), 0, root.view-columns - 1) : 0;
+    private property <int> end-column: root.view-mode == 1
+        ? clamp(root.column-at(list.visible-width - list.content-x - 0.01px) + 1,
+            root.first-column + 1, root.view-columns) : root.view-columns;
+    private property <int> visible-columns: root.end-column - root.first-column;
+    out property <int> page-columns: root.view-mode == 1
+        ? clamp(root.column-at(root.available-grid-width), 1, root.view-columns) : root.view-columns;
+    private property <int> band-count: root.view-mode == 1 ? min(root.view-rows, root.rows.length)
         : ceil(root.rows.length / root.view-columns);
     // Numeric repeater bindings allocate a new model whenever dirtied. Layout
     // invalidation from a row repaint must not replace pressed/clicked cells.
     // Initial bindings provide the first layout; changed handlers then retain
     // these counts until their integer values actually change.
-    private property <int> repeated-columns: root.view-columns;
+    private property <int> repeated-columns: root.visible-columns;
     private property <int> repeated-bands: root.band-count;
     private property <bool> navigation-viewport-valid;
     private property <bool> navigation-viewport-active;
@@ -120,13 +145,21 @@ export component FilePane inherits Rectangle {
     private property <length> navigation-content-width: list.content-width;
     private property <length> navigation-visible-width: list.visible-width;
     changed navigation-content-x => {
+        if InlineRename.cancel-pane(root.pane-id) && root.active { root.focus-list(); }
         if root.navigation-viewport-active { root.settle-navigation-viewport(); }
     }
     changed navigation-content-width => {
-        if root.navigation-viewport-active { root.settle-navigation-viewport(); }
+        root.adjust-horizontal-scroll();
     }
     changed navigation-visible-width => {
+        root.adjust-horizontal-scroll();
+    }
+    function adjust-horizontal-scroll() {
         if root.navigation-viewport-active { root.settle-navigation-viewport(); }
+        else {
+            list.content-x = clamp(list.content-x, min(0px, list.visible-width - list.content-width), 0px);
+            if root.cursor-reveal-active { root.finish-cursor-reveal(); }
+        }
     }
     changed reveal-content-height => {
         if root.navigation-viewport-active { root.settle-navigation-viewport(); }
@@ -234,15 +267,22 @@ export component FilePane inherits Rectangle {
     // The name gets any room the metadata leaves unused.
     private property <length> name-claim: 24px + (Theme.touch ? 26px : 20px)
         + Theme.file-icon-size + 4px + name-metric.preferred-width;
-    private property <length> metadata-room: max(0px, root.list-grid-width - root.name-claim);
+    // Mixed directories need a Folder column even when size and time no longer fit.
+    private property <length> folder-user-width;
+    private property <length> folder-room: max(0px, root.list-grid-width - root.name-claim - 8px);
+    private property <length> folder-column-width: !root.results.open || !root.show-detailed-headings
+        || root.folder-room < Theme.small-font * 5 ? 0px
+        : min(root.folder-room, root.folder-user-width > 0px ? root.folder-user-width : root.list-grid-width * 0.30);
+    private property <length> folder-slot: FileColumnLayout.slot(root.folder-column-width);
+    private property <length> metadata-room: max(0px, root.list-grid-width - root.name-claim - root.folder-slot);
     private property <bool> show-detailed-headings: root.view-mode == 0 && !root.minimal;
     private property <length> attributes-minimum: root.show-detailed-headings && PanelChoices.show-attributes-column
         ? attributes-title-metric.preferred-width + (root.sort-column == 4 ? Theme.icon-size + 5px : 4px) : 0px;
-    private property <length> creation-minimum: root.show-detailed-headings && PanelChoices.show-creation-time-column
+    private property <length> creation-minimum: !root.results.open && root.show-detailed-headings && PanelChoices.show-creation-time-column
         ? creation-title-metric.preferred-width + (root.sort-column == 5 ? Theme.icon-size + 5px : 4px) : 0px;
     private property <length> type-minimum: root.show-detailed-headings && PanelChoices.show-file-type-column
         ? type-title-metric.preferred-width + (root.sort-column == 6 ? Theme.icon-size + 5px : 4px) : 0px;
-    private property <length> target-minimum: root.show-detailed-headings && PanelChoices.show-link-target-column
+    private property <length> target-minimum: !root.results.open && root.show-detailed-headings && PanelChoices.show-link-target-column
         ? target-title-metric.preferred-width + (root.sort-column == 7 ? Theme.icon-size + 5px : 4px) : 0px;
     private property <length> target-minimum-slot: FileColumnLayout.slot(root.target-minimum);
     private property <length> type-and-target-minimum: FileColumnLayout.slot(root.type-minimum) + root.target-minimum-slot;
@@ -317,7 +357,7 @@ export component FilePane inherits Rectangle {
     private property <length> type-column-x: root.creation-column-x + root.creation-slot;
     private property <length> target-column-x: root.type-column-x + root.type-slot;
     // The shown columns, each with the spacing before it.
-    private property <length> metadata-width: (root.size-shown ? root.size-column-width + 8px : 0px)
+    private property <length> metadata-width: root.folder-slot + (root.size-shown ? root.size-column-width + 8px : 0px)
         + (root.date-shown ? root.date-column-width + 8px : 0px)
         + (root.time-shown ? root.time-column-width + 8px : 0px) + root.optional-width;
     in-out property <string> search-query;
@@ -347,8 +387,7 @@ export component FilePane inherits Rectangle {
         if x >= list.absolute-position.x && x < list.absolute-position.x + list.visible-width
             && y >= list.absolute-position.y && y < list.absolute-position.y + list.visible-height
             && local-x >= 0px && local-x < root.list-grid-width && root.row-height > 0px {
-            let column = root.brief-edges.length > 0 ? BriefLayout.column-at(root.brief-edges, local-x)
-                : floor(local-x / (root.list-grid-width / root.view-columns));
+            let column = root.column-at(local-x);
             let band = floor(local-y / root.row-height);
             let index = root.source-row(band, column);
             if list.band-visible(band) && index >= 0 && index < root.rows.length {
@@ -372,7 +411,7 @@ export component FilePane inherits Rectangle {
     out property <length> list-visible-height: list.visible-height;
     out property <length> list-left: list.absolute-position.x;
     out property <length> list-top: list.absolute-position.y;
-    out property <length> list-width: list.width;
+    out property <length> list-width: background-input.width;
     out property <length> list-content-y: list.content-y;
     out property <length> list-content-x: list.content-x;
     out property <length> list-row-offset-y: list.content-y;
@@ -381,11 +420,11 @@ export component FilePane inherits Rectangle {
     }
     // The pinned Fluent scrollbar is 14 logical px. Keep a separate 10px
     // background gutter available even when Details rows fill the viewport.
-    private property <length> available-grid-width: max(0px, list.visible-width - 14px - 10px);
+    private property <length> available-grid-width: max(0px, background-input.width - 14px - 10px);
     // Keep spare space at the right edge instead of stretching every column.
     // The same occupied width drives drawing, pointer hits and range selection.
     out property <length> list-grid-width: root.brief-edges.length > 0
-        ? root.brief-edges[root.brief-edges.length - 1] : root.available-grid-width;
+        ? root.brief-width(root.brief-edges, root.view-rows) : root.available-grid-width;
     out property <length> path-left: path-input.absolute-position.x;
     out property <length> path-top: path-input.absolute-position.y;
     out property <length> path-width: path-input.width;
@@ -398,9 +437,9 @@ export component FilePane inherits Rectangle {
     private property <int> first-band: max(0, floor(-list.content-y / root.row-height) - 1);
     private property <int> end-band: min(root.band-count,
         ceil((-list.content-y + list.visible-height) / root.row-height) + 1);
-    out property <int> visible-row-start: min(root.rows.length, root.source-row(root.first-band, 0));
+    out property <int> visible-row-start: min(root.rows.length, root.source-row(root.first-band, root.first-column));
     out property <int> visible-row-end: min(root.rows.length,
-        root.source-row(max(0, root.end-band - 1), root.view-columns - 1) + 1);
+        root.source-row(max(0, root.end-band - 1), root.end-column - 1) + 1);
     // Thumbnails of every row at least partly visible. The grid also asks for
     // one row beyond each edge, so scrolling reveals no blank tiles, while the
     // whole range fits the pane's half of the request budget
@@ -489,8 +528,12 @@ export component FilePane inherits Rectangle {
         root.navigation-viewport-active = false;
         root.cursor-reveal-active = false;
         list.stop-scroll-motion();
-        list.content-y = clamp(list.content-y + delta * 1px,
-            min(0px, list.visible-height - list.content-height), 0px);
+        if root.view-mode == 1 {
+            list.content-x = clamp(list.content-x + delta * 1px, min(0px, list.visible-width - list.content-width), 0px);
+        } else {
+            list.content-y = clamp(list.content-y + delta * 1px,
+                min(0px, list.visible-height - list.content-height), 0px);
+        }
     }
     public function reset-search-context() { search.reset-context(); }
     public function open-volumes() { root.activate(); root.focus-list(); volume-picker.open(); }
@@ -502,10 +545,8 @@ export component FilePane inherits Rectangle {
     }
     public function open-bookmarks() { root.bookmark-manage(); }
     changed row-height => { root.reveal-cursor(); }
-    changed view-columns => {
-        root.repeated-columns = root.view-columns;
-        root.reveal-cursor();
-    }
+    changed visible-columns => { root.repeated-columns = root.visible-columns; }
+    changed view-columns => { root.reveal-cursor(); }
     changed band-count => { root.repeated-bands = root.band-count; }
     changed view-rows => { if root.view-mode == 1 { root.reveal-cursor(); } }
     changed view-mode => {
@@ -513,15 +554,14 @@ export component FilePane inherits Rectangle {
         root.navigation-viewport-valid = false;
         root.navigation-viewport-active = false;
         // A narrow Brief/Thumbnails view can keep the previous column count.
-        root.repeated-columns = root.view-columns;
+        root.repeated-columns = root.visible-columns;
         root.repeated-bands = root.band-count;
         root.previous-click-identity = "";
         root.reveal-cursor();
     }
     pure function source-row(band: int, column: int) -> int {
         return root.view-mode == 1
-            ? floor(band / root.view-rows) * root.page-size
-                + column * root.view-rows + mod(band, root.view-rows)
+            ? column * root.view-rows + band
             : band * root.view-columns + column;
     }
     public function reveal-cursor() {
@@ -549,9 +589,18 @@ export component FilePane inherits Rectangle {
             return;
         }
         if (root.cursor-index >= 0) {
-            let band = root.view-mode == 1
-                ? floor(root.cursor-index / root.page-size) * root.view-rows + mod(root.cursor-index, root.view-rows)
-                : floor(root.cursor-index / root.view-columns);
+            if root.brief-edges.length > 0 {
+                let column = floor(root.cursor-index / root.view-rows);
+                let left = root.column-edge(column);
+                let right = root.column-edge(column + 1);
+                if left < -list.content-x { list.content-x = -left; }
+                else if right > -list.content-x + root.available-grid-width {
+                    list.content-x = root.available-grid-width - right;
+                }
+                list.content-y = 0px;
+                return;
+            }
+            let band = floor(root.cursor-index / root.view-columns);
             if list.visible-height <= 0px || list.content-height < (band + 1) * root.row-height {
                 return;
             }
@@ -659,6 +708,7 @@ export component FilePane inherits Rectangle {
                     press-cancelled: root.controls-press-cancelled;
                     action-icons: root.action-icons; view-mode: root.view-mode;
                     sort-column: root.sort-column; descending: root.descending;
+                    results: root.results.open; results-show-hidden: root.results.show-hidden;
                     view-label: root.view-mode-label; sort-label: root.sort-label;
                     activate => { root.activate(); }
                     view-selected(mode) => { root.view-mode-selected(mode); root.focus-list(); }
@@ -728,6 +778,45 @@ export component FilePane inherits Rectangle {
                         editing-started => { root.activate(); }
                         cancelled => { root.focus-list(); }
                     }
+                    if root.results.open && !path-input.has-focus : Rectangle {
+                        x: 0px; y: 0px; width: parent.width; height: parent.height;
+                        background: Theme.secondary-surface;
+                        // Keep the breadcrumb controls behind this title out of hit testing.
+                        TouchArea { clicked => { root.activate(); root.focus-list(); } }
+                        HorizontalLayout {
+                            spacing: 6px; cross-axis-alignment: center;
+                            Text {
+                                text: "Virtual"; font-size: Theme.small-font;
+                                color: Theme.accent; font-weight: 600;
+                            }
+                            Text {
+                                text: root.results.title; overflow: elide; min-width: 0px;
+                                font-size: Theme.font-size; color: Theme.strong-text;
+                                horizontal-stretch: 1;
+                                Tip { text: root.results.title + "\nTemporary folder. File operations affect the originals."; }
+                            }
+                            HintedActionButton {
+                                text: "Go to file"; fallback-icon: FallbackIcons.forward;
+                                glyph-only: root.width < 520px;
+                                enabled: root.rows.length > 0;
+                                hint: "Show this result in its folder (Ctrl+Page Down).";
+                                clicked => { root.activate(); FeedPresentation.action(root.pane-id, 1); root.focus-list(); }
+                            }
+                            HintedActionButton {
+                                text: "Show in other panel"; fallback-icon: FallbackIcons.open-path;
+                                glyph-only: root.width < 400px;
+                                enabled: root.rows.length > 0;
+                                hint: "Show this item in its containing folder and keep these results open.";
+                                clicked => { root.activate(); root.focus-list(); root.action(6); }
+                            }
+                            NavigationButton {
+                                width: Theme.control-height; height: Theme.control-height;
+                                icon: FallbackIcons.close; accessible-label: "Back to folder";
+                                hint: "Back to folder (Backspace). Discard these temporary results.";
+                                clicked => { root.activate(); FeedPresentation.action(root.pane-id, 0); root.focus-list(); }
+                            }
+                        }
+                    }
                     search := PanelSearch {
                         x: 0px; y: 0px; width: parent.width; height: parent.height;
                         z: self.active && !path-input.has-focus ? 1 : -1;
@@ -751,6 +840,7 @@ export component FilePane inherits Rectangle {
                     press-cancelled: root.controls-press-cancelled;
                     action-icons: root.action-icons; view-mode: root.view-mode;
                     sort-column: root.sort-column; descending: root.descending;
+                    results: root.results.open; results-show-hidden: root.results.show-hidden;
                     view-label: root.view-mode-label; sort-label: root.sort-label;
                     activate => { root.activate(); }
                     view-selected(mode) => { root.view-mode-selected(mode); root.focus-list(); }
@@ -798,6 +888,14 @@ export component FilePane inherits Rectangle {
                     }
                 }
                 // A hidden column takes its heading and the spacing before it along.
+                if root.folder-column-width > 0px : FileColumnHeading {
+                    title: "Folder"; sort-label: "Folder";
+                    width: root.folder-column-width; horizontal-stretch: 0;
+                    icons: root.action-icons; sorted: root.sort-column == 8;
+                    descending: root.descending;
+                    activate => { root.activate(); root.sort(8); }
+                    configure(x, y) => { column-menu.open(x, y); }
+                }
                 if root.size-shown : FileColumnHeading {
                     title: "Size"; sort-label: "Size";
                     width: root.size-column-width; horizontal-stretch: 0; align-right: true;
@@ -857,6 +955,13 @@ export component FilePane inherits Rectangle {
             }
             // A grip in the gap before each shown column: dragging it left widens the
             // column and narrows the name, a double click gives the column its own width.
+            if root.folder-column-width > 0px : ColumnGrip {
+                x: root.list-grid-width - 12px - root.metadata-width - 1px; height: parent.height;
+                active: true; leading: true; title: "Folder"; start-width: root.folder-column-width;
+                resize(width) => { root.folder-user-width = width; }
+                reset => { root.folder-user-width = 0px; }
+                configure(x, y) => { column-menu.open(x, y); }
+            }
             if root.size-shown : ColumnGrip {
                 x: root.size-column-x - 9px; height: parent.height;
                 active: true; leading: true; title: "Size"; start-width: root.size-column-width;
@@ -895,6 +1000,13 @@ export component FilePane inherits Rectangle {
         Rectangle {
           background-input := TouchArea {
             width: parent.width; height: parent.height;
+            scroll-event(event) => {
+                if root.view-mode == 1 && event.delta-y != 0 {
+                    root.scroll-selection(event.delta-y / 1px);
+                    return accept;
+                }
+                reject
+            }
             private property <bool> selecting;
             pointer-event(event) => {
                 if event.kind == PointerEventKind.down && event.button == PointerEventButton.left && !root.touch-contact {
@@ -924,9 +1036,13 @@ export component FilePane inherits Rectangle {
                 }
             }
             list := PanelList {
+                x: 0px; width: root.view-mode == 1 ? root.available-grid-width : parent.width;
+                reserve-horizontal-bar: true;
+                vertical-scrollbar-policy: root.view-mode == 1 ? always-off : as-needed;
+                content-width: max(self.visible-width, root.list-grid-width);
                 row-height: root.row-height;
                 interaction-active: root.scroll-interaction-active;
-                settle-rows: !root.thumbnail-grid;
+                settle-rows: root.view-mode != 1 && !root.thumbnail-grid;
                 reduce-motion: root.reduce-motion;
                 glide-scale: root.glide-scale;
                 user-scrolled => {
@@ -940,10 +1056,11 @@ export component FilePane inherits Rectangle {
                 for band in root.repeated-bands : Rectangle {
                     width: root.list-grid-width;
                     height: root.row-height;
-                    for column in root.repeated-columns : FileEntry {
-                        private property <int> row-index: root.source-row(band, column);
-                        x: root.column-edge(column); y: 0px;
-                        width: root.brief-edges.length > 0 ? root.column-edge(column + 1) - self.x
+                    for slot in root.repeated-columns : FileEntry {
+                        private property <int> column: root.first-column + slot;
+                        private property <int> row-index: root.source-row(band, self.column);
+                        x: root.column-edge(self.column); y: 0px;
+                        width: root.brief-edges.length > 0 ? root.column-edge(self.column + 1) - self.x
                             : parent.width / root.view-columns;
                         height: parent.height;
                         visible: list.band-visible(band) && self.row-index < root.rows.length;
@@ -963,6 +1080,7 @@ export component FilePane inherits Rectangle {
                         target-column-width: root.target-column-width;
                         touch-contact: root.touch-contact;
                         tree-press: root.tree-press; tree-context: root.search-context;
+                        folder-column-width: root.folder-column-width;
                         size-column-width: root.size-column-width;
                         previous-click-identity: root.previous-click-identity;
                         remember-click(identity) => { root.previous-click-identity = identity; }
@@ -998,10 +1116,10 @@ export component FilePane inherits Rectangle {
                             root.focus-list();
                             root.row-context-menu(self.row-index, x, y, control, shift);
                         }
-                        begin-drag(identity, x, y) => {
+                        begin-drag(identity, x, y, secondary) => {
                             if InlineRename.row != "" { return false; }
                             root.activate(); root.focus-list();
-                            return root.row-drag(self.row-index, identity, x, y);
+                            return root.row-drag(self.row-index, identity, x, y, secondary);
                         }
                         drag-moved(x, y) => { root.drag-moved(x, y); }
                         drag-modifiers(c, s, link) => { root.drag-modifiers(c, s, link); }

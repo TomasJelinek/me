@@ -107,7 +107,7 @@ fn disclosure_clicks_do_not_select_open_or_drag_in_any_layout_or_pane() {
     ui.window
         .on_open(move |_, _| captured.borrow_mut().push("open"));
     let captured = leaked.clone();
-    ui.window.on_row_drag(move |_, _, _, _, _| {
+    ui.window.on_row_drag(move |_, _, _, _, _, _| {
         captured.borrow_mut().push("drag");
         true
     });
@@ -283,7 +283,7 @@ fn record_disclosures(window: &MainWindow) -> (Disclosures, InputLeaks) {
     let output = leaks.clone();
     window.on_open(move |_, _| output.borrow_mut().push("open"));
     let output = leaks.clone();
-    window.on_row_drag(move |_, _, _, _, _| {
+    window.on_row_drag(move |_, _, _, _, _, _| {
         output.borrow_mut().push("drag");
         true
     });

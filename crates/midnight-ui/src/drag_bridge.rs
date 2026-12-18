@@ -67,6 +67,7 @@ struct Bridge {
     targets: SharedDropTargets,
     cursor: Cell<slint::LogicalPosition>,
     modifiers: Cell<(bool, bool, bool)>,
+    secondary: Cell<bool>,
     handoff: Cell<bool>,
     gesture: GestureSnapshot,
     cancel_pending: Cell<Option<DragId>>,
@@ -122,6 +123,7 @@ fn host(window: &MainWindow) -> Option<NativeDragWindow> {
 
 fn rectangles(window: &MainWindow) -> [Option<DropRect>; 2] {
     if !window.window().is_visible()
+        || window.get_drop_menu() != 0
         || window.get_dialog_input_blocked()
         || window.get_embedded_modal_open()
         || !window.get_copy_draft_token().is_empty()
@@ -288,6 +290,12 @@ impl Bridge {
         if !self.flush_cancel() {
             return;
         }
+        if window.get_drop_menu() != 0 {
+            if self.gesture.current().is_some() {
+                return;
+            }
+            window.set_drop_menu(0);
+        }
         let Some((active, visual, label)) =
             crate::with_owned_commands(&self.presenter, &self.begin_owned, |p, send| {
                 let active = p.drag_drop.lifecycle.active();
@@ -344,6 +352,9 @@ impl Bridge {
                 let label = match feedback {
                     1 => "Preparing drag…".into(),
                     2 => "Checking destination…".into(),
+                    3 | 4 if self.secondary.get() => {
+                        format!("Choose action for {item_count} item(s) in {destination}").into()
+                    }
                     3 | 4 => format!(
                         "{} {} item(s) into {destination}",
                         if feedback == 3 { "Copy" } else { "Move" },
@@ -398,8 +409,8 @@ impl Bridge {
         }
     }
 
-    /// Use the same destinations for pointer hit testing and for a native drag
-    /// that leaves the window and comes back. Pane identities survive a swap.
+    /// Native drops target whole panels, so a drag handed to the OS cannot
+    /// return to its source. Internal drags hit individual rows in `target`.
     fn drop_regions(&self, window: &MainWindow) -> [Option<DropRect>; 2] {
         let mut regions = rectangles(window);
         if let Some(gesture) = self.gesture.current() {
@@ -514,7 +525,6 @@ impl Bridge {
         }
         let cursor = self.cursor.get();
         let scale = window.window().scale_factor();
-        // The panel the drag started from is hit too, for its `..` row only (below).
         let index = rectangles(window).iter().position(|rect| {
             rect.is_some_and(|rect| {
                 let x = cursor.x * scale;
@@ -529,15 +539,6 @@ impl Bridge {
         let row = crate::selection_bridge::drop_row_at(window, p, pane, (cursor.x, cursor.y))?;
         let panel = &p.panes[pane.index()];
         let parent = row.is_some_and(|row| row < panel.parent_offset());
-        // The source panel takes the drop on its `..` row alone: one folder up.
-        if !parent
-            && self
-                .gesture
-                .current()
-                .is_some_and(|gesture| gesture.source.pane == index)
-        {
-            return None;
-        }
         let displayed = row
             .and_then(|row| row.checked_sub(panel.parent_offset()))
             .and_then(|row| panel.display_entry(row));
@@ -589,7 +590,7 @@ impl Bridge {
     }
 
     fn released(&self, window: &MainWindow, x: f32, y: f32) {
-        if self.handoff.get() {
+        if self.handoff.get() || window.get_drop_menu() != 0 {
             return;
         }
         self.cursor.set(slint::LogicalPosition::new(x, y));
@@ -599,7 +600,7 @@ impl Bridge {
             return;
         }
         let held = self.held(window);
-        let Some(noted) =
+        let Some((noted, archive, menu)) =
             crate::with_owned_commands(&self.presenter, &self.begin_owned, |p, send| {
                 let target = self.target(window, p).filter(|_| {
                     !matches!(
@@ -607,18 +608,43 @@ impl Bridge {
                         crate::presenter::drag_drop::preview::Status::Rejected
                     )
                 });
-                p.release_file_drag_held(
+                let archive = p.dragging_archive();
+                if self.secondary.get()
+                    && held >= MIN_DRAG_DURATION
+                    && let Some(target) = target
+                {
+                    let menu = p.hold_drop_menu(target.destination, self.intent());
+                    if menu == 0 {
+                        p.cancel_file_drag(send);
+                    }
+                    return (None, false, menu);
+                }
+                let noted = p.release_file_drag_held(
                     held,
                     target.map(|target| target.destination),
                     self.intent(),
                     send,
-                )
+                );
+                (noted, archive, 0)
             })
         else {
             self.cancel(window, false);
             return;
         };
+        if menu != 0 {
+            invalidate(&self.targets);
+            window.set_drag_active(false);
+            window.set_drag_hover_pane(-1);
+            window.set_drag_hover_row(-1);
+            window.set_drop_menu(menu);
+            schedule(window);
+            return;
+        }
         self.update(window);
+        // An archive gesture can open a password prompt without a backend event.
+        if archive {
+            crate::refresh(window, &self.presenter.borrow());
+        }
         // Released too soon: the presenter cancelled the drag and its panel says so.
         if let Some(pane) = noted {
             if let Some((_, number)) = self
@@ -647,6 +673,7 @@ impl Bridge {
             return false;
         };
         self.cancel_pending.set(Some(DragId(gesture.id)));
+        window.set_drop_menu(0);
         window.set_drag_active(false);
         window.set_drag_hover_pane(-1);
         window.set_drag_hover_row(-1);
@@ -682,7 +709,9 @@ impl Bridge {
             // as in Explorer, so the application under the pointer shows its feedback at
             // once. The drop source refuses a release sooner than MIN_DRAG_DURATION after
             // the press (`earliest_drop`), as `released` does inside the window.
-            outside.then(|| presenter.drag_native_ready()).flatten()
+            (!self.secondary.get() && outside)
+                .then(|| presenter.drag_native_ready())
+                .flatten()
         };
         if let Some(id) = id {
             let armed = crate::with_owned_commands(&self.presenter, &self.begin_owned, |p, _| {
@@ -740,6 +769,7 @@ pub(crate) fn install(
         targets: targets.clone(),
         cursor: Cell::new(slint::LogicalPosition::new(-1.0, -1.0)),
         modifiers: Cell::new((false, false, false)),
+        secondary: Cell::new(false),
         handoff: Cell::new(false),
         gesture,
         cancel_pending: Cell::new(None),
@@ -767,7 +797,7 @@ pub(crate) fn install(
     });
     let weak = window.as_weak();
     let state = bridge.clone();
-    window.on_row_drag(move |id, row, identity, x, y| {
+    window.on_row_drag(move |id, row, identity, x, y, secondary| {
         let Some(window) = weak.upgrade() else {
             return false;
         };
@@ -797,6 +827,7 @@ pub(crate) fn install(
             return false;
         };
         if started {
+            state.secondary.set(secondary);
             state.gesture_press.set(Some(pressed));
         }
         crate::refresh(&window, &state.presenter.borrow());
@@ -804,6 +835,26 @@ pub(crate) fn install(
         state.update(&window);
         state.cadence();
         started
+    });
+    let weak = window.as_weak();
+    let state = bridge.clone();
+    window.on_choose_drop(move |choice| {
+        let Some(window) = weak.upgrade() else { return };
+        if window.get_drop_menu() == 0 {
+            return;
+        }
+        window.set_drop_menu(0);
+        if choice == 3
+            || crate::with_owned_commands(&state.presenter, &state.begin_owned, |p, send| {
+                p.choose_drop(choice, send);
+            })
+            .is_none()
+        {
+            state.cancel(&window, false);
+        } else {
+            state.update(&window);
+            crate::refresh(&window, &state.presenter.borrow());
+        }
     });
     let weak = window.as_weak();
     let state = bridge.clone();
@@ -885,7 +936,10 @@ fn schedule(window: &MainWindow) {
 /// Every presenter refresh can change navigation, loading, modal or hover state.
 pub(crate) fn refresh(window: &MainWindow, p: &Presenter) {
     let active = p.drag_drop.lifecycle.active();
-    window.set_drag_active(active.is_some());
+    if active.is_none() {
+        window.set_drop_menu(0);
+    }
+    window.set_drag_active(active.is_some() && window.get_drop_menu() == 0);
     if active.is_none() && p.drag_drop.hover.is_none() {
         window.set_drag_hover_pane(-1);
         window.set_drag_hover_row(-1);
@@ -899,7 +953,7 @@ pub(crate) fn observe(window: &MainWindow, event: &WindowEvent) {
     match event {
         // The window's own press, not a list's possibly delayed one, times a drag.
         WindowEvent::PointerPressed {
-            button: PointerEventButton::Left,
+            button: PointerEventButton::Left | PointerEventButton::Right,
             ..
         } => pressed(window, true),
         WindowEvent::PointerMoved { position } if window.get_drag_active() => {
@@ -907,9 +961,13 @@ pub(crate) fn observe(window: &MainWindow, event: &WindowEvent) {
         }
         WindowEvent::PointerReleased {
             position,
-            button: PointerEventButton::Left,
+            button: button @ (PointerEventButton::Left | PointerEventButton::Right),
         } => {
-            if window.get_drag_active() {
+            if window.get_drag_active()
+                && bridge(window).is_some_and(|bridge| {
+                    bridge.secondary.get() == (*button == PointerEventButton::Right)
+                })
+            {
                 window.invoke_drag_released(position.x, position.y);
             }
             pressed(window, false);

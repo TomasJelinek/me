@@ -46,7 +46,13 @@ leaves a blank band (`panel-list.slint` `band-visible`). The Thumbnails view als
 requests thumbnails for one extra row beyond each edge while that range fits the
 panel's share of the thumbnail request budget (`file-pane.slint`).
 
-Details and Brief rows settle on a row boundary once a user scroll has come to
+Brief fills whole rows down each column, then continues to the right. The
+horizontal scrollbar covers the full listing. Wheel input moves horizontally,
+and keyboard navigation reveals the cursor column. Only columns intersecting
+the viewport have row widgets. For more than 192 columns the panel uses a
+common width from the sample so geometry stays bounded.
+
+Details rows settle on a row boundary once a user scroll has come to
 rest: after the wheel glide, the touchpad's fingers and momentum (the system's on
 Windows and macOS, the app's on Linux), a held button or touch, and Slint's own
 wheel easing or fling have all ended and the list has not moved for 100 ms, it
@@ -61,7 +67,7 @@ gestures hold the alignment until the fingers lift. The thumbnail grid keeps its
 pixel position: rounding its tall bands would undo a small gesture. Other lists
 and document viewers do not acquire panel row alignment.
 
-A notch over a panel moves the viewers' notch distance: `midnight_ui_input::
+A notch over a vertical panel list moves the viewers' notch distance: `midnight_ui_input::
 notch_pixels_for`, Chromium's distance for the system's setting (100 px at Windows'
 default three lines per notch, in proportion to other line counts, 87.5 % of the list's
 visible height for one screen, 120 px on Linux; [wheel distance](#wheel-distance)). A

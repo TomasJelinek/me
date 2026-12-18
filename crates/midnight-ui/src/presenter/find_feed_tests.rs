@@ -74,6 +74,49 @@ fn searched() -> (Presenter, FindSessionId, PathBuf) {
     (p, id, root)
 }
 
+#[test]
+fn find_delete_refuses_mixed_archive_selection_and_handles_folders_and_cancellation() {
+    let (mut p, id, root) = searched();
+    let action = p
+        .find_action_key(&ShortcutChord::parse("Delete").unwrap())
+        .unwrap();
+    p.find_select(id, FindSelect::All);
+    assert!(p.finds.sessions[&id].selection_has_archive);
+    assert!(!p.find_file_action(id, "1:1", action, &|_| panic!("mixed archive selection")));
+    assert!(p.finds.sessions[&id].error.contains("Archive"));
+    p.find_select(id, FindSelect::Clear);
+    assert!(!p.finds.sessions[&id].selection_has_archive);
+    assert!(!p.find_file_action(id, "2:2", action, &|_| panic!("stale generation")));
+    assert!(!p.find_file_action(id, "1:2", action, &|_| false));
+    for state in [OperationState::Cancelled, OperationState::Completed] {
+        assert!(p.find_file_action(id, "1:2", action, &|command| {
+            assert!(matches!(command, Command::PrepareCapturedDelete(_)));
+            true
+        }));
+        let (job, paths) = p.finds.sessions[&id].deleting.as_ref().unwrap();
+        assert_eq!(paths, &[root.join("b")]);
+        let mut progress = p
+            .operations
+            .progress
+            .iter()
+            .find(|p| p.id == *job)
+            .unwrap()
+            .clone();
+        Arc::make_mut(&mut progress).state = state;
+        p.apply_with_sender(
+            Event::Operation(OperationEvent::Progress(progress)),
+            &|_| true,
+        );
+        if state == OperationState::Cancelled {
+            assert_eq!(p.finds.sessions[&id].visible_count(), 4);
+        }
+    }
+    assert_eq!(
+        p.finds.sessions[&id].visible_ids().collect::<Vec<_>>(),
+        [FindResultId(1), FindResultId(4)]
+    );
+}
+
 /// The Find `id` reports `results` and completes.
 fn finish(p: &mut Presenter, id: FindSessionId, results: Arc<[Arc<FindResult>]>) {
     for update in [
@@ -494,6 +537,7 @@ fn nothing_is_dropped_into_the_folder_under_the_results() {
     let commands = RefCell::new(Vec::new());
     p.apply_with_sender(
         Event::DragDrop(DragDropEvent::DropAccepted {
+            confirm_move: false,
             drag: None,
             intent: TransferIntent::Copy,
             verification: None,
@@ -534,7 +578,7 @@ fn feeding_shows_native_results_in_the_find_panel_and_leaving_restores_the_folde
         ]
     );
     assert_eq!(feed.omitted, 1, "the archive member is not a native target");
-    assert!(feed.title.starts_with("Search results (3)"));
+    assert!(feed.title(&p).starts_with("Search results (3)"));
     assert!(p.feed(PaneId::Right).is_none());
     p.feed_action(PaneId::Left, FeedAction::Leave, &|_| true);
     assert!(p.feed(PaneId::Left).is_none());
@@ -850,6 +894,7 @@ fn delete_enters_the_captured_delete_flow_and_a_completed_delete_drops_its_rows(
                 selection_revision: request.selection_revision,
             },
             result: Ok(FindFeedProjection {
+                matches: Arc::default(),
                 all_entries: retained.clone(),
                 index: Arc::new(DirectoryIndex::from_entries(&retained)),
                 entries: retained,
@@ -1064,4 +1109,660 @@ fn a_file_the_path_bar_names_leaves_the_results_for_its_folder() {
     });
     assert_eq!(p.panes[0].cursor, Some(EntryId(12)));
     assert!(p.feed(PaneId::Left).is_none());
+}
+
+#[test]
+fn results_open_the_original_and_never_enter_session_history_or_bookmarks() {
+    let (mut p, id, root) = listed();
+    let side = PaneId::Left;
+    let original = p.panel_view_mode(side);
+    let history = p.history_model_state(side);
+    p.feed_find_results(id).unwrap();
+    p.change_panel_view_mode(side, 2, &|_| panic!("temporary view saved"));
+    assert_eq!(p.panel_view_mode(side), PanelViewMode::Thumbnails);
+    assert_eq!(p.preferences.values.panel_view_modes[0], original);
+    assert!(
+        p.capture_bookmark_location(side, "Results".into())
+            .is_none()
+    );
+    p.tab_session_changed(side, &|_| true);
+    assert_eq!(p.tabs(side)[0].title, "Search results");
+    assert_eq!(
+        p.preferences.values.tabs[0].paths.as_slice(),
+        std::slice::from_ref(&root)
+    );
+    let sent = RefCell::new(Vec::new());
+    p.open_feed_row(side, 2, &|cmd| record(&sent, cmd));
+    assert!(matches!(sent.borrow().as_slice(),
+        [Command::OpenEntry {path, ..}] if path == &root.join("b").join("two.log")));
+    assert!(p.feed(side).is_some());
+    p.feed_close(side);
+    assert_eq!(p.history_model_state(side), history);
+    assert_eq!(p.panel_view_mode(side), original);
+    assert_eq!(p.panes[0].path, root);
+}
+
+#[test]
+fn results_menu_binds_the_clicked_path_and_rejects_a_stale_delete() {
+    let (mut p, id, root) = listed();
+    let side = PaneId::Left;
+    p.feed_find_results(id).unwrap();
+    p.feed_click(side, 0, true, false);
+    let commands = RefCell::new(Vec::new());
+    let send = |command| record(&commands, command);
+    p.request_entry_menu(side, 2, Default::default(), &send);
+    let token = p.file_menu_token();
+    p.file_menu_action(&token, 1, &send);
+    assert!(matches!(commands.borrow().as_slice(),
+        [Command::CopyFiles { files, .. }] if files.selection.is_empty()
+            && files.fallback == Some(root.join("b").join("two.log"))));
+    commands.borrow_mut().clear();
+    p.request_entry_menu(side, 0, Default::default(), &send);
+    let token = p.file_menu_token();
+    p.feed_click(side, 2, true, false);
+    p.file_menu_action(&token, 4, &send);
+    assert!(commands.borrow().is_empty());
+    assert!(p.feed(side).unwrap().deleting.is_none());
+}
+
+#[test]
+fn inline_rename_is_bound_to_the_original_result_row() {
+    let (mut p, id, root) = listed();
+    let side = PaneId::Left;
+    p.feed_find_results(id).unwrap();
+    p.feed_click(side, 2, false, false);
+    let feed = p.feed(side).unwrap();
+    let identity = feed.row_identity(feed.focused().unwrap());
+    assert_eq!(p.inline_rename_name(side, &identity).unwrap().0, "two.log");
+    let requests = RefCell::new(Vec::new());
+    assert!(
+        p.commit_inline_rename(side, &identity, "second.log".into(), &|cmd| record(
+            &requests, cmd
+        ))
+    );
+    assert!(requests.borrow().iter().any(|cmd| matches!(cmd,
+        Command::PrepareCapturedRename(request) if request.source_directory == root.join("b"))));
+    assert_eq!(p.operations.inline_rename.as_ref().unwrap().1, "second.log");
+    p.feed_close(side);
+    assert!(p.inline_rename_name(side, &identity).is_none());
+}
+
+#[test]
+fn show_in_other_panel_reveals_files_and_folders_without_consuming_the_results() {
+    let (mut p, id, root) = listed();
+    let (source, destination) = (PaneId::Left, PaneId::Right);
+    p.feed_find_results(id).unwrap();
+    let session = p.feed(source).unwrap().session_id;
+    p.feed_click(source, 0, true, false);
+    assert!(!p.show_feed_location(source, destination, &|_| false));
+    assert!(p.panes[1].pending.is_none());
+    for (row, path) in [(2, root.join("b").join("two.log")), (1, root.join("b"))] {
+        p.feed_click(source, row, false, false);
+        let sent = RefCell::new(Vec::new());
+        assert!(p.show_feed_location(source, destination, &|cmd| record(&sent, cmd)));
+        assert!(sent.borrow().iter().any(|cmd| matches!(cmd,
+            Command::Navigate {pane: PaneId::Right, path: folder, ..} if Some(folder.as_path()) == path.parent())));
+        assert_eq!(
+            p.panes[1].pending.as_ref().unwrap().wanted_cursor.as_ref(),
+            Some(&path)
+        );
+        let feed = p.feed(source).unwrap();
+        assert_eq!(feed.session_id, session);
+        assert!(feed.selected[0]);
+        assert_eq!(feed.cursor, row);
+        assert_eq!(p.active, source);
+    }
+}
+
+#[test]
+fn results_viewer_toggles_the_result_and_expires_when_its_session_ends() {
+    let (mut p, id, root) = listed();
+    let side = PaneId::Left;
+    let original = p.viewer_source(side).unwrap();
+    p.feed_find_results(id).unwrap();
+    let source = p.viewer_source(side).unwrap();
+    let path = root.join("b").join("two.log");
+    let mark = |p: &mut Presenter, source: &ViewerSource, path: &Path| {
+        p.viewer_source_mark(source, path, true, &|_| panic!("sent to underlying panel"))
+    };
+    assert_eq!(mark(&mut p, &source, &path), Some(true));
+    assert_eq!(
+        p.viewer_source_selection(&source),
+        Some(HashSet::from([path.clone()]))
+    );
+    assert_eq!(p.feed(side).unwrap().selected_bytes, 20);
+    assert_eq!(p.feed(side).unwrap().cursor, 0);
+    assert_eq!(mark(&mut p, &original, &root.join("hidden.txt")), None);
+    p.feed_close(side);
+    assert!(p.viewer_source_selection(&source).is_none());
+    p.feed_find_results(id).unwrap();
+    assert_eq!(mark(&mut p, &source, &path), None);
+    assert_eq!(p.feed(side).unwrap().selected_count, 0);
+}
+
+#[test]
+fn results_pending_mask_cannot_supply_stale_targets_or_override_clear() {
+    let (mut p, id, _) = listed();
+    let side = PaneId::Left;
+    p.feed_find_results(id).unwrap();
+    let commands = RefCell::new(Vec::new());
+    let send = |cmd| record(&commands, cmd);
+    p.request_feed_mask(
+        side,
+        Arc::new(MaskSelection {
+            mode: Default::default(),
+            pattern: "*".into(),
+            case_sensitive: false,
+            select: true,
+            folders: false,
+        }),
+        &send,
+    );
+    assert!(!p.can_target_selection(side));
+    p.feed_action(side, FeedAction::Delete(DeleteMode::Trash), &send);
+    assert!(
+        !commands
+            .borrow()
+            .iter()
+            .any(|cmd| matches!(cmd, Command::PrepareCapturedDelete(_)))
+    );
+    p.feed_action(side, FeedAction::Bulk(SelectionOperation::Clear), &send);
+    p.flush_feed_projections(&send);
+    let commands = commands.borrow();
+    assert!(
+        matches!(commands.last(), Some(Command::ProjectFindFeed(request)) if request.mask.is_none())
+    );
+    assert!(p.can_target_selection(side));
+}
+
+#[test]
+fn results_pending_quick_search_preserves_location_and_is_closed_by_file_commands() {
+    let (mut p, id, _) = listed();
+    let side = PaneId::Left;
+    p.feed_find_results(id).unwrap();
+    let sent = RefCell::new(Vec::new());
+    let send = |cmd| record(&sent, cmd);
+    p.change_search_query(side, "nothing", &send);
+    p.feed_action(side, FeedAction::GoTo, &send);
+    assert!(p.feed(side).is_some());
+    p.feed_action(side, FeedAction::Clipboard { cut: false }, &send);
+    assert!(p.feed(side).unwrap().projection.desired.query.is_empty());
+    assert!(
+        sent.borrow()
+            .iter()
+            .any(|cmd| matches!(cmd, Command::CopyFiles { .. }))
+    );
+}
+
+#[test]
+fn showing_a_missing_result_in_the_other_panel_explains_why_it_is_absent() {
+    let (mut p, id, root) = listed();
+    let side = PaneId::Right;
+    p.feed_find_results(id).unwrap();
+    assert!(p.show_feed_location(PaneId::Left, side, &|_| true));
+    let navigation = p.panes[1].pending.as_ref().unwrap().navigation;
+    let entries: Arc<[Entry]> = [Entry::new(
+        EntryId(1),
+        root.join("a").join("other.txt"),
+        EntryKind::File,
+    )]
+    .into();
+    p.apply(Event::ListingFinished {
+        pane: side,
+        navigation,
+        index: Arc::new(DirectoryIndex::from_entries(&entries)),
+        entries,
+    });
+    let note = p
+        .file_target_note(side)
+        .expect("do not silently point at a different file");
+    assert!(note.value.contains("one.txt"));
+}
+
+#[test]
+fn shift_click_replaces_and_shrinks_the_range_from_its_anchor() {
+    let (mut p, id, _) = listed();
+    let side = PaneId::Left;
+    p.feed_find_results(id).unwrap();
+    p.feed_click(side, 0, false, false);
+    p.feed_click(side, 2, false, true);
+    p.feed_click(side, 1, false, true);
+    assert_eq!(**p.feed(side).unwrap().selected, [true, true, false]);
+    p.feed_click(side, 2, true, false);
+    p.feed_click(side, 1, true, true);
+    assert_eq!(**p.feed(side).unwrap().selected, [true, true, true]);
+}
+
+fn complete_folder(p: &mut Presenter, pane: PaneId) {
+    let navigation = p.panes[pane.index()].pending.as_ref().unwrap().navigation;
+    let entries: Arc<[Entry]> = Arc::default();
+    p.apply(Event::ListingFinished {
+        pane,
+        navigation,
+        index: Arc::new(DirectoryIndex::from_entries(&entries)),
+        entries,
+    });
+}
+
+#[test]
+fn opened_folder_returns_to_the_same_virtual_folder_on_back_parent_or_history_choice() {
+    for gesture in 0..4 {
+        let (mut p, id, root) = listed();
+        let side = PaneId::Left;
+        p.feed_find_results(id).unwrap();
+        p.feed_click(side, 2, true, false);
+        p.change_panel_view_mode(side, 2, &|_| true);
+        let session = p.feed(side).unwrap().session_id;
+        p.open_feed_row(side, 1, &|_| true);
+        assert!(p.feed(side).is_none());
+        complete_folder(&mut p, side);
+        assert_eq!(p.panes[0].display_path(), root.join("b"));
+        let back = p.history_entries(side, false);
+        assert!(
+            back[0]
+                .display
+                .as_ref()
+                .is_some_and(|s| s.starts_with("Search results"))
+        );
+        assert!(!p.history(side, -1, &|_| false), "queue refusal");
+        assert!(p.feed(side).is_none());
+        assert!(match gesture {
+            0 => p.history(side, -1, &|_| true),
+            1 => p.up(side, &|_| true),
+            2 => p.open(side, 0, &|_| true), // The real folder's .. row.
+            _ => p.choose_history_entry(side, false, &back[0].identity, &|_| true),
+        });
+        complete_folder(&mut p, side);
+        let feed = p.feed(side).expect("return to virtual results");
+        assert_eq!(feed.session_id, session);
+        assert_eq!(feed.cursor, 1);
+        assert!(feed.selected[2]);
+        assert_eq!(p.panel_view_mode(side), PanelViewMode::Thumbnails);
+        p.tab_session_changed(side, &|_| true);
+        assert_eq!(
+            p.preferences.values.tabs[0].paths.as_slice(),
+            std::slice::from_ref(&root)
+        );
+        p.feed_close(side);
+        assert_eq!(p.panes[0].display_path(), root);
+    }
+}
+
+#[test]
+fn opening_a_result_can_fail_or_be_cancelled_before_the_listing_finishes() {
+    for cancel in [false, true] {
+        let (mut p, id, root) = listed();
+        let side = PaneId::Left;
+        p.feed_find_results(id).unwrap();
+        p.open_feed_row(side, 1, &|_| true);
+        let navigation = p.panes[0].pending.as_ref().unwrap().navigation;
+        if cancel {
+            assert!(p.history(side, -1, &|_| true));
+            complete_folder(&mut p, side);
+        }
+        p.apply(Event::ListingFailed {
+            pane: side,
+            navigation,
+            error: FsError::from_io("list", &root.join("b"), std::io::ErrorKind::NotFound.into()),
+        });
+        assert_eq!(p.panes[0].history, [root]);
+        assert_eq!(p.feed(side).unwrap().cursor, 1);
+    }
+}
+
+#[test]
+fn forward_and_back_through_a_result_keep_one_snapshot_and_the_deeper_history() {
+    let (mut p, id, root) = listed();
+    let side = PaneId::Left;
+    p.feed_find_results(id).unwrap();
+    p.open_feed_row(side, 1, &|_| true);
+    complete_folder(&mut p, side);
+    assert!(p.navigate(side, root.join("b/sub"), None, &|_| true));
+    complete_folder(&mut p, side);
+    for delta in [-1, -1, 1, 1] {
+        assert!(p.history(side, delta, &|_| true));
+        complete_folder(&mut p, side);
+    }
+    assert_eq!(p.panes[0].display_path(), root.join("b/sub"));
+    assert_eq!(p.history_entries(side, false).len(), 3);
+    assert!(p.history(side, -2, &|_| true));
+    complete_folder(&mut p, side);
+    assert_eq!(p.feed(side).unwrap().cursor, 1);
+}
+
+#[test]
+fn a_provider_change_keeps_find_open_instead_of_installing_partial_results_controls() {
+    let (mut p, id, _) = listed();
+    p.panes[0].archive_request = true;
+    assert!(!p.request_feed_find_results(id, &|_| panic!("wrong provider")));
+    assert!(!p.finds.sessions[&id].feeding);
+    assert!(p.finds.sessions[&id].error.contains("original panel"));
+}
+
+#[test]
+fn deferred_viewer_keeps_the_results_session_across_an_intervening_projection() {
+    let (mut p, id, _) = listed();
+    let side = PaneId::Left;
+    p.viewer_plugins.startup_disabled = Some(Arc::from([]));
+    p.feed_find_results(id).unwrap();
+    let source = p.viewer_source(side);
+    p.feed_action(side, FeedAction::View(false), &|_| true);
+    // F3 schedules the launch on a timer. Closing quick search can replace
+    // the projection before the timer takes the launch.
+    let feed = p.feed_mut(side).unwrap();
+    feed.entries = feed.entries.to_vec().into();
+    p.take_find_viewer().unwrap();
+    assert_eq!(p.take_viewer_source(), source);
+}
+
+#[test]
+fn missing_origin_does_not_destroy_the_results_on_back() {
+    let (mut p, id, root) = listed();
+    let side = PaneId::Left;
+    p.feed_find_results(id).unwrap();
+    let session = p.feed(side).unwrap().session_id;
+    p.open_feed_row(side, 1, &|_| true);
+    complete_folder(&mut p, side);
+    assert!(p.history(side, -1, &|_| true));
+    let navigation = p.panes[0].pending.as_ref().unwrap().navigation;
+    p.apply(Event::ListingFailed {
+        pane: side,
+        navigation,
+        error: FsError::from_io("list", &root, std::io::ErrorKind::NotFound.into()),
+    });
+    p.flush_feeds();
+    assert_eq!(p.feed(side).unwrap().session_id, session);
+    p.feed_close(side);
+    let pane = &p.panes[0];
+    assert_eq!(pane.history[pane.history_index.unwrap()], pane.path);
+}
+
+#[test]
+fn shift_after_bulk_selection_anchors_at_the_current_row() {
+    for operation in [
+        SelectionOperation::Clear,
+        SelectionOperation::All,
+        SelectionOperation::InvertAll,
+    ] {
+        let (mut p, id, _) = listed();
+        let side = PaneId::Left;
+        p.feed_find_results(id).unwrap();
+        p.feed_click(side, 0, false, false);
+        p.feed_click(side, 2, false, true);
+        p.feed_action(side, FeedAction::Bulk(operation), &|_| true);
+        p.feed_click(side, 1, false, true);
+        assert_eq!(**p.feed(side).unwrap().selected, [false, true, true]);
+    }
+}
+
+#[test]
+fn a_file_replaced_by_a_folder_cannot_send_the_panel_away_on_a_delayed_open() {
+    for newer in [false, true] {
+        for target in [false, true] {
+            let (mut p, id, root) = listed();
+            let pane = PaneId::Left;
+            p.feed_find_results(id).unwrap();
+            let commands = RefCell::new(Vec::new());
+            p.open_feed_row(pane, 0, &|cmd| record(&commands, cmd));
+            let Some(Command::OpenEntry {
+                request,
+                navigation,
+                path,
+                ..
+            }) = commands.into_inner().pop()
+            else {
+                panic!("expected file activation")
+            };
+            if newer {
+                p.feed_find_results(id).unwrap();
+            }
+            let session = p.feed(pane).unwrap().session_id;
+            let result = if target {
+                DesktopActionResult::OpenDirectoryTarget {
+                    pane,
+                    navigation,
+                    path,
+                    target: root.join("unexpected"),
+                }
+            } else {
+                DesktopActionResult::OpenDirectory {
+                    pane,
+                    navigation,
+                    path,
+                }
+            };
+            let sent = RefCell::new(Vec::new());
+            p.apply_with_sender(
+                Event::DesktopActionFinished {
+                    request,
+                    result: Ok(result),
+                },
+                &|cmd| record(&sent, cmd),
+            );
+            assert_eq!(p.feed(pane).map(|feed| feed.session_id), Some(session));
+            assert!(p.panes[0].pending.is_none());
+            assert_eq!(
+                sent.borrow()
+                    .iter()
+                    .any(|cmd| matches!(cmd,Command::ProjectFindFeed(r) if r.refresh)),
+                !newer
+            );
+        }
+    }
+}
+
+fn start_mask(p: &mut Presenter) {
+    assert!(p.request_feed_mask(
+        PaneId::Left,
+        Arc::new(MaskSelection {
+            mode: Default::default(),
+            pattern: "*.log".into(),
+            case_sensitive: false,
+            select: true,
+            folders: false,
+        }),
+        &|_| true
+    ));
+}
+
+#[test]
+fn copy_finishing_does_not_cancel_a_newer_selection_mask() {
+    let (mut p, id, root) = listed();
+    let side = PaneId::Left;
+    p.feed_find_results(id).unwrap();
+    p.feed_click(side, 0, true, false);
+    p.feed_click(side, 1, false, false);
+    let operation = OperationId(83);
+    p.track_copy_selection(operation);
+    start_mask(&mut p);
+    p.complete_copy_selection(
+        operation,
+        vec![CompletedCopySource::Native(root.join("a/one.txt"))],
+    );
+    assert_eq!(p.feed(side).unwrap().selected_count, 0);
+    assert!(!p.can_target_selection(side), "still waiting on *.log");
+    let sent = RefCell::new(Vec::new());
+    p.flush_feed_projections(&|cmd| record(&sent, cmd));
+    assert!(matches!(sent.borrow().last(), Some(Command::ProjectFindFeed(r)) if r.mask.is_some()));
+}
+
+#[test]
+fn folder_measurement_does_not_capture_marks_before_the_mask_is_ready() {
+    let (mut p, id, _) = listed();
+    p.feed_find_results(id).unwrap();
+    start_mask(&mut p);
+    let sent = RefCell::new(Vec::new());
+    p.request_find_feed_sizes(PaneId::Left, &|cmd| record(&sent, cmd));
+    assert!(
+        !sent
+            .borrow()
+            .iter()
+            .any(|cmd| matches!(cmd, Command::ComputeFindFeedSizes(_)))
+    );
+}
+
+#[test]
+fn show_in_other_panel_allows_back_to_a_different_results_list_there() {
+    let (mut p, id, _) = listed();
+    let (left, right) = (PaneId::Left, PaneId::Right);
+    p.feed_find_results(id).unwrap();
+    p.finds.sessions.get_mut(&id).unwrap().origin = right;
+    assert!(p.navigate(right, p.panes[1].path.clone(), None, &|_| true));
+    complete_folder(&mut p, right);
+    p.feed_find_results(id).unwrap();
+    p.feed_click(right, 2, true, false);
+    let former = p.feed(right).unwrap().session_id;
+    assert!(p.show_feed_location(left, right, &|_| true));
+    complete_folder(&mut p, right);
+    assert!(p.history(right, -1, &|_| true));
+    complete_folder(&mut p, right);
+    assert_eq!(p.feed(right).map(|f| f.session_id), Some(former));
+    assert!(p.feed(right).unwrap().selected[2]);
+    assert!(p.feed(left).is_some());
+}
+
+#[test]
+fn a_new_feed_while_a_result_folder_is_loading_replaces_the_old_return_point() {
+    let (mut p, id, root) = listed();
+    let side = PaneId::Left;
+    p.feed_find_results(id).unwrap();
+    p.open_feed_row(side, 1, &|_| true);
+    let navigation = p.panes[0].pending.as_ref().unwrap().navigation;
+    p.feed_find_results(id).unwrap();
+    let session = p.feed(side).unwrap().session_id;
+    p.apply(Event::ListingFailed {
+        pane: side,
+        navigation,
+        error: FsError::from_io("list", &root.join("b"), std::io::ErrorKind::NotFound.into()),
+    });
+    p.flush_feeds();
+    assert_eq!(p.feed(side).map(|f| f.session_id), Some(session));
+    p.feed_close(side);
+    assert_eq!(p.panes[0].display_path(), root);
+}
+
+#[test]
+fn backend_parent_recovery_cannot_take_over_a_results_visit_or_return() {
+    for visit in ["open", "back", "cancel", "reveal"] {
+        let (mut p, id, _) = listed();
+        let side = PaneId::Left;
+        p.feed_find_results(id).unwrap();
+        let session = p.feed(side).unwrap().session_id;
+        let pane = if visit == "reveal" {
+            assert!(p.show_feed_location(side, PaneId::Right, &|_| true));
+            PaneId::Right
+        } else {
+            p.open_feed_row(side, 1, &|_| true);
+            if visit == "back" {
+                complete_folder(&mut p, side);
+            }
+            if visit != "open" {
+                assert!(p.history(side, -1, &|_| true));
+            }
+            side
+        };
+        let request = p.panes[pane.index()].pending.as_ref().unwrap();
+        let event = Event::ListingFallback {
+            pane,
+            navigation: request.navigation,
+            path: request.path.parent().unwrap().to_owned(),
+            error: FsError::from_io("list", &request.path, std::io::ErrorKind::NotFound.into()),
+        };
+        p.apply_with_sender(event, &|_| true);
+        assert!(
+            p.panes[pane.index()].pending.is_none(),
+            "unrelated parent requested for {visit}"
+        );
+        assert_eq!(p.feed(side).map(|f| f.session_id), Some(session), "{visit}");
+    }
+}
+
+#[test]
+fn refresh_that_loses_the_cursor_uses_its_neighbour_instead_of_the_first_row() {
+    let (mut p, id, _) = listed();
+    let side = PaneId::Left;
+    p.feed_find_results(id).unwrap();
+    p.feed_click(side, 2, false, false);
+    p.refresh_feed(side);
+    let commands = RefCell::new(Vec::new());
+    p.flush_feed_projections(&|cmd| record(&commands, cmd));
+    let Some(Command::ProjectFindFeed(request)) = commands.into_inner().pop() else {
+        panic!("no refresh")
+    };
+    let entries: Arc<[Entry]> = request.visible[..2].to_vec().into();
+    p.apply(Event::FindFeedProjected(Box::new(
+        FindFeedProjectionResult {
+            request: FindFeedProjectionStamp {
+                id: request.id,
+                pane: side,
+                rows_serial: request.rows_serial,
+                selection_revision: request.selection_revision,
+            },
+            result: Ok(FindFeedProjection {
+                all_entries: entries.clone(),
+                index: Arc::new(DirectoryIndex::from_entries(&entries)),
+                entries,
+                matches: Arc::default(),
+                selected: Arc::new(vec![false; 2]),
+                selected_count: 0,
+                selected_bytes: 0,
+                cursor: 0,
+            }),
+        },
+    )));
+    assert_eq!(p.feed(side).unwrap().cursor, 1);
+}
+
+#[test]
+fn reveal_in_the_same_directory_clears_a_conflicting_quick_search_on_acceptance() {
+    let (mut p, id, root) = listed();
+    let (source, destination) = (PaneId::Left, PaneId::Right);
+    assert!(p.navigate(destination, root.join("a"), None, &|_| true));
+    complete_folder(&mut p, destination);
+    p.change_search_query(destination, "unrelated", &|_| true);
+    p.feed_find_results(id).unwrap();
+    assert!(!p.show_feed_location(source, destination, &|_| false));
+    assert_eq!(p.panes[1].search.query, "unrelated");
+    assert!(p.show_feed_location(source, destination, &|_| true));
+    assert!(p.panes[1].search.query.is_empty());
+    let navigation = p.panes[1].pending.as_ref().unwrap().navigation;
+    let entries: Arc<[Entry]> = [
+        Entry::new(EntryId(1), root.join("a/unrelated.txt"), EntryKind::File),
+        Entry::new(EntryId(2), root.join("a/one.txt"), EntryKind::File),
+    ]
+    .into();
+    p.apply(Event::ListingFinished {
+        pane: destination,
+        navigation,
+        index: Arc::new(DirectoryIndex::from_entries(&entries)),
+        entries,
+    });
+    assert_eq!(p.panes[1].cursor, Some(EntryId(2)));
+    assert!(p.feed(source).is_some());
+}
+
+#[test]
+fn a_replaced_mark_cannot_move_the_new_occupant_before_rename_reconciliation() {
+    let (mut p, id, root) = listed();
+    let side = PaneId::Left;
+    let replacement = root.join("a/two.log");
+    p.finds.sessions.get_mut(&id).unwrap().results[2] = result(
+        3,
+        entry(replacement.clone(), EntryKind::File, Some(12)),
+        None,
+    );
+    p.feed_find_results(id).unwrap();
+    p.feed_click(side, 2, true, false);
+    p.feed_click(side, 0, false, false);
+    p.feed_rename(side, &|_| true);
+    let progress = Arc::make_mut(p.operations.progress.last_mut().unwrap());
+    progress.state = OperationState::Completed;
+    progress.completed = 1;
+    progress.renamed_to = Some(replacement);
+    p.finish_feed_mutation(side);
+    assert!(p.feed(side).unwrap().projection.renamed.is_some());
+    p.feed_action(side, FeedAction::Transfer(TransferIntent::Move), &|_| true);
+    assert!(p.copies.draft.is_none());
+    assert!(!p.can_target_selection(side));
+    assert!(p.feed(side).unwrap().files().is_none());
 }

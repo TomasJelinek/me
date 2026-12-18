@@ -125,6 +125,7 @@ pub mod reclaim;
 mod rectangle_summary;
 mod scan_cache;
 mod search;
+mod search_results;
 mod selection;
 mod selection_sizes;
 mod shell_menu;
@@ -652,7 +653,7 @@ impl EngineServices {
         let mut find = find::Controller::with_archives(
             scope.clone(),
             resources.find,
-            self.find,
+            self.find.clone(),
             find_archives,
             self.locale.clone(),
             self.outbox.clone(),
@@ -1217,7 +1218,7 @@ impl EngineServices {
                         Some(Command::CancelComparison(id)) => comparison.cancel(id),
                         Some(Command::ValidatePanelFilter(request)) => filters.validate(request),
                         Some(Command::ValidateSelectionMask(request)) => filters.validate_mask(request),
-                        Some(Command::ProjectFindFeed(request)) => filters.project_feed(request, self.locale.clone()),
+                        Some(Command::ProjectFindFeed(request)) => filters.project_feed(request, self.locale.clone(), self.find.clone(), scope.clone()),
                         Some(Command::BuildFindFeed(request)) => filters.build_feed(request),
                         Some(Command::ComputeFindFeedSizes(request)) => feed_sizes.compute(request,&mut tasks),
                         Some(Command::MeasureFindFeedEntry(request)) => feed_sizes.measure(request,&mut tasks),
@@ -1243,6 +1244,7 @@ impl EngineServices {
                         Some(Command::StartDrag { id, earliest_drop }) => drag_drop.start(id, earliest_drop).await,
                         Some(Command::CancelDrag(id)) => drag_drop.cancel(id).await,
                         Some(Command::AcceptDrop { token, id, verification }) => drag_drop.accept(token, id, verification, &copies).await,
+                        Some(Command::AcceptDropWithOptions(options)) => drag_drop.accept_with_options(*options, &copies).await,
                         Some(Command::RejectDrop(token)) => drag_drop.reject(token),
                         Some(Command::InternalDrop(request)) => {
                             if let Some(command) = drag_drop.internal_request(*request).await
@@ -1284,6 +1286,7 @@ impl EngineServices {
                         Some(Command::OpenUrl { request, url }) => desktop.open_url(request, url, &mut tasks).await,
                         Some(Command::SetCommandIconView { generation, targets }) => desktop.command_icons(generation, targets),
                         Some(Command::SetFileIconView { generation, targets }) => desktop.file_icons(generation, targets),
+                        Some(Command::SetConflictIcons(keys)) => desktop.conflict_icons(keys),
                         Some(Command::SetIconEdges(edges)) => desktop.icon_edges(edges),
                         Some(Command::ListViewerPlugins) => viewer_plugins.refresh(),
                         Some(Command::ListComparatorCapabilities { disabled_plugins }) => {
@@ -1562,6 +1565,7 @@ impl EngineServices {
         drop(folder_presence);
         user_commands.stop();
         find.shutdown();
+        drop(filters);
         operations.shutdown();
         copies.shutdown();
         drop(neighborhood);

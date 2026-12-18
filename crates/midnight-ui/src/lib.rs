@@ -222,6 +222,22 @@ impl RowStructure {
             } == next
     }
 
+    fn from_presenter(state: &Presenter, side: PaneId) -> Self {
+        if let Some(feed) = state.feed(side) {
+            return Self {
+                navigation: feed.session_id,
+                displayed: NavigationId(feed.rows_serial),
+                entries: feed.entries.as_ptr() as usize,
+                length: feed.entries.len(),
+                parent: 0,
+                streaming: false,
+                view: feed.projection.view_revision,
+                tree_layout: None,
+            };
+        }
+        Self::from_pane(&state.panes[side.index()])
+    }
+
     fn from_pane(pane: &presenter::Pane) -> Self {
         Self {
             navigation: pane.row_generation(),
@@ -240,7 +256,7 @@ impl RowStructure {
 
 impl Rows {
     fn new(presenter: Rc<RefCell<Presenter>>, pane: PaneId) -> Self {
-        let structure = RowStructure::from_pane(&presenter.borrow().panes[pane.index()]);
+        let structure = RowStructure::from_presenter(&presenter.borrow(), pane);
         Self {
             presenter,
             pane,
@@ -341,8 +357,13 @@ impl Model for Rows {
     type Data = FileRow;
     fn row_count(&self) -> usize {
         let state = self.presenter.borrow();
-        let pane = &state.panes[self.pane.index()];
-        pane.display_len() + pane.parent_offset()
+        state.feed(self.pane).map_or_else(
+            || {
+                let pane = &state.panes[self.pane.index()];
+                pane.display_len() + pane.parent_offset()
+            },
+            |feed| feed.entries.len(),
+        )
     }
     fn row_data(&self, index: usize) -> Option<FileRow> {
         let row = self.presentation(&self.presenter.borrow(), index);
@@ -369,7 +390,8 @@ impl Rows {
     /// Row `index` as the panel shows it.
     fn presentation(&self, state: &Presenter, index: usize) -> Option<FileRow> {
         let pane = &state.panes[self.pane.index()];
-        if pane.has_parent() && index == 0 {
+        let feed = state.feed(self.pane);
+        if feed.is_none() && pane.has_parent() && index == 0 {
             return Some(FileRow {
                 identity: format!(
                     "{}:{}:parent",
@@ -396,50 +418,69 @@ impl Rows {
                 ..Default::default()
             });
         }
-        let index = index.checked_sub(pane.parent_offset())?;
-        let entry = pane.display_entry(index)?;
-        let metadata = if pane.showing_stream() {
+        let entry = state.preview_rows(self.pane).entry(index)?;
+        let index = if feed.is_some() {
+            index
+        } else {
+            index.checked_sub(pane.parent_offset())?
+        };
+        let metadata = if feed.is_none() && pane.showing_stream() {
             pane.metadata.get(&entry.id).unwrap_or(&entry.metadata)
         } else {
             &entry.metadata
         };
         let directory = matches!(entry.kind, EntryKind::Directory | EntryKind::DirectoryLink);
-        let (size, size_state, size_running, size_hint) = if directory {
-            size_presentation::folder_size(
-                pane.folder_size(entry),
-                pane.folder_size_running(entry),
-                pane.size_scan_covers(entry) && pane.tree_view().is_none(),
-                state.preferences.values.size_display,
-                &state.number_locale,
-            )
-        } else {
-            (
-                metadata
-                    .size
-                    .map(|bytes| {
-                        size_presentation::file_size(
-                            bytes,
-                            state.preferences.values.size_display,
-                            &state.number_locale,
-                        )
-                    })
-                    .unwrap_or_else(|| "—".into()),
-                0,
-                false,
-                "File length from backend metadata.".into(),
-            )
-        };
+        let (size, size_state, size_running, size_hint) =
+            if let Some(feed) = feed.filter(|_| directory) {
+                feed.sizes.presentation(entry, state)
+            } else if directory {
+                size_presentation::folder_size(
+                    pane.folder_size(entry),
+                    pane.folder_size_running(entry),
+                    pane.size_scan_covers(entry) && pane.tree_view().is_none(),
+                    state.preferences.values.size_display,
+                    &state.number_locale,
+                )
+            } else {
+                (
+                    metadata
+                        .size
+                        .map(|bytes| {
+                            size_presentation::file_size(
+                                bytes,
+                                state.preferences.values.size_display,
+                                &state.number_locale,
+                            )
+                        })
+                        .unwrap_or_else(|| "—".into()),
+                    0,
+                    false,
+                    "File length from backend metadata.".into(),
+                )
+            };
         let (modified_date, modified_time) = time_presentation::modified_columns(metadata);
         let preferences = &state.preferences.values;
-        let detailed = preferences.panel_view_modes[self.pane.index()] == PanelViewMode::Detailed;
-        let extra = if detailed {
+        let detailed = state.panel_view_mode(self.pane) == PanelViewMode::Detailed;
+        let extra = if detailed && feed.is_none() {
             state.detailed_column_metadata(self.pane, entry.id)
         } else {
             None
         };
         // The comparison's verdict, worded only for the rows Slint asks for.
-        let (compare_mark, compare_detail) = state.comparison_badge(self.pane, entry, metadata);
-        let filename_style = state.filename_style(self.pane, entry);
+        let (compare_mark, compare_detail) = if feed.is_some() {
+            Default::default()
+        } else {
+            state.comparison_badge(self.pane, entry, metadata)
+        };
+        let filename_style = feed
+            .is_none()
+            .then(|| state.filename_style(self.pane, entry))
+            .flatten();
+        let folder = feed
+            .and_then(|_| entry.path.parent())
+            .map(|path| shown_text(&path.to_string_lossy()))
+            .unwrap_or_default();
+        let tree_row = feed.is_none().then(|| pane.tree_row(index)).flatten();
         let thumbnail = state.thumbnail_image(self.pane, entry);
         let preview = thumbnail.is_some() && thumbnail_presentation::is_preview(entry);
         let name = shown_text(&entry.display_name);
@@ -448,15 +489,25 @@ impl Rows {
         Some(FileRow {
             // Include intent and committed generations: a pending refresh may keep
             // the old rows visible, and a provider may recycle IDs at its commit.
-            identity: pane.row_identity(entry).into(),
+            identity: feed
+                .map_or_else(|| pane.row_identity(entry), |feed| feed.row_identity(entry))
+                .into(),
+            folder_tail: crate::path_tail(&folder),
+            folder,
             name,
             thumbnail_stem,
             thumbnail_extension,
             thumbnail_stem_end,
             parent_entry: false,
-            tree_depth: pane.tree_row(index).map_or(0, |row| row.depth as i32),
-            tree_disclosure: pane.tree_row(index).map_or_else(
-                || pane.root_presence_disclosure(entry),
+            tree_depth: tree_row.map_or(0, |row| row.depth as i32),
+            tree_disclosure: tree_row.map_or_else(
+                || {
+                    if feed.is_some() {
+                        0
+                    } else {
+                        pane.root_presence_disclosure(entry)
+                    }
+                },
                 |row| match row.disclosure {
                     TreeDisclosure::None => 0,
                     TreeDisclosure::Unknown => 1,
@@ -467,23 +518,32 @@ impl Rows {
                     TreeDisclosure::Failed => 6,
                 },
             ),
-            tree_error: shown_text(pane.tree_row(index).map_or_else(
-                || pane.root_presence_error(entry.id),
+            tree_error: shown_text(tree_row.map_or_else(
+                || {
+                    if feed.is_some() {
+                        ""
+                    } else {
+                        pane.root_presence_error(entry.id)
+                    }
+                },
                 |row| row.error.as_deref().unwrap_or_default(),
             )),
-            tree_expanded: pane.tree_row(index).is_some_and(|row| row.expanded),
+            tree_expanded: tree_row.is_some_and(|row| row.expanded),
             // The search highlight ends at a byte of the raw name; the shown name escapes
             // explicit bidirectional controls before it.
             prefix_end: i32::try_from(visible_name_offset(
                 &entry.display_name,
-                pane.search_prefix_end(index),
+                feed.map_or_else(
+                    || pane.search_prefix_end(index),
+                    |feed| feed.projection.prefix_end(index),
+                ),
             ))
             .unwrap_or(0),
             compressed: metadata.compression == CompressionStatus::Compressed,
             encrypted: entry.virtual_node.as_ref().is_some_and(|node| {
                 node.access.encryption != midnight_core::ArchiveEncryption::None
             }),
-            browsable_archive: state.can_browse_archive(entry),
+            browsable_archive: feed.is_none() && state.can_browse_archive(entry),
             // Hidden items, and files cut to the clipboard until a Paste moves them.
             dim_icon: detail_attributes::dim_icon(metadata) || state.is_cut(&entry.path),
             size: size.into(),
@@ -491,7 +551,11 @@ impl Rows {
             size_running,
             size_hint: size_hint.into(),
             warning_revision: if size_state == 3 {
-                pane.folder_warning_revision(entry).into()
+                feed.map_or_else(
+                    || pane.folder_warning_revision(entry),
+                    |feed| format!("results:{}:{}", feed.rows_serial, feed.revision),
+                )
+                .into()
             } else {
                 Default::default()
             },
@@ -524,13 +588,16 @@ impl Rows {
                 state.desktop.entry_image(
                     &IconKey::for_entry(entry),
                     IconPlace::Entry(self.pane),
-                    state.can_browse_archive(entry),
+                    feed.is_none() && state.can_browse_archive(entry),
                 )
             }),
             preview,
             directory,
-            selected: pane.selection_visible(entry),
-            cursor: pane.cursor == Some(entry.id),
+            selected: feed.map_or_else(|| pane.selection_visible(entry), |feed| feed.marked(index)),
+            cursor: feed.map_or_else(
+                || pane.cursor == Some(entry.id),
+                |feed| feed.cursor == index,
+            ),
             compare_mark,
             compare_detail: compare_detail.into(),
             color_rule: filename_style.is_some(),
@@ -900,8 +967,8 @@ fn refresh_properties(window: &MainWindow, presenter: &Presenter, reset_rows: bo
         PanelViewMode::Brief => 1,
         PanelViewMode::Thumbnails => 2,
     };
-    window.set_left_view_mode(mode_index(presenter.preferences.values.panel_view_modes[0]));
-    window.set_right_view_mode(mode_index(presenter.preferences.values.panel_view_modes[1]));
+    window.set_left_view_mode(mode_index(presenter.panel_view_mode(PaneId::Left)));
+    window.set_right_view_mode(mode_index(presenter.panel_view_mode(PaneId::Right)));
     window.set_thumbnails_enabled(presenter.preferences.values.thumbnails_enabled);
     window.set_thumbnails_network(presenter.preferences.values.thumbnails_network);
     window.set_thumbnails_archives(presenter.preferences.values.thumbnails_archives);
@@ -909,6 +976,11 @@ fn refresh_properties(window: &MainWindow, presenter: &Presenter, reset_rows: bo
     window.set_quick_search_filter(presenter.preferences.values.quick_search_filter);
     window.set_show_system_folders(presenter.preferences.values.show_system_folders);
     window.set_keep_replaced_files(presenter.preferences.values.keep_replaced_files);
+    window.set_drop_confirmation_index(match presenter.preferences.values.drop_confirmation {
+        DropConfirmation::Never => 0,
+        DropConfirmation::WhenAdvisable => 1,
+        DropConfirmation::Always => 2,
+    });
     window.set_active_pane(presenter.active.index() as i32);
     window.set_volumes_revision(presenter.volumes_revision);
     // Capture presentation before a pending listing can shrink the virtualized model.
@@ -925,16 +997,36 @@ fn refresh_properties(window: &MainWindow, presenter: &Presenter, reset_rows: bo
         .enumerate()
     {
         let p = &presenter.panes[index];
-        let context = p.search.input_context.0.to_string().into();
-        let query = p.search.query.as_str().into();
-        let matches = i32::try_from(p.search_match_count()).unwrap_or(i32::MAX);
+        let side = pane(index as i32);
+        let feed = presenter.feed(side);
+        let context = feed
+            .map_or_else(
+                || p.search.input_context.0.to_string(),
+                |feed| format!("results:{}", feed.session_id),
+            )
+            .into();
+        let (query, pending, matches) = if let Some(feed) = feed {
+            let view = &feed.projection;
+            (
+                view.desired.query.as_str().into(),
+                view.search_pending(),
+                view.matches.len(),
+            )
+        } else {
+            (
+                p.search.query.as_str().into(),
+                p.search.pending,
+                p.search_match_count(),
+            )
+        };
+        let matches = i32::try_from(matches).unwrap_or(i32::MAX);
         if index == 0 {
             if window.get_left_search_context() != context {
                 window.invoke_reset_files_input(0);
             }
             window.set_left_search_context(context);
             window.set_left_search_query(query);
-            window.set_left_search_pending(p.search.pending);
+            window.set_left_search_pending(pending);
             window.set_left_search_count(matches);
         } else {
             if window.get_right_search_context() != context {
@@ -942,12 +1034,12 @@ fn refresh_properties(window: &MainWindow, presenter: &Presenter, reset_rows: bo
             }
             window.set_right_search_context(context);
             window.set_right_search_query(query);
-            window.set_right_search_pending(p.search.pending);
+            window.set_right_search_pending(pending);
             window.set_right_search_count(matches);
         }
         if let Some(rows) = model.as_any().downcast_ref::<Rows>() {
-            if presenter.preferences.values.panel_view_modes[index] == PanelViewMode::Brief {
-                brief_layout::refresh(window, rows, p);
+            if presenter.panel_view_mode(side) == PanelViewMode::Brief {
+                brief_layout::refresh(window, rows, presenter);
             }
             let (first, end) = if index == 0 {
                 (
@@ -960,14 +1052,43 @@ fn refresh_properties(window: &MainWindow, presenter: &Presenter, reset_rows: bo
                     window.get_right_visible_row_end(),
                 )
             };
-            rows.refresh(p, first.max(0) as usize, end.max(0) as usize, reset_rows);
+            if feed.is_some() {
+                rows.refresh_structure(
+                    RowStructure::from_presenter(presenter, side),
+                    None,
+                    first.max(0) as usize,
+                    end.max(0) as usize,
+                    true,
+                );
+            } else {
+                rows.refresh(p, first.max(0) as usize, end.max(0) as usize, reset_rows);
+            }
         }
         // The path editor starts from this text; `Presenter::navigate_text` maps it back.
         let location = shown_text(&p.display_location_text());
-        let cursor = p.cursor_index().map_or(-1, |i| i as i32);
+        let view = if index == 0 {
+            window.global::<FeedPresentation>().get_left()
+        } else {
+            window.global::<FeedPresentation>().get_right()
+        };
+        let cursor = if view.open {
+            view.cursor
+        } else {
+            p.cursor_index().map_or(-1, |i| i as i32)
+        };
+        let sort = if view.open {
+            view.sort_column
+        } else {
+            column_index(p.sort.column)
+        };
+        let descending = if view.open {
+            view.descending
+        } else {
+            p.sort.descending
+        };
         // A navigation key shows the cursor row even when the cursor stays.
         let requested = p.reveal_cursor.take();
-        reveal[index] = !p.preserve_viewport
+        reveal[index] = (view.open || !p.preserve_viewport)
             && (requested
                 || if index == 0 {
                     window.get_left_path() != location || window.get_left_cursor() != cursor
@@ -1015,27 +1136,39 @@ fn refresh_properties(window: &MainWindow, presenter: &Presenter, reset_rows: bo
             PaneId::Right
         };
         // Copying or inspecting the shown error maps it back (`Presenter::copy_panel_error`).
-        let error = shown_text(presenter.panel_error_text(pane_id));
+        if view.open {
+            status = view.status.to_string();
+        }
+        let error = if view.open {
+            SharedString::default()
+        } else {
+            shown_text(presenter.panel_error_text(pane_id))
+        };
         // What Enter or a command did not do takes the pane's status row while it applies;
         // then the result of a directory comparison started from this pane, why a
         // Thumbnails view shows no previews, a failed filename-color match and the watch
         // status. None of them is a dialog or takes the keyboard.
-        let (watch, watch_details): (SharedString, String) =
-            if let Some(note) = presenter.search_note(pane_id) {
-                (note.into(), String::new())
-            } else if let Some((line, details)) = presenter.comparison_note(pane_id) {
-                (shown_text(line), details.to_owned())
-            } else if let Some(previews) = presenter.thumbnail_status(pane_id) {
-                (shown_text(&previews.text), previews.details)
-            } else if let Some(failure) = presenter.filename_colors_failure(pane_id) {
-                (shown_text(&failure), String::new())
-            } else {
-                presenter
-                    .watch_notice(pane_id)
-                    .map_or((SharedString::new(), String::new()), |notice| {
-                        (notice.text.into(), notice.details)
-                    })
-            };
+        let (watch, watch_details): (SharedString, String) = if view.open {
+            presenter
+                .thumbnail_status(side)
+                .map_or_else(Default::default, |info| {
+                    (shown_text(&info.text), info.details)
+                })
+        } else if let Some(note) = presenter.search_note(pane_id) {
+            (note.into(), String::new())
+        } else if let Some((line, details)) = presenter.comparison_note(pane_id) {
+            (shown_text(line), details.to_owned())
+        } else if let Some(previews) = presenter.thumbnail_status(pane_id) {
+            (shown_text(&previews.text), previews.details)
+        } else if let Some(failure) = presenter.filename_colors_failure(pane_id) {
+            (shown_text(&failure), String::new())
+        } else {
+            presenter
+                .watch_notice(pane_id)
+                .map_or((SharedString::new(), String::new()), |notice| {
+                    (notice.text.into(), notice.details)
+                })
+        };
         if index == 0 {
             window.set_left_watch_status(watch);
             window.set_left_watch_details(shown_text(&watch_details));
@@ -1045,10 +1178,10 @@ fn refresh_properties(window: &MainWindow, presenter: &Presenter, reset_rows: bo
             window.set_left_can_elevate(presenter.can_retry_directory_elevated(PaneId::Left));
             window.set_left_error(error);
             window.set_left_error_revision(p.error_revision().into());
-            window.set_left_loading(p.loading_shown());
-            window.set_left_cursor(p.cursor_index().map_or(-1, |i| i as i32));
-            window.set_left_sort(column_index(p.sort.column));
-            window.set_left_descending(p.sort.descending);
+            window.set_left_loading(!view.open && p.loading_shown());
+            window.set_left_cursor(cursor);
+            window.set_left_sort(sort);
+            window.set_left_descending(descending);
         } else {
             window.set_right_watch_status(watch);
             window.set_right_watch_details(shown_text(&watch_details));
@@ -1058,10 +1191,10 @@ fn refresh_properties(window: &MainWindow, presenter: &Presenter, reset_rows: bo
             window.set_right_can_elevate(presenter.can_retry_directory_elevated(PaneId::Right));
             window.set_right_error(error);
             window.set_right_error_revision(p.error_revision().into());
-            window.set_right_loading(p.loading_shown());
-            window.set_right_cursor(p.cursor_index().map_or(-1, |i| i as i32));
-            window.set_right_sort(column_index(p.sort.column));
-            window.set_right_descending(p.sort.descending);
+            window.set_right_loading(!view.open && p.loading_shown());
+            window.set_right_cursor(cursor);
+            window.set_right_sort(sort);
+            window.set_right_descending(descending);
         }
     }
     let [left_hold, right_hold] = presenter.mutation_holds();
@@ -1294,6 +1427,7 @@ pub fn close_tool_windows(window: &MainWindow) {
 /// [`install`] includes this initializer. UI-only hosts that attach individual
 /// callbacks can use it without a presenter or backend; native editors retain focus.
 pub fn install_file_keys(window: &MainWindow) {
+    brief_layout::install(window);
     panel_pointer::install(window);
     dialog_focus::install_key_focus(window);
     metadata_presentation::install_permissions(window);
@@ -1703,6 +1837,7 @@ pub fn install_with_owned(
         w.set_active_pane(id.index() as i32);
         w.invoke_focus_files();
         match action {
+            0 | 2 | 4 if p.feed(id).is_some() => p.feed_close(id),
             0 => {
                 p.history(id, -1, s);
             }
@@ -1716,6 +1851,16 @@ pub fn install_with_owned(
                 p.go_root(id, s);
             }
             5 => p.toggle_hidden_files(s),
+            6 => {
+                if p.show_feed_location(id, id.other(), s) {
+                    w.set_panel_zoomed(false);
+                    if w.get_compact_window() {
+                        p.active = id.other();
+                        w.set_active_pane(p.active.index() as i32);
+                        w.invoke_focus_files();
+                    }
+                }
+            }
             _ => p.refresh_all(s),
         }
     });
@@ -1724,7 +1869,21 @@ pub fn install_with_owned(
         p.active = id;
         w.set_active_pane(id.index() as i32);
         w.invoke_focus_files();
-        p.sort(id, column(col), s);
+        if col == 8 {
+            if let Some(feed) = p.feed(id) {
+                let current = feed.projection.desired.sort;
+                p.request_feed_sort(
+                    id,
+                    FindSortSpec {
+                        column: FindSortColumn::Path,
+                        descending: current.column == FindSortColumn::Path && !current.descending,
+                    },
+                    s,
+                );
+            }
+        } else {
+            p.sort(id, column(col), s);
+        }
     });
     callback!(on_bulk_selection, |w, p, s, id, operation| {
         let operation = match operation {
@@ -1747,7 +1906,11 @@ pub fn install_with_owned(
         let id = pane(id);
         p.active = id;
         w.set_active_pane(id.index() as i32);
-        p.bulk_selection(id, operation, s);
+        if p.feed(id).is_some() {
+            p.feed_action(id, presenter::find::feed::FeedAction::Bulk(operation), s);
+        } else {
+            p.bulk_selection(id, operation, s);
+        }
     });
     callback!(on_search_edited, |w, p, s, id, query| {
         p.change_search_query(pane(id), query.as_str(), s);
@@ -1771,6 +1934,9 @@ pub fn install_with_owned(
     callback!(on_keep_replaced_files_changed, false, |_w, p, s, keep| {
         p.change_keep_replaced_files(keep, s);
     });
+    callback!(on_drop_confirmation_changed, false, |_w, p, s, index| {
+        p.change_drop_confirmation(index, s);
+    });
     {
         let weak = window.as_weak();
         let state = presenter.clone();
@@ -1780,6 +1946,13 @@ pub fn install_with_owned(
                 return;
             };
             let id = pane(id);
+            if state.borrow().feed(id).is_some() {
+                if let Ok(row) = usize::try_from(row) {
+                    state.borrow_mut().feed_click(id, row, toggle, shift);
+                    refresh_properties(&window, &state.borrow(), true);
+                }
+                return;
+            }
             let old = {
                 let mut presenter = state.borrow_mut();
                 let old = presenter.panes[id.index()].cursor_index();
@@ -1849,6 +2022,10 @@ pub fn install_with_owned(
         p.active = id;
         w.set_active_pane(id.index() as i32);
         w.invoke_focus_files();
+        if p.feed(id).is_some() {
+            p.open_feed_row(id, row as usize, s);
+            return;
+        }
         // A double-click opens the clicked row, matching the quick search or not.
         p.panel_row_command(id, s, |p| p.open(id, row as usize, s));
     });
@@ -1858,6 +2035,53 @@ pub fn install_with_owned(
             p.active = id.other();
             w.set_active_pane(p.active.index() as i32);
             w.invoke_focus_files();
+        } else if let Some(feed) = p.feed(id) {
+            let (mode, columns, rows) = if id == PaneId::Left {
+                (
+                    w.get_left_view_mode(),
+                    w.get_left_page_columns(),
+                    w.get_left_view_rows(),
+                )
+            } else {
+                (
+                    w.get_right_view_mode(),
+                    w.get_right_page_columns(),
+                    w.get_right_view_rows(),
+                )
+            };
+            let current = feed.cursor;
+            if key == 1 {
+                if feed.focus_matches_search() {
+                    p.open_feed_row(id, current, s);
+                }
+            } else if (2..=7).contains(&key) && !feed.projection.desired.query.is_empty() {
+                p.move_feed_match(id, key, rows.max(1) as usize);
+            } else if let Some(row) = panel_view_navigation::destination(
+                mode,
+                key,
+                current,
+                feed.entries.len(),
+                columns.max(1) as usize,
+                rows.max(1) as usize,
+            ) {
+                p.feed_click(id, row, false, false);
+            } else {
+                use presenter::find::feed::{FeedAction as A, FeedMove as M};
+                p.feed_page_rows(id, rows.max(1) as usize);
+                let action = match key {
+                    2 => A::Move(M::Up),
+                    3 => A::Move(M::Down),
+                    4 => A::Move(M::PageUp),
+                    5 => A::Move(M::PageDown),
+                    6 => A::Move(M::First),
+                    7 => A::Move(M::Last),
+                    8 | 9 => A::Toggle { advance: key == 9 },
+                    10 => A::GoTo,
+                    _ => return,
+                };
+                p.feed_action(id, action, s);
+            }
+            p.panes[id.index()].reveal_cursor.set(true);
         } else if key == 1 {
             p.activate_focused(id, s);
         } else if key == 10 {
@@ -1869,13 +2093,13 @@ pub fn install_with_owned(
             let (mode, columns, rows) = if id == PaneId::Left {
                 (
                     w.get_left_view_mode(),
-                    w.get_left_view_columns(),
+                    w.get_left_page_columns(),
                     w.get_left_view_rows(),
                 )
             } else {
                 (
                     w.get_right_view_mode(),
-                    w.get_right_view_columns(),
+                    w.get_right_page_columns(),
                     w.get_right_view_rows(),
                 )
             };

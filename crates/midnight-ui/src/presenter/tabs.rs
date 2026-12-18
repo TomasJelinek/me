@@ -254,14 +254,19 @@ impl Presenter {
                         archive.and_then(|a| a.location.trail.last().map(|(_, name)| name.clone()))
                     })
                     .unwrap_or(native_title);
-                let title = if active {
+                let results = self.feed(pane).filter(|_| active);
+                let title = if results.is_some() {
+                    "Search results".to_owned()
+                } else if active {
                     self.panes[pane.index()]
                         .pending_network_text()
                         .map_or(title, str::to_owned)
                 } else {
                     title
                 };
-                let display_path = if active {
+                let display_path = if let Some(results) = results {
+                    results.title(self)
+                } else if active {
                     self.panes[pane.index()].display_location_text()
                 } else if let Some(network) = network {
                     network.address.display.clone()
@@ -363,6 +368,7 @@ impl Presenter {
         send: &dyn Fn(Command) -> bool,
     ) {
         let mut outgoing = self.replace_pane_location(pane, &mut location, send);
+        outgoing.forget_results(&mut self.retired);
         let tabs = &mut self.tabs.panes[pane.index()];
         tabs.tabs[tabs.active].parked = Some(TabLocation::park(&mut outgoing));
         tabs.active = target;

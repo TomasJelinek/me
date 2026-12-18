@@ -536,6 +536,16 @@ pub enum PanelViewMode {
     Thumbnails,
 }
 
+/// When a drop opens the Copy or Move dialog before starting a transfer.
+/// Overwrite and error decisions are independent of this preference.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum DropConfirmation {
+    Never,
+    #[default]
+    WhenAdvisable,
+    Always,
+}
+
 /// Maximum admitted disk I/O in the shared backend gate. Other resource limits
 /// and conservative exclusive admission can make an operation use fewer workers.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -639,6 +649,7 @@ pub struct UserPreferences {
     pub copy_preserve_metadata: bool,
     /// Keep the previous destination for recovery after a successful replacement.
     pub keep_replaced_files: bool,
+    pub drop_confirmation: DropConfirmation,
     /// Show the review page before applying Attributes, Times and Case edits.
     pub review_metadata_changes: bool,
     /// Newest first; exact command text is unique even across different shells.
@@ -764,6 +775,7 @@ impl Default for UserPreferences {
             copy_checksum_verification: true,
             copy_preserve_metadata: true,
             keep_replaced_files: false,
+            drop_confirmation: DropConfirmation::default(),
             review_metadata_changes: true,
             command_history: Vec::new(),
             bookmarks: Vec::new(),

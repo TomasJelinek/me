@@ -1,10 +1,10 @@
 //! Coalescing worker validation keeps regex compilation out of UI callbacks: panel
 //! filter drafts per pane, and Select/Deselect by mask patterns.
-use crate::{Coalesced, Outbox};
+use crate::{Coalesced, Outbox, task_lifetime::TaskLifetime};
 use midnight_core::{
     Cancellation, Event, FilterValidationRequest, FindFeedBuildRequest, FindFeedBuildResult,
     FindFeedBuildStamp, FindFeedProjectionRequest, FindFeedProjectionResult,
-    FindFeedProjectionStamp, FsError, LocaleService, MaskValidationRequest,
+    FindFeedProjectionStamp, FindService, FsError, LocaleService, MaskValidationRequest,
 };
 use midnight_platform_common::filter::{CompiledPanelFilter, validate_selection_pattern};
 use std::{io, path::Path, sync::Arc};
@@ -21,11 +21,19 @@ trait Validation: Send + Sync + 'static {
     fn superseded(&self) {}
 }
 
+struct ProjectionInput {
+    request: Arc<FindFeedProjectionRequest>,
+    locale: Option<Arc<dyn LocaleService>>,
+    native: Option<Arc<dyn FindService>>,
+    // Drop the provider references before releasing their lifetime guard, even
+    // if the async wrapper was aborted during a blocking filesystem call.
+    _scope: TaskLifetime,
+}
+
 struct FeedProjectionWork {
-    request: std::sync::Mutex<Option<Arc<FindFeedProjectionRequest>>>,
+    input: std::sync::Mutex<Option<ProjectionInput>>,
     stamp: FindFeedProjectionStamp,
     cancel: Cancellation,
-    locale: Option<Arc<dyn LocaleService>>,
 }
 
 impl Validation for FeedProjectionWork {
@@ -33,16 +41,20 @@ impl Validation for FeedProjectionWork {
         self.stamp.id
     }
     fn answer(&self) -> Event {
-        let request = match self.request.lock() {
+        let input = match self.input.lock() {
             Ok(mut slot) => slot.take(),
             Err(_) => None,
         };
-        let Some(request) = request else {
+        let Some(input) = input else {
             return self.failed("Search result request is unavailable.".into());
         };
         Event::FindFeedProjected(Box::new(FindFeedProjectionResult {
             request: self.stamp,
-            result: crate::feed_projection::project(&request, self.locale.as_deref()),
+            result: crate::feed_projection::project(
+                &input.request,
+                input.locale.as_deref(),
+                input.native.as_deref(),
+            ),
         }))
     }
     fn failed(&self, message: String) -> Event {
@@ -229,6 +241,8 @@ impl Controller {
         &self,
         request: Arc<FindFeedProjectionRequest>,
         locale: Option<Arc<dyn LocaleService>>,
+        native: Option<Arc<dyn FindService>>,
+        scope: TaskLifetime,
     ) {
         let stamp = FindFeedProjectionStamp {
             id: request.id,
@@ -240,10 +254,14 @@ impl Controller {
         offer(
             &self.feeds[request.pane.index()],
             FeedWork::Projection(FeedProjectionWork {
-                request: std::sync::Mutex::new(Some(request)),
+                input: std::sync::Mutex::new(Some(ProjectionInput {
+                    request,
+                    locale,
+                    native,
+                    _scope: scope,
+                })),
                 stamp,
                 cancel,
-                locale,
             }),
         );
     }
@@ -258,6 +276,16 @@ impl Controller {
                 cancel,
             }),
         );
+    }
+}
+
+impl Drop for Controller {
+    fn drop(&mut self) {
+        for slot in &self.feeds {
+            if let Some(work) = &slot.borrow().request {
+                work.superseded();
+            }
+        }
     }
 }
 

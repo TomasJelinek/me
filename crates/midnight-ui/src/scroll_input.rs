@@ -124,6 +124,9 @@ impl InputState {
     /// idle row alignment has nothing left to move after it. Fractional lines
     /// (precision touchpads, high-resolution wheels) move their share of it.
     fn wheel_distance(&self, lines: f32) -> f32 {
+        if self.target.as_ref().is_some_and(|target| target.mode == 1) {
+            return lines * notch_pixels_for(self.wheel_setting, self.page[0]);
+        }
         let notch = notch_pixels_for(self.wheel_setting, self.page[1]);
         let row = self.line_height;
         if lines == 0.0

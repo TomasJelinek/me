@@ -57,7 +57,7 @@ fn diagnostic_clicks_in_both_panels_do_not_select_open_drag_or_retry() {
     test.window
         .on_tree_disclosure(move |_, _| copy.borrow_mut().push("retry"));
     let copy = leaked.clone();
-    test.window.on_row_drag(move |_, _, _, _, _| {
+    test.window.on_row_drag(move |_, _, _, _, _, _| {
         copy.borrow_mut().push("drag");
         true
     });

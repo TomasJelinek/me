@@ -30,8 +30,8 @@ pub(crate) enum IconPlace {
     Entry(PaneId),
     /// A location, drive or bookmark choice.
     Location,
-    /// A large file icon in the name conflict dialog.
-    Conflict,
+    /// The native overwrite dialog's own edge in device pixels.
+    Conflict(u16),
     /// Toolbar, function-key, menu and dialog actions, which share one bitmap of
     /// the largest action box.
     Action,
@@ -49,9 +49,15 @@ pub struct IconView {
 struct IconVariant {
     /// The edge it was requested at. A provider or fallback may deliver other pixels.
     edge: u16,
+    source_edge: u32,
     image: Image,
     generic: bool,
     bytes: usize,
+}
+
+struct OpenRequest {
+    entry: (PaneId, NavigationId, PathBuf),
+    results: Option<u64>,
 }
 
 #[derive(Default)]
@@ -103,10 +109,12 @@ pub(crate) struct DesktopState {
     icon_view: IconView,
     /// The edges the backend has accepted.
     icon_edges_sent: Option<IconEdges>,
+    /// Only the two cards of the open overwrite question, separate from listing variants.
+    conflict_icons: Vec<(IconKey, Image)>,
     pub(super) requests: HashSet<DesktopRequestId>,
     pub(super) directory_link_hover: Option<super::directory_link_tooltip::LinkHover>,
     pub(super) system_location_requests: HashMap<DesktopRequestId, SystemLocation>,
-    open_requests: HashMap<DesktopRequestId, (PaneId, NavigationId, PathBuf)>,
+    open_requests: HashMap<DesktopRequestId, OpenRequest>,
     /// Links viewers handed to the default handler, answered through their own callback.
     urls: HashMap<DesktopRequestId, urls::PendingUrl>,
     /// Viewers' Save as, answered in the viewer through its own callback (`viewer_save.rs`).
@@ -176,6 +184,7 @@ impl DesktopState {
                 )
             })
             .filter(|variant| !archive || !variant.generic)
+            .filter(|variant| !matches!(place, IconPlace::Conflict(_) if variant.source_edge < u32::from(edge)))
             .map(|variant| variant.image.clone())
             .unwrap_or_default()
     }
@@ -186,7 +195,7 @@ impl DesktopState {
             IconPlace::Entry(pane) if tiles[pane.index()] && edges.tile != 0 => edges.tile,
             IconPlace::Entry(_) => edges.entry,
             IconPlace::Location => edges.location,
-            IconPlace::Conflict => MAX_ICON_EDGE,
+            IconPlace::Conflict(edge) => edge,
             IconPlace::Action => edges.action,
         }
     }
@@ -203,30 +212,17 @@ impl DesktopState {
             .find(|variant| variant.edge >= edge)
             .or(variants.last())
     }
-    fn receive_image(&mut self, key: IconKey, pixels: &IconPixels) {
+    fn icon_image(pixels: &IconPixels) -> Option<Image> {
         // Validate again at the UI boundary before creating a Slint image. Models
         // clone these handles; row_data never decodes or constructs an image.
         let edges = 1..=u32::from(MAX_ICON_EDGE);
         if !edges.contains(&pixels.width) || !edges.contains(&pixels.height) {
-            return;
+            return None;
         }
         // Within the bounds just checked this cannot overflow.
         let bytes = pixels.width as usize * pixels.height as usize * 4;
         if pixels.rgba.len() != bytes {
-            return;
-        }
-        let edge = key.size;
-        let icon = key.sized(IconKey::DEFAULT_EDGE);
-        match self.images.get(&icon) {
-            // The first delivery stays: models compare images by identity.
-            Some(variants) if variants.iter().any(|variant| variant.edge == edge) => return,
-            Some(_) => {}
-            None => {
-                if self.images.len() == IMAGE_CACHE_CAPACITY {
-                    self.evict(&icon);
-                }
-                self.image_order.push_back(icon.clone());
-            }
+            return None;
         }
         // Premultiplied pixels keep the edges of artwork clean wherever a bitmap
         // is not drawn at its own size: the hidden color of transparent pixels
@@ -247,6 +243,26 @@ impl DesktopState {
                 );
             }
         }
+        Some(Image::from_rgba8_premultiplied(buffer))
+    }
+    fn receive_image(&mut self, key: IconKey, pixels: &IconPixels) {
+        let edge = key.size;
+        let icon = key.sized(IconKey::DEFAULT_EDGE);
+        // The first delivery stays: models compare images by identity.
+        let variants = self.images.get(&icon);
+        if variants.is_some_and(|variants| variants.iter().any(|variant| variant.edge == edge)) {
+            return;
+        }
+        let Some(image) = Self::icon_image(pixels) else {
+            return;
+        };
+        let bytes = pixels.rgba.len();
+        if variants.is_none() {
+            if self.images.len() == IMAGE_CACHE_CAPACITY {
+                self.evict(&icon);
+            }
+            self.image_order.push_back(icon.clone());
+        }
         let drawn: Vec<u16> = self.icon_view.edges.of(icon.kind).collect();
         let variants = self.images.entry(icon.clone()).or_default();
         if drawn.contains(&edge) {
@@ -264,7 +280,8 @@ impl DesktopState {
             at,
             IconVariant {
                 edge,
-                image: Image::from_rgba8_premultiplied(buffer),
+                source_edge: pixels.source_edge,
+                image,
                 generic: pixels.generic,
                 bytes,
             },
@@ -295,6 +312,68 @@ impl DesktopState {
 }
 
 impl Presenter {
+    /// Only the visible conflict asks for larger art. A path is used solely to
+    /// derive a type key, including for archive members and rename questions.
+    pub(crate) fn overwrite_conflict(&self, token: &str) -> Option<&CopyConflict> {
+        if token.starts_with("rename:") {
+            let (id, version) = self.active_rename_decision()?;
+            if token == format!("rename:{}:{version}", id.0) {
+                return self
+                    .operations
+                    .rename_conflicts
+                    .iter()
+                    .map(AsRef::as_ref)
+                    .find(|c| c.id == id && c.version == version);
+            }
+            return None;
+        }
+        self.current_file_conflict(token)
+    }
+
+    /// The thumbnail pulse retries a refused request. Equal types share a bitmap.
+    pub fn sync_conflict_icons(&mut self, token: &str, edge: i32, send: &dyn Fn(Command) -> bool) {
+        let mut keys = Vec::new();
+        if edge > 0
+            && let Some(conflict) = self.overwrite_conflict(token)
+        {
+            let edge = edge.min(i32::from(MAX_ICON_EDGE)) as u16;
+            for item in [&conflict.source, &conflict.target] {
+                let key = IconKey::for_path(&item.path, item.kind).sized(edge);
+                if !keys.contains(&key) {
+                    keys.push(key);
+                }
+            }
+        }
+        let icons = &mut self.desktop.conflict_icons;
+        if icons.iter().map(|(key, _)| key).eq(&keys)
+            || !send(Command::SetConflictIcons(keys.clone()))
+        {
+            return;
+        }
+        *icons = keys
+            .into_iter()
+            .map(|key| {
+                let image = icons
+                    .iter()
+                    .find(|(old, _)| *old == key)
+                    .map(|(_, image)| image.clone())
+                    .unwrap_or_default();
+                (key, image)
+            })
+            .collect();
+    }
+
+    pub(crate) fn conflict_icon(&self, item: &MutationItem, edge: i32) -> Image {
+        let key = IconKey::for_path(&item.path, item.kind)
+            .sized(edge.clamp(1, i32::from(MAX_ICON_EDGE)) as u16);
+        self.desktop
+            .conflict_icons
+            .iter()
+            .find(|(loaded, image)| *loaded == key && image.size().width > 0)
+            .map(|(_, image)| image.clone())
+            .unwrap_or_else(|| self.desktop.image(&key, IconPlace::Conflict(key.size)))
+    }
+
     /// Records where the window draws icons and tells the backend the edges it
     /// has not accepted yet. Returns whether icons must be looked up again:
     /// another bitmap may now fit a row, tile or choice.
@@ -397,6 +476,19 @@ impl Presenter {
                 self.receive_file_icon(generation, &identity, edge, &pixels);
                 self.retired.push(Box::new(pixels));
             }
+            Event::ConflictIconLoaded { key, pixels } => {
+                if let Some((_, image)) = self
+                    .desktop
+                    .conflict_icons
+                    .iter_mut()
+                    .find(|(k, _)| *k == key)
+                    && pixels.source_edge >= u32::from(key.size)
+                    && let Some(loaded) = DesktopState::icon_image(&pixels)
+                {
+                    *image = loaded;
+                }
+                self.retired.push(Box::new(pixels));
+            }
             Event::IconLoaded { key, pixels } => {
                 self.desktop.receive_image(key, &pixels);
                 self.retired.push(Box::new(pixels));
@@ -428,6 +520,8 @@ impl Presenter {
                     self.desktop.terminal_pending = None;
                 }
                 let opened = self.desktop.open_requests.remove(&request);
+                let results = opened.as_ref().and_then(|request| request.results);
+                let opened = opened.map(|request| request.entry);
                 let system_location = self.desktop.system_location_requests.remove(&request);
                 match result {
                     Ok(DesktopActionResult::SystemLocationOpened { location }) => {
@@ -478,7 +572,7 @@ impl Presenter {
                             && path.is_absolute()
                             && !path.as_os_str().as_encoded_bytes().contains(&0)
                         {
-                            self.desktop.open_directories[pane.index()] = Some((navigation, path));
+                            self.queue_open_directory(pane, navigation, path, results);
                         }
                     }
                     Ok(DesktopActionResult::OpenDirectoryTarget {
@@ -493,8 +587,7 @@ impl Presenter {
                             && target.is_absolute()
                             && !target.as_os_str().as_encoded_bytes().contains(&0)
                         {
-                            self.desktop.open_directories[pane.index()] =
-                                Some((navigation, target));
+                            self.queue_open_directory(pane, navigation, target, results);
                         }
                     }
                     // Declining the consent prompt is the user's choice: say so quietly.
@@ -617,17 +710,45 @@ impl Presenter {
             return false;
         }
         self.desktop.requests.insert(request);
-        self.desktop
-            .open_requests
-            .insert(request, (pane, navigation, path));
+        let results = self.feed(pane).map(|feed| feed.session_id);
+        self.desktop.open_requests.insert(
+            request,
+            OpenRequest {
+                entry: (pane, navigation, path),
+                results,
+            },
+        );
         self.desktop.status = "Opening entry…".into();
         true
+    }
+
+    fn queue_open_directory(
+        &mut self,
+        pane: PaneId,
+        navigation: NavigationId,
+        path: PathBuf,
+        results: Option<u64>,
+    ) {
+        // A captured file can become a directory before the desktop inspects
+        // it. Only explicit folder visits may leave search results.
+        if let Some(session) = results {
+            if self
+                .feed(pane)
+                .is_some_and(|feed| feed.session_id == session)
+            {
+                self.refresh_feed(pane);
+                self.desktop.status = "The file is now a folder. Refreshing search results…".into();
+            }
+        } else {
+            self.desktop.open_directories[pane.index()] = Some((navigation, path));
+        }
     }
 
     pub(super) fn dispatch_open_directories(&mut self, send: &dyn Fn(Command) -> bool) {
         for pane in [PaneId::Left, PaneId::Right] {
             if let Some((navigation, path)) = self.desktop.open_directories[pane.index()].take()
                 && self.panes[pane.index()].generation == navigation.0
+                && self.feed(pane).is_none()
             {
                 self.navigate(pane, path, None, send);
             }
@@ -960,6 +1081,7 @@ mod tests {
             &IconPixels {
                 width: u32::from(MAX_ICON_EDGE) + 1,
                 height: 1,
+                source_edge: u32::from(MAX_ICON_EDGE) + 1,
                 rgba: Arc::from(vec![0; (usize::from(MAX_ICON_EDGE) + 1) * 4]),
                 generic: false,
             },
@@ -983,7 +1105,9 @@ mod tests {
         assert_eq!(width(state.image(&folder, ROW)), 20);
         assert_eq!(width(state.image(&folder, TILE)), 96);
         assert_eq!(width(state.image(&folder, IconPlace::Location)), 26);
-        assert_eq!(width(state.image(&folder, IconPlace::Conflict)), 96);
+        assert_eq!(width(state.image(&folder, IconPlace::Conflict(80))), 96);
+        assert_eq!(width(state.image(&folder, IconPlace::Conflict(96))), 96);
+        assert_eq!(width(state.image(&folder, IconPlace::Conflict(128))), 0);
         // Actions ask for the default edge: the next larger bitmap scales down.
         assert_eq!(width(state.image(&folder, IconPlace::Action)), 96);
         // A lookup names the icon whatever edge its key carries.

@@ -181,6 +181,7 @@ fn a_consented_replacement_keeps_the_displaced_file_in_private_recovery() {
 /// claims them: every reservation is accepted, and its binding kept in order.
 #[derive(Default)]
 struct Tracking {
+    turns: std::sync::atomic::AtomicUsize,
     bindings: std::sync::Mutex<Vec<Arc<dyn midnight_core::TransferNamespacePin>>>,
 }
 
@@ -195,6 +196,9 @@ impl midnight_platform_common::transfer_namespace::TransferNamespaceChanges for 
         Box<dyn midnight_platform_common::transfer_namespace::TransferNamespaceChange>,
         FsError,
     > {
+        self.0
+            .turns
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         Ok(Box::new(TrackedTurn(self.0.clone())))
     }
 }
@@ -267,7 +271,16 @@ fn tracked_publication(
                 }
                 None => stage.publish_no_replace(name, &cancel),
             };
+            let turns = || tracking.turns.load(std::sync::atomic::Ordering::Relaxed);
+            let before = turns();
             stage.cleanup().unwrap();
+            if publication.is_ok() {
+                assert_eq!(
+                    turns(),
+                    before,
+                    "cleanup of a removed stage must not refresh the job"
+                );
+            }
             Some(TrackedPublication {
                 publication,
                 stage: stage_binding,
@@ -427,4 +440,99 @@ fn preserve_lists_links_in_a_folder_as_links_and_never_opens_targets() {
         links,
         [b".".to_vec(), b"missing".to_vec(), b"plain.txt".to_vec()]
     );
+}
+
+#[test]
+fn fifo_copy_recreates_an_empty_pipe_without_opening_it_or_following_links_to_it() {
+    use std::os::unix::fs::{FileTypeExt, PermissionsExt};
+
+    let fixture = fixture();
+    let pipe = fixture.path().join("pipe");
+    let alias = fixture.path().join("alias");
+    rustix::fs::mkfifoat(CWD, &pipe, Mode::RUSR).unwrap();
+    fs::set_permissions(&pipe, fs::Permissions::from_mode(0o1777)).unwrap();
+    symlink("pipe", &alias).unwrap();
+    let cancel = Cancellation::default();
+    let filesystem = LinuxFileSystem::new(None);
+    assert!(filesystem.prepare_transfer_source(&pipe, &cancel).is_err());
+    let link = filesystem
+        .prepare_transfer_source_with_links(&alias, CopyLinkPolicy::FollowLinks, &cancel)
+        .unwrap();
+    assert_eq!(link.entry().item.kind, EntryKind::Symlink);
+    assert_eq!(
+        link.link_representation(&cancel).unwrap().linux_target(),
+        Some(&b"pipe"[..])
+    );
+
+    let directory = filesystem
+        .prepare_transfer_destination(fixture.path(), &cancel)
+        .unwrap();
+    let expected = 0o777 & !crate::test_support::umask();
+    for (policy, name) in [
+        (CopyLinkPolicy::Preserve, "preserve"),
+        (CopyLinkPolicy::FollowLinks, "follow"),
+    ] {
+        let mut source = filesystem
+            .prepare_transfer_source_with_links(&pipe, policy, &cancel)
+            .unwrap();
+        assert_eq!(source.entry().item.kind, EntryKind::Other);
+        assert!(source.read_chunk(&mut [0], &cancel).is_err());
+        let original = source.link_representation(&cancel).unwrap();
+        assert_eq!(original.linux_fifo_mode(), Some(0o777));
+        let planned = directory
+            .plan_link(&original, &cancel)
+            .unwrap()
+            .representation;
+        assert_eq!(planned.linux_fifo_mode(), Some(expected));
+        let mut stage = directory
+            .stage_link(&planned, &cancel)
+            .map_err(|failure| failure.error)
+            .unwrap();
+        stage.sync(&cancel).unwrap();
+        assert_eq!(stage.link_representation(&cancel).unwrap(), planned);
+        let id = stage.revalidate_stage(&planned, &cancel).unwrap();
+        stage.publish_no_replace(OsStr::new(name), &cancel).unwrap();
+        assert_eq!(stage.revalidate_publication(&planned, &cancel).unwrap(), id);
+        stage.cleanup().map_err(|failure| failure.error).unwrap();
+        let metadata = fs::symlink_metadata(fixture.path().join(name)).unwrap();
+        assert!(metadata.file_type().is_fifo());
+        assert_eq!(metadata.mode() & 0o7777, expected);
+    }
+    assert!(private_names(fixture.path()).is_empty());
+}
+
+#[test]
+fn substituted_pipe_is_neither_published_nor_removed() {
+    let fixture = fixture();
+    let pipe = fixture.path().join("pipe");
+    rustix::fs::mkfifoat(CWD, &pipe, Mode::RUSR).unwrap();
+    let cancel = Cancellation::default();
+    let filesystem = LinuxFileSystem::new(None);
+    let source = filesystem
+        .prepare_transfer_source_with_links(&pipe, CopyLinkPolicy::Preserve, &cancel)
+        .unwrap();
+    let directory = filesystem
+        .prepare_transfer_destination(fixture.path(), &cancel)
+        .unwrap();
+    let representation = source.link_representation(&cancel).unwrap();
+    let mut stage = directory
+        .stage_link(&representation, &cancel)
+        .map_err(|failure| failure.error)
+        .unwrap();
+    let staged = fixture
+        .path()
+        .join(&private_names(fixture.path())[0])
+        .join("item");
+    fs::rename(&pipe, &staged).unwrap();
+    rustix::fs::mkfifoat(CWD, &pipe, Mode::RUSR).unwrap();
+    assert!(source.link_representation(&cancel).is_err());
+    assert!(stage.revalidate_stage(&representation, &cancel).is_err());
+    assert!(
+        stage
+            .publish_no_replace(OsStr::new("copy"), &cancel)
+            .is_err()
+    );
+    assert!(stage.cleanup().is_err());
+    assert!(staged.exists());
+    assert!(!fixture.path().join("copy").exists());
 }

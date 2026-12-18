@@ -14,7 +14,11 @@ mod name_case;
 #[path = "name_case_unix.rs"]
 mod name_case;
 
-/// A file that the path bar named: the listing that shows its folder, and whether the
+pub(super) fn hidden_result(entry: &Entry) -> bool {
+    name_case::hidden(entry)
+}
+
+/// An item that the path bar or a results panel named: the listing that shows its folder, and whether the
 /// backend found it hidden.
 pub(crate) struct FileTarget {
     navigation: NavigationId,
@@ -163,6 +167,10 @@ impl Presenter {
             self.retired.push(Box::new(entry));
             return;
         }
+        self.set_file_target(pane, entry, hidden);
+    }
+
+    pub(super) fn set_file_target(&mut self, pane: PaneId, entry: PathBuf, hidden: bool) {
         let p = &mut self.panes[pane.index()];
         if let Some(request) = &mut p.pending {
             request.wanted_cursor = Some(entry.clone());

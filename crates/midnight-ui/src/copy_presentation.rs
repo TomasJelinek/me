@@ -147,14 +147,9 @@ fn refresh_conflict(
                 progress.id == conflict.id && progress.intent == TransferIntent::Move
             }),
     );
-    let details = |item: &MutationItem, other: &MutationItem| {
-        let mut details = describe(item, other, &presenter.number_locale);
-        details.icon = presenter.desktop.image(
-            &IconKey::for_path(&item.path, item.kind),
-            IconPlace::Conflict,
-        );
-        details
-    };
+    // The decision window chooses the icon once its own display scale is known.
+    let details =
+        |item: &MutationItem, other: &MutationItem| describe(item, other, &presenter.number_locale);
     window.set_copy_source_details(details(&conflict.source, &conflict.target));
     window.set_copy_target_details(details(&conflict.target, &conflict.source));
     window.set_copy_body(policy.into());
@@ -182,13 +177,10 @@ fn refresh_failure(window: &MainWindow, failure: &CopyFailure, intent: Option<Tr
     window.set_copy_can_skip(failure.can_skip);
     window.set_copy_can_replace(false);
     window.set_copy_can_merge(false);
-    window.set_copy_source_details(ConflictDetails::default());
-    window.set_copy_target_details(ConflictDetails::default());
-    window.set_copy_body(shown_text(&format_failure(
-        failure,
-        intent,
-        append_split_path,
-    )));
+    window.set_copy_failure_title(failure_stage(failure.stage, intent).into());
+    window.set_copy_source_details(failure_path(failure.source.as_deref()));
+    window.set_copy_target_details(failure_path(Some(&failure.destination)));
+    window.set_copy_body(shown_text(&failure_message(failure)));
     window.set_copy_name("".into());
     window.set_copy_token(token);
     window.invoke_show_copy_conflict();
@@ -214,8 +206,7 @@ fn refresh_delete_failure(window: &MainWindow, failure: &DeleteFailure) {
     window.invoke_show_copy_conflict();
 }
 
-/// What the Delete was doing, why it stopped, and the item (or the folder that keeps
-/// its items) split into folder and name.
+/// What the Delete was doing, why it stopped and which item it could not delete.
 pub(crate) fn delete_failure_details(failure: &DeleteFailure) -> String {
     let action = match failure.mode {
         DeleteMode::Trash => "Moving to Trash",
@@ -242,23 +233,43 @@ pub(crate) fn delete_failure_details(failure: &DeleteFailure) -> String {
              when it is needed.",
         );
     }
-    append_split_path(&mut detail, "Item", &failure.error.path);
+    append_path(&mut detail, "Item", &failure.error.path);
     detail
 }
 
-pub(crate) fn failure_details(failure: &CopyFailure) -> String {
-    format_failure(failure, None, |detail, heading, path| {
-        detail.push_str(&format!("\n\n{heading}\n{}", path.display()));
-    })
+fn failure_path(path: Option<&std::path::Path>) -> ConflictDetails {
+    ConflictDetails {
+        full_path: path
+            .map(|path| shown_text(&crate::error_presentation::path_text(path)))
+            .unwrap_or_default(),
+        ..Default::default()
+    }
 }
 
-/// `intent` names what the job does to the item; without it the wording is neutral.
-fn format_failure(
-    failure: &CopyFailure,
-    intent: Option<TransferIntent>,
-    append_path: impl Fn(&mut String, &str, &std::path::Path),
-) -> String {
-    let stage = match failure.stage {
+fn reported_path(failure: &CopyFailure) -> Option<&std::path::Path> {
+    let path = &failure.error.path;
+    (!path.as_os_str().is_empty()
+        && *path != failure.destination
+        && failure.source.as_ref() != Some(path))
+    .then_some(path.as_path())
+}
+
+/// The prompt has its own heading and path rows. Keep lower-level operation
+/// names in Jobs details, unless the provider supplied no other explanation.
+fn failure_message(failure: &CopyFailure) -> String {
+    let mut message = failure.error.message.trim().to_owned();
+    if message.is_empty() {
+        message.push_str(failure.error.operation);
+    }
+    if let Some(path) = reported_path(failure) {
+        append_path(&mut message, "Reported path", path);
+    }
+    message
+}
+
+/// `intent` names what the job does to the item. Jobs details use neutral wording.
+fn failure_stage(stage: CopyErrorStage, intent: Option<TransferIntent>) -> &'static str {
+    match stage {
         CopyErrorStage::Preparing => "Preparing the transfer",
         CopyErrorStage::Reading => "Reading the source",
         CopyErrorStage::Writing => "Writing the destination",
@@ -280,7 +291,11 @@ fn format_failure(
         // The window's title ("Move would lose data") is this question's heading; its
         // message says what would be lost.
         CopyErrorStage::LosingData => "",
-    };
+    }
+}
+
+pub(crate) fn failure_details(failure: &CopyFailure) -> String {
+    let stage = failure_stage(failure.stage, None);
     let mut detail = if stage.is_empty() {
         failure.error.message.clone()
     } else {
@@ -290,11 +305,8 @@ fn format_failure(
         append_path(&mut detail, "Source", source);
     }
     append_path(&mut detail, "Destination", &failure.destination);
-    if !failure.error.path.as_os_str().is_empty()
-        && failure.error.path != failure.destination
-        && failure.source.as_ref() != Some(&failure.error.path)
-    {
-        append_path(&mut detail, "Reported path", &failure.error.path);
+    if let Some(path) = reported_path(failure) {
+        append_path(&mut detail, "Reported path", path);
     }
     detail.push_str(&format!("\n\nOperation: {}", failure.error.operation));
     detail
@@ -317,15 +329,11 @@ pub(super) fn path_parts(path: &std::path::Path) -> (SharedString, SharedString)
     )
 }
 
-fn append_split_path(detail: &mut String, heading: &str, path: &std::path::Path) {
-    let (directory, name) = path_parts(path);
-    detail.push_str(&format!("\n\n{heading}"));
-    if !directory.is_empty() {
-        detail.push_str(&format!("\n{directory}"));
-    }
-    if !name.is_empty() {
-        detail.push_str(&format!("\n{name}"));
-    }
+fn append_path(detail: &mut String, heading: &str, path: &std::path::Path) {
+    detail.push_str(&format!(
+        "\n\n{heading}\n{}",
+        crate::error_presentation::path_text(path)
+    ));
 }
 
 fn describe(item: &MutationItem, other: &MutationItem, locale: &NumberLocale) -> ConflictDetails {
@@ -396,17 +404,18 @@ mod tests {
         assert!(detail.contains(&format!("\n\nDestination\n{destination}")));
         assert!(detail.contains("\n\nReported path\nprivate/staging"));
         assert!(detail.contains("\n\nAccess denied\n\n"));
-        let display = format_failure(&failure, None, append_split_path);
-        let source_directory = std::path::Path::new(&source).parent().unwrap();
-        let target_directory = std::path::Path::new(&destination).parent().unwrap();
-        assert!(display.contains(&format!(
-            "Source\n{}\nsource.txt",
-            source_directory.display()
-        )));
-        assert!(display.contains(&format!(
-            "Destination\n{}\n資料.txt",
-            target_directory.display()
-        )));
+        assert_eq!(
+            failure_message(&failure),
+            "Access denied\n\nReported path\nprivate/staging"
+        );
+        assert_eq!(
+            failure_path(failure.source.as_deref()).full_path.as_str(),
+            source
+        );
+        assert_eq!(
+            failure_path(Some(&failure.destination)).full_path.as_str(),
+            destination
+        );
     }
     #[test]
     fn a_refused_move_names_the_move_phase_and_operation() {
@@ -427,7 +436,8 @@ mod tests {
             can_retry: true,
             can_skip: true,
         };
-        let display = format_failure(&failure, Some(TransferIntent::Move), append_split_path);
+        assert_eq!(failure_message(&failure), failure.error.message);
+        let display = failure_details(&failure);
         assert!(
             display.starts_with("Moving the source\n\nPermission denied: the folder is read-only."),
             "{display}"
@@ -462,8 +472,8 @@ mod tests {
             // Jobs details, which do not pass the job's kind.
             (None, "Putting the verified item in place"),
         ] {
-            let display = format_failure(&failure, intent, append_split_path);
-            assert!(display.starts_with(&format!("{stage}\n\n")), "{display}");
+            let display = failure_stage(failure.stage, intent);
+            assert_eq!(display, stage);
             assert!(!display.to_lowercase().contains("publish"), "{display}");
         }
         assert!(!failure_details(&failure).to_lowercase().contains("publish"));

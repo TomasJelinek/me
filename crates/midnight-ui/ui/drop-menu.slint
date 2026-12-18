@@ -1,0 +1,77 @@
+import { FallbackIcons } from "action-icons.slint";
+import { Theme } from "theme.slint";
+
+// A right drag keeps its exact source and destination until the user chooses.
+export component DropMenu inherits Rectangle {
+    in property <length> anchor-x;
+    in property <length> anchor-y;
+    // 1 Copy, 2 Move, 3 archive (Copy only). The hint names the Options dialog.
+    in property <int> mode;
+    callback chosen(int);
+    private property <int> current;
+    private property <length> row-height: max(Theme.control-height, Theme.text-line + 8px);
+    init => { root.current = root.mode == 2 ? 1 : 0; keys.focus(); }
+    function choose(index: int) {
+        if index != 1 || root.mode != 3 { root.chosen(index); }
+    }
+    TouchArea {
+        pointer-event(event) => {
+            if event.kind == PointerEventKind.down { root.chosen(3); }
+        }
+        scroll-event(event) => { accept }
+    }
+    keys := FocusScope {
+        x: clamp(root.anchor-x, 4px, max(4px, root.width - self.width - 4px));
+        y: clamp(root.anchor-y, 4px, max(4px, root.height - self.height - 4px));
+        width: min(root.width, max(184px, Theme.font-size * 14));
+        height: 10px + 4 * root.row-height;
+        key-pressed(event) => {
+            if event.text == Key.Escape || event.text == Key.Tab { root.chosen(3); }
+            else if event.text == Key.Return || event.text == Key.Space { root.choose(root.current); }
+            else if event.text == Key.Home { root.current = 0; }
+            else if event.text == Key.End { root.current = 3; }
+            else if event.text == Key.DownArrow {
+                root.current = root.mode == 3 && root.current == 0 ? 2 : min(3, root.current + 1);
+            } else if event.text == Key.UpArrow {
+                root.current = root.mode == 3 && root.current == 2 ? 0 : max(0, root.current - 1);
+            }
+            accept
+        }
+        Rectangle {
+            background: Theme.surface; border-color: Theme.active-frame;
+            border-width: 1px; border-radius: 5px;
+            TouchArea {}
+            VerticalLayout {
+                padding: 5px;
+                for title[index] in ["Copy here", "Move here", "Options…", "Cancel"] : Rectangle {
+                    property <bool> available: index != 1 || root.mode != 3;
+                    height: root.row-height; border-radius: 3px;
+                    background: index == root.current ? Theme.hover : transparent;
+                    accessible-role: button; accessible-label: title; accessible-enabled: self.available;
+                    accessible-action-default => { root.choose(index); }
+                    if index == 3 : Rectangle { y: 0px; height: 1px; background: Theme.frame; }
+                    HorizontalLayout {
+                        padding-left: 8px; padding-right: 8px; spacing: 10px; cross-axis-alignment: center;
+                        Image {
+                            width: Theme.icon-size; height: self.width; image-fit: contain;
+                            source: [FallbackIcons.copy, FallbackIcons.move-item, FallbackIcons.options, FallbackIcons.close][index];
+                            opacity: (index != 1 || root.mode != 3) ? 1 : 0.4;
+                        }
+                        Text {
+                            text: title; font-size: Theme.font-size; horizontal-stretch: 1;
+                            color: (index != 1 || root.mode != 3) ? Theme.text : Theme.muted-text;
+                        }
+                        Text {
+                            text: index == 2 ? (root.mode == 2 ? "Move" : "Copy") : index == 3 ? "Esc" : "";
+                            font-size: Theme.small-font; color: Theme.secondary-text;
+                        }
+                    }
+                    TouchArea {
+                        changed has-hover => { if self.has-hover && parent.available { root.current = index; } }
+                        clicked => { root.choose(index); }
+                    }
+                }
+            }
+        }
+    }
+}

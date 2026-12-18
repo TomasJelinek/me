@@ -210,7 +210,7 @@ fn all_supported_formats_use_the_same_verified_stage_protocol() {
 }
 
 #[test]
-#[ignore = "requires protected protocol 5 worker and exported MIDNIGHT_ARCHIVE_FIXTURES"]
+#[ignore = "requires protected protocol 6 worker and exported MIDNIGHT_ARCHIVE_FIXTURES"]
 fn cooperative_installed_zip_and_solid_sevenzip_keep_mount_and_cached_member() {
     let installation = PathBuf::from(std::env::var_os("ARCHIVE_CAPTURE_INSTALLATION").unwrap());
     let fixtures = PathBuf::from(std::env::var_os("MIDNIGHT_ARCHIVE_FIXTURES").unwrap());
@@ -218,7 +218,7 @@ fn cooperative_installed_zip_and_solid_sevenzip_keep_mount_and_cached_member() {
         let (catalog, path, measured, source) =
             setup_path(installation.clone(), fixtures.join(name));
         let (package, format) = catalog.choose(&path).unwrap();
-        assert_eq!(package.protocol, midnight_filesystem_api::Protocol::V5);
+        assert_eq!(package.protocol, midnight_filesystem_api::Protocol::V6);
         let mount =
             Mount::open_captured(package, format, &path, source, &Cancellation::default()).unwrap();
         let nodes = mount.list(1, &Cancellation::default()).unwrap();
@@ -309,7 +309,7 @@ fn named(nodes: &[midnight_core::ArchiveNode], name: &str) -> midnight_core::Arc
 /// ending the mount, a wrong password is refused, and the right one reads WinZip AES
 /// and ZipCrypto members. A 7z whose names are encrypted lists only after it.
 #[test]
-#[ignore = "requires protected protocol 5 worker and exported MIDNIGHT_ARCHIVE_FIXTURES"]
+#[ignore = "requires protected protocol 6 worker and exported MIDNIGHT_ARCHIVE_FIXTURES"]
 fn installed_worker_asks_for_checks_and_uses_one_archive_password() {
     use midnight_core::{
         ArchiveEncryption, ArchivePassword, ArchiveUnlock, is_archive_password_required,
@@ -326,7 +326,7 @@ fn installed_worker_asks_for_checks_and_uses_one_archive_password() {
     let open = |name: &str| {
         let path = fixtures.join(name);
         let (package, format) = catalog.choose(&path).unwrap();
-        assert_eq!(package.protocol, midnight_filesystem_api::Protocol::V5);
+        assert_eq!(package.protocol, midnight_filesystem_api::Protocol::V6);
         let source = CapturedFile::capture(&path).unwrap();
         Mount::open_captured(package, format, &path, source, &cancel).unwrap()
     };

@@ -138,14 +138,16 @@ fn rejected_native_mutation_admission_does_not_claim_a_pending_operation() {
 fn only_completed_changes_make_fed_paths_stale() {
     let (mut p, paths) = fed();
     p.feed_rename(PaneId::Left, &|_| true);
-    assert!(p.completed_feed_mutation_paths(PaneId::Left).is_none());
+    p.finish_feed_mutation(PaneId::Left);
+    assert!(p.feed(PaneId::Left).unwrap().projection.renamed.is_none());
     let progress = Arc::make_mut(p.operations.progress.last_mut().unwrap());
     progress.state = OperationState::Completed;
     progress.completed = 1;
     progress.renamed_to = Some(paths[0].with_file_name("renamed.txt"));
+    p.finish_feed_mutation(PaneId::Left);
     assert_eq!(
-        p.completed_feed_mutation_paths(PaneId::Left),
-        Some(vec![paths[0].clone()])
+        p.feed(PaneId::Left).unwrap().projection.renamed,
+        Some((paths[0].clone(), paths[0].with_file_name("renamed.txt")))
     );
     assert!(p.feed(PaneId::Left).unwrap().mutation.is_none());
 }
@@ -159,7 +161,8 @@ fn unconfirmed_mutation_cancellation_releases_feed_tracking() {
     });
     p.operations.progress.clear();
     p.operations.pending = None;
-    assert!(p.completed_feed_mutation_paths(PaneId::Left).is_none());
+    p.finish_feed_mutation(PaneId::Left);
+    assert!(p.feed(PaneId::Left).unwrap().projection.renamed.is_none());
     assert!(p.feed(PaneId::Left).unwrap().mutation.is_none());
     p.feed_metadata(PaneId::Left, false, &|_| true);
     assert!(p.metadata.id.is_some());

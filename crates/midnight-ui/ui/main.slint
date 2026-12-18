@@ -39,6 +39,7 @@ import { AppBranding } from "app-branding.slint";
 export { AppBranding }
 export { PreviewFit } from "preview-fit.slint";
 import { Tip, CompactPicker, TooltipPlacement } from "controls.slint";
+import { DropMenu } from "drop-menu.slint";
 import { FileActionMenu } from "file-menu.slint";
 import { BriefLayout, BriefSample, DirectoryLinkTooltip, FileRow } from "file-models.slint";
 export { BriefLayout, BriefSample, FileRow }
@@ -81,8 +82,8 @@ export { SearchTextEdit, TooltipPlacement }
 
 import { FilePane } from "file-pane.slint";
 import { PanelHold } from "panel-hold.slint";
-import { FindFeedPanel, FeedRow, FeedView, FeedPresentation } from "find-feed.slint";
-export { FeedRow, FeedView, FeedPresentation }
+import { FeedView, FeedPresentation } from "find-feed.slint";
+export { FeedView, FeedPresentation }
 import { DragBadge } from "drag-feedback.slint";
 import { SharedToolbar } from "shared-toolbar.slint";
 import { NavigationFocus } from "navigation-controls.slint";
@@ -154,7 +155,9 @@ export component MainWindow inherits Window {
     in-out property <bool> thumbnails-archives: true;
     in property <int> thumbnail-size: 96;
     in property <string> thumbnail-cache-location;
-    callback row-drag(int, int, string, float, float) -> bool;
+    callback row-drag(int, int, string, float, float, bool) -> bool;
+    in property <int> drop-menu;
+    callback choose-drop(int);
     callback drag-moved(float, float);
     callback drag-modifiers(bool, bool, bool);
     callback drag-released(float, float);
@@ -253,12 +256,14 @@ export component MainWindow inherits Window {
     in property <bool> copy-can-replace;
     in property <bool> copy-can-merge;
     in property <bool> copy-is-failure;
+    in property <string> copy-failure-title;
     in property <bool> copy-can-retry;
     in property <bool> copy-can-skip;
     in property <ConflictDetails> copy-source-details;
     in property <ConflictDetails> copy-target-details;
     in property <bool> copy-conflict-move;
     callback visible-copy-conflict() -> string;
+    callback visible-conflict-edge() -> int;
     callback resolve-copy(string);
     public function show-copy-conflict() { root.open-decision-window(false, false); }
     public function close-copy-conflict() { root.close-decision-window(false); }
@@ -374,9 +379,13 @@ export component MainWindow inherits Window {
         + Theme.control-height + 2 * Theme.toolbar-height + Theme.path-height
         + Theme.column-height + Theme.row-height + Theme.status-height + 12px
         + (Theme.touch ? Theme.control-height : 0px)
+        + (root.desktop-feedback-important && root.desktop-status != ""
+            ? root.desktop-feedback-height + Theme.gap : 0px)
+        + (root.left-error != "" || root.right-error != "" ? max(60px, Theme.font-size * 2.5) : 0px)
         // A panel's filter line, as FilePane sizes it.
         + (root.left-filter-label != "" || root.right-filter-label != ""
             ? max(Theme.hint-font + 8px, ceil(Theme.text-line * (Theme.hint-font / Theme.font-size) / 1px) * 1px + 4px) : 0px);
+    private property <length> desktop-feedback-height: ceil(Theme.hint-font * 1.5 / 1px) * 1px;
     out property <length> effective-minimum-height: 200px;
     out property <bool> compact-window: root.width < 640px || root.height < 360px
         || root.height < root.fixed-layout-height;
@@ -421,6 +430,8 @@ export component MainWindow inherits Window {
     in-out property <int> right-view-mode;
     out property <int> left-view-columns: left.view-columns;
     out property <int> right-view-columns: right.view-columns;
+    out property <int> left-page-columns: left.page-columns;
+    out property <int> right-page-columns: right.page-columns;
     out property <int> left-view-rows: left.view-rows;
     out property <int> right-view-rows: right.view-rows;
     out property <length> left-view-row-height: left.row-height;
@@ -438,9 +449,7 @@ export component MainWindow inherits Window {
     in property <bool> preferences-save-failed;
     in property <string> preferences-save-status;
     out property <int> focused-pane: left.list-focused ? 0 : right.list-focused ? 1 : -1;
-    // The panel whose search results (Feed to panel) have the keyboard: shortcuts,
-    // native-hook keys among them, resolve as that panel's file keys.
-    out property <int> feed-focused-pane: left-feed-panel.list-focused ? 0 : right-feed-panel.list-focused ? 1 : -1;
+
     out property <bool> shell-focused: shortcuts.has-focus;
     out property <length> left-pane-left: left.absolute-position.x;
     out property <length> left-pane-top: left.absolute-position.y;
@@ -521,10 +530,12 @@ export component MainWindow inherits Window {
     changed left-list-left => { root.drag-invalidate-targets(); }
     changed left-list-top => { root.drag-invalidate-targets(); }
     changed left-list-width => { root.drag-invalidate-targets(); }
+    changed left-list-content-x => { root.drag-invalidate-targets(); }
     changed left-list-height => { root.drag-invalidate-targets(); }
     changed right-list-left => { root.drag-invalidate-targets(); }
     changed right-list-top => { root.drag-invalidate-targets(); }
     changed right-list-width => { root.drag-invalidate-targets(); }
+    changed right-list-content-x => { root.drag-invalidate-targets(); }
     changed right-list-height => { root.drag-invalidate-targets(); }
     // The drag bridge's other region inputs (`rectangles`): a change wakes it.
     private property <bool> drag-regions-open: !dialog-input-blocked && !embedded-modal-open
@@ -584,6 +595,7 @@ export component MainWindow inherits Window {
     in-out property <bool> quick-search-filter;
     in-out property <bool> show-system-folders: true;
     in-out property <bool> keep-replaced-files: false;
+    in property <int> drop-confirmation-index: 1;
     in-out property <bool> sizes-in-bytes;
     in property <string> metadata-column-revision;
     // A scratch label for measuring the bounded sample by rendered width.
@@ -736,6 +748,7 @@ export component MainWindow inherits Window {
     callback remember-command-history-changed(bool);
     callback show-system-folders-changed(bool);
     callback keep-replaced-files-changed(bool);
+    callback drop-confirmation-changed(int);
     callback disk-io-concurrency-changed(bool, int);
     callback glyph-fitting-changed(int);
     callback scroll-glide-changed(int);
@@ -797,16 +810,10 @@ export component MainWindow inherits Window {
     public function focus-files() {
         if root.embedded-modal-open { return; }
         if root.active-pane == 0 {
-            if FeedPresentation.left.open { left-feed-panel.focus-list(); } else { left.focus-list(); }
+            left.focus-list();
         } else {
-            if FeedPresentation.right.open { right-feed-panel.focus-list(); } else { right.focus-list(); }
+            right.focus-list();
         }
-    }
-    // A key of search results fed to a panel (`find_feed::dispatch`).
-    function feed-key(pane: int, event: KeyEvent) -> bool {
-        let result = root.files-key(pane, event, false, false);
-        if result >= 2 { root.apply-file-input-action(pane, result); }
-        return result != 0;
     }
     public function reset-files-input(pane: int) {
         if pane == 0 { left.reset-search-context(); } else { right.reset-search-context(); }
@@ -943,9 +950,10 @@ export component MainWindow inherits Window {
             compact: root.compact-window;
             native-filesystem: root.active-pane == 0 ? root.left-native-filesystem : root.right-native-filesystem;
             can-target-selection: root.active-pane == 0 ? root.left-can-target-selection : root.right-can-target-selection;
-            can-compare-directories: root.left-native-filesystem && root.right-native-filesystem;
+            can-compare-directories: root.left-native-filesystem && root.right-native-filesystem && !FeedPresentation.left.open && !FeedPresentation.right.open;
             show-custom-commands: root.compact-window && root.user-commands.length > 0;
             action-icons: root.action-icons;
+            results-open: root.active-pane == 0 ? FeedPresentation.left.open : FeedPresentation.right.open;
             back-history: root.active-pane == 0 ? root.left-back-history : root.right-back-history;
             forward-history: root.active-pane == 0 ? root.left-forward-history : root.right-forward-history;
             history-revision: root.history-revision;
@@ -1049,7 +1057,7 @@ export component MainWindow inherits Window {
                 drop-highlight: root.drag-hover-pane == 0; drag-label: root.drag-label;
                 drop-row: root.drag-hover-pane == 0 ? root.drag-hover-row : -1;
                 drag-modifiers(c, s, link) => { root.drag-modifiers(c, s, link); }
-                row-drag(r, identity, x, y) => { return root.row-drag(0, r, identity, x, y); }
+                row-drag(r, identity, x, y, secondary) => { return root.row-drag(0, r, identity, x, y, secondary); }
                 drag-moved(x, y) => { root.drag-moved(x, y); }
                 drag-released(x, y) => { root.drag-released(x, y); }
                 drag-cancelled => { root.drag-cancel(); }
@@ -1123,7 +1131,7 @@ export component MainWindow inherits Window {
                 drop-highlight: root.drag-hover-pane == 1; drag-label: root.drag-label;
                 drop-row: root.drag-hover-pane == 1 ? root.drag-hover-row : -1;
                 drag-modifiers(c, s, link) => { root.drag-modifiers(c, s, link); }
-                row-drag(r, identity, x, y) => { return root.row-drag(1, r, identity, x, y); }
+                row-drag(r, identity, x, y, secondary) => { return root.row-drag(1, r, identity, x, y, secondary); }
                 drag-moved(x, y) => { root.drag-moved(x, y); }
                 drag-released(x, y) => { root.drag-released(x, y); }
                 drag-cancelled => { root.drag-cancel(); }
@@ -1370,7 +1378,7 @@ export component MainWindow inherits Window {
         if !root.compact-window && root.desktop-feedback-important && root.desktop-status != "" : Text {
             text: root.desktop-status;
             color: Theme.secondary-text; font-size: Theme.hint-font;
-            height: ceil(Theme.hint-font * 1.5 / 1px) * 1px; overflow: elide;
+            height: root.desktop-feedback-height; overflow: elide;
             accessible-label: root.desktop-status;
             Tip { text: root.desktop-status; }
         }
@@ -1538,6 +1546,7 @@ export component MainWindow inherits Window {
                 quick-search-filter <=> root.quick-search-filter; sizes-in-bytes <=> root.sizes-in-bytes;
                 show-system-folders <=> root.show-system-folders;
                 keep-replaced-files <=> root.keep-replaced-files;
+                drop-confirmation-index: root.drop-confirmation-index;
                 remember-command-history <=> root.remember-command-history;
                 disk-io-concurrency-index: root.disk-io-concurrency-index;
                 glyph-fitting-index: root.glyph-fitting-index;
@@ -1560,6 +1569,7 @@ export component MainWindow inherits Window {
                 remember-command-history-changed(value) => { root.remember-command-history-changed(value); }
                 show-system-folders-changed(value) => { root.show-system-folders-changed(value); }
                 keep-replaced-files-changed(value) => { root.keep-replaced-files-changed(value); }
+                drop-confirmation-changed(index) => { root.drop-confirmation-changed(index); }
                 glyph-fitting-changed(index) => { root.glyph-fitting-changed(index); }
                 scroll-glide-changed(index) => { root.scroll-glide-changed(index); }
                 wheel-speed-changed(index) => { root.wheel-speed-changed(index); }
@@ -1616,26 +1626,17 @@ export component MainWindow inherits Window {
             }
         }
     }
-    if root.drag-active && root.drag-feedback-state != 0 && !root.dialog-input-blocked
+    if root.drop-menu != 0 : DropMenu {
+        x: 0px; y: 0px; width: root.width; height: root.height;
+        anchor-x: root.drag-x; anchor-y: root.drag-y; mode: root.drop-menu;
+        chosen(index) => { root.choose-drop(index); root.focus-files(); }
+    }
+    if root.drag-active && root.drop-menu == 0 && root.drag-feedback-state != 0 && !root.dialog-input-blocked
         && root.drag-x >= 0px && root.drag-y >= 0px && root.drag-x < root.width && root.drag-y < root.height : DragBadge {
         state: root.drag-feedback-state; label: root.drag-label;
         width: min(max(0px, root.width - 8px), self.preferred-width);
         x: max(4px, min(root.drag-x + 16px, root.width - self.width - 4px));
         y: max(4px, min(root.drag-y + 20px, root.height - self.height - 4px));
-    }
-    // Search results fed to a panel cover that panel until it is left. Hidden,
-    // not conditional, so the focus function can reach them.
-    left-feed-panel := FindFeedPanel {
-        x: root.left-pane-left; y: root.left-pane-top; width: root.left-pane-width; height: root.left-pane-height;
-        pane: 0; active: root.active-pane == 0; shown: !root.single-panel || root.active-pane == 0;
-        key(event) => { return root.feed-key(0, event); }
-        activate => { if root.active-pane != 0 { root.activate(0); } }
-    }
-    right-feed-panel := FindFeedPanel {
-        x: root.right-pane-left; y: root.right-pane-top; width: root.right-pane-width; height: root.right-pane-height;
-        pane: 1; active: root.active-pane == 1; shown: !root.single-panel || root.active-pane == 1;
-        key(event) => { return root.feed-key(1, event); }
-        activate => { if root.active-pane != 1 { root.activate(1); } }
     }
     // Native owner-modal dialogs retain the main surface but gate its input.
     // Disabled instead of conditional (an `if` is one more generated component):

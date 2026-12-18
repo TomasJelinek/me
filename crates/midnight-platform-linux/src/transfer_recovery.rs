@@ -329,7 +329,9 @@ pub(super) fn open_merge(
     if identity(&file, &path)? != expected.identity {
         return Err(invalid(&path, "merge destination identity changed"));
     }
-    Ok(Arc::new(Directory::from_file(file, path)?))
+    let mut child = Directory::from_file(file, path)?;
+    child.copy_dirty = directory.copy_dirty.clone();
+    Ok(Arc::new(child))
 }
 
 #[derive(Clone, Copy)]

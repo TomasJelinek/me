@@ -5,6 +5,18 @@ use std::io::{Cursor, Read, Write};
 /// so a frame is one write.
 const LENGTH_PREFIX: usize = 4;
 
+fn validate_link(protocol: Protocol, node: &Node) -> io::Result<()> {
+    if node.kind == Kind::SymbolicLink
+        && (protocol != Protocol::V6
+            || !matches!(node.size, Some(1..=MAX_LINK_TARGET))
+            || node.readable
+            || node.unreadable != Some(Unreadable::Link))
+    {
+        return Err(invalid());
+    }
+    Ok(())
+}
+
 pub fn write_message(writer: &mut impl Write, message: &Message) -> io::Result<()> {
     write_message_with_protocol(writer, Protocol::V1, message)
 }
@@ -68,6 +80,7 @@ pub fn write_message_with_protocol(
             }
             data.extend((entries.len() as u32).to_le_bytes());
             for node in entries {
+                validate_link(protocol, node)?;
                 put64(data, node.id);
                 put64(data, node.parent);
                 bytes(data, &node.name, MAX_NAME)?;
@@ -87,7 +100,7 @@ pub fn write_message_with_protocol(
                 if protocol.supports_attributes() {
                     data.push(u8::from(node.attributes.unix_mode.is_some()));
                     if let Some(mode) = node.attributes.unix_mode {
-                        if mode & !0o777 != 0 {
+                        if mode & !protocol.unix_mode_mask(node.kind) != 0 {
                             return Err(invalid());
                         }
                         data.extend(mode.to_le_bytes());
@@ -243,6 +256,7 @@ pub fn read_message_with_protocol(
                         2 => Kind::File,
                         3 => Kind::Link,
                         4 => Kind::Other,
+                        5 => Kind::SymbolicLink,
                         _ => return Err(invalid()),
                     },
                     size: if boolean(&mut data)? {
@@ -269,7 +283,7 @@ pub fn read_message_with_protocol(
                         let mut bytes = [0; 2];
                         data.read_exact(&mut bytes)?;
                         let mode = u16::from_le_bytes(bytes);
-                        if mode & !0o777 != 0 {
+                        if mode & !protocol.unix_mode_mask(node.kind) != 0 {
                             return Err(invalid());
                         }
                         node.attributes.unix_mode = Some(mode);
@@ -278,6 +292,7 @@ pub fn read_message_with_protocol(
                         node.attributes.windows = Some(u32le(&mut data)?);
                     }
                 }
+                validate_link(protocol, &node)?;
                 entries.push(node);
             }
             Message::Entries {

@@ -73,17 +73,15 @@ impl FocusReturn {
 }
 
 /// Where the keyboard may stay once no dialog or popup is left: a text field (a
-/// file list's quick search, the command line, a path editor) or the search
-/// results shown over a panel. The control that opened a dialog, popup or tool
+/// file list's quick search, the command line, a path editor). The control that opened a dialog, popup or tool
 /// window with the pointer (a toolbar or drive-bar button, a picker) is not one:
 /// the keyboard then returns to the active file list, whatever opened the dialog.
 fn keyboard_home(main: &crate::MainWindow) -> bool {
-    main.get_feed_focused_pane() >= 0
-        || WindowInner::from_pub(slint::ComponentHandle::window(main))
-            .focus_item
-            .borrow()
-            .upgrade()
-            .is_some_and(|item| item.downcast::<TextInput>().is_some())
+    WindowInner::from_pub(slint::ComponentHandle::window(main))
+        .focus_item
+        .borrow()
+        .upgrade()
+        .is_some_and(|item| item.downcast::<TextInput>().is_some())
 }
 
 /// Nothing is open over the main window: no form, dialog or popup.

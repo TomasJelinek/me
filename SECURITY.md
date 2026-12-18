@@ -1186,8 +1186,12 @@ explicit live-namespace and durability limits. F6 consumes native tree captures 
 as flat selections; native tree Cut publishes Move intent through the clipboard capture
 contract of
 [Verified clipboard copying and the copy contract](#verified-clipboard-copying-and-the-copy-contract). Cut itself removes nothing. Copy remains available where Move is
-unsupported, without silent fallback. Copy supports files and ordinary directories;
-special files are rejected.
+unsupported, without silent fallback. Linux Copy and Move can also transfer named pipes under
+the Preserve and FollowLinks policies. An O_PATH descriptor pins the pipe without
+opening either end. A new pipe is staged privately, with ordinary permissions
+masked by umask, and verified by identity, type and mode before publication.
+No pipe data is read or written. A link pointing to a pipe stays a link. Device
+nodes and Unix sockets cannot be recreated through this mechanism.
 
 <a id="links-in-copy-and-move"></a>
 Links. The Copy/Move dialog's link choice (named **Links** for screen readers) is the
@@ -1299,9 +1303,12 @@ leaves its unfinished directories private. On publication the copy gets the sour
 read, write and execute bits for user, group and other masked by the process umask,
 as `cp` without `-p` does (a source without modes, such as a synthetic archive folder,
 a new file list or a checksum manifest, gets those of any new file or folder: 0666 or
-0777 masked by the umask); setuid, setgid
-and sticky bits are never copied (a new directory keeps a set-group-ID bit
-inherited from its parent), and a folder that a copy merges into keeps its own mode. Generated outputs replacing an existing file
+0777 masked by the umask). Copy discards setuid and sticky bits and never gives
+a regular file a setgid bit from its source. New directories retain setgid inherited
+from their destination parent. When extracting an explicit archive directory,
+Linux also restores recorded setgid for group inheritance through the held directory
+descriptor after its contents are written. It never imports an archive group ID.
+A folder that a copy merges into keeps its own mode. Generated outputs replacing an existing file
 (file lists, checksum manifests, an empty file over an existing one) keep the
 replaced file's mode, ACL and extended attributes (on Windows its owner, group, DACL,
 integrity label and attributes, compression and encryption: see
@@ -1332,13 +1339,18 @@ interference remains outside this isolation boundary.
 Windows uses exclusive staging and a retained handle for no-replace rename.
 ContentOnly verification does not promise preservation of ACLs, alternate streams,
 xattrs, sparse allocation, timestamps or links. Windows file sync does not promise
-power-loss durability of the parent entry; Linux separately reports parent-sync
-failure even if publication succeeded. On Linux an archive extraction can prepare
-writeback on two small, unnamed sibling stages and confirm their published names
-with one sync of the held directory. Each stage still receives a checked data sync
-and independent verification before linking. The directory sync completes before
-the engine reports completion. A failed sync leaves the published files in place and
-reports their unconfirmed durability.
+power-loss durability of the parent entry.
+
+On qualified local Linux filesystems, Copy and archive extraction defer data and
+directory sync for new files, folders and links to a
+[final filesystem flush](docs/developer/transfers.md#final-copy-flush-on-linux).
+Independent verification still precedes publication. Readback can use cached data.
+Publication and selection feedback can precede durability, so a crash before the
+flush completes can lose visible copies. The job checks the flush through the
+pinned destination even on cancellation. A failure leaves published files in
+place and reports unconfirmed durability. Other writers on the filesystem can
+contribute to both the wait and any error. Replacements sync before exchange.
+Move and required modified-time transfers retain individual syncs.
 
 <a id="preserve-times-and-attributes"></a>
 **Preserve times and attributes** (`PreserveTimesAndAttributes`, the Copy/Move dialog's
@@ -1497,11 +1509,11 @@ Every copy follows this contract:
      outstanding I/O and cancellation.
    - Never delete the existing target first.
 3. Verify the written copy with the job's verification policy.
-   - By default, hash the exact source bytes using SHA-256, synchronize writes,
+   - By default, hash the exact source bytes using SHA-256, flush buffered writes,
      independently read and hash the entire destination, and compare length and
      digest.
    - Explicit quick mode instead captures the first, middle and last 64 KiB during
-     source streaming and compares those bytes after sync, plus the exact length. Up
+     source streaming and compares those bytes on readback, plus the exact length. Up
      to 192 KiB is compared entirely.
    - Checking only size or hashing an outgoing buffer twice does not satisfy either
      policy. Native same-volume rename copies no data.
@@ -1701,9 +1713,27 @@ Linux creation timestamps are not editable. Unsupported operations fail explicit
 
 ## File drag and drop
 
-For a drag originating in a panel, the UI excludes that panel from internal hit
-testing and from the native drop regions until the gesture ends. The exclusion
-follows the panel identity even if the pointer leaves the window and returns.
+For a drag originating in a panel, the UI excludes that panel from the native
+drop regions until the gesture ends, including when a native drag returns to
+the window. Inside the window the source panel accepts drops only on another
+native folder or `..`. The backend validates the target against the captured
+sources on hover and again at release. Immediate internal native drops and
+Ctrl+V copies preserve supported symbolic links as leaves, including individually
+selected links. Only a confirmed internal transfer can apply the Copy/Move
+dialog's link handling choice. An incoming drop from another application retains
+the stricter no-link policy even after confirmation.
+
+A right drag stays inside the window. Its menu keeps the captured destination
+and revalidates the gesture before handoff. A confirmation dialog holds the
+backend reservation by token. Confirming uses the reserved sources and intent
+with the chosen destination and options. Cancelling releases the reservation
+without registering a job.
+
+An archive drag stays inside the application and retains the F5 selection.
+Release onto the outermost archive root's `..` or a native panel's `..` submits
+a copy to the corresponding native folder after checking the navigation again.
+No archive member name becomes a native drag path. Virtual parents and Move
+requests are refused.
 Incoming native drops enter the same Copy service as clipboard paste. Internal
 folder drops also support Move through the ordinary transfer service: the backend
 resolves exact entry/provider captures and volume evidence, never UI path strings.
@@ -2024,7 +2054,14 @@ classifications.
   workers run. Copying out uses the common destination readback and publication
   contract under the selected verification policy. Opaque provider IDs and raw member names are
   captured; names must be safe single destination components, never joined archive
-  display paths. Links, cycles, stale identities and resource overflows fail explicitly.
+  display paths. Copy never follows archive links. Protocol 6 distinguishes symbolic
+  links from hard links and stages only their recorded target bytes (1–4095 bytes).
+  Copy rejects absolute targets, backslashes, colons, NUL and any `..` after a name
+  or above the extraction root. It checks the target text without resolving it.
+  Existing links at the destination can affect where a link points when opened later.
+  Extraction never uses a recreated link as a parent. The native link stage verifies
+  the representation before publication. Unsupported links, traversal cycles, stale
+  identities and resource overflows fail explicitly.
   Existing destination entries are not silently replaced. ZIP/GZIP/7z checksums do not
   substitute for destination readback verification. Large member copies read an immutable
   verified lease and revalidate the captured container at EOF and before publication.

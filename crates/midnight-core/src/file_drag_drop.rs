@@ -20,6 +20,23 @@ pub struct DragPreviewRevision(pub u64);
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct DropToken(pub u64);
 
+/// Choices confirmed in the Copy/Move dialog for a reserved drop. The backend
+/// retains the sources, intent and admission until this token is accepted or rejected.
+#[derive(Clone, Debug)]
+pub struct DropTransferOptions {
+    pub token: DropToken,
+    pub id: crate::OperationId,
+    pub destination: PathBuf,
+    pub verification: TransferVerification,
+    pub start_policy: crate::TransferStartPolicy,
+    pub metadata: crate::TransferMetadataPolicy,
+    /// None keeps the original link policy. External drops always reject links.
+    pub links: Option<crate::CopyLinkPolicy>,
+    pub extras: crate::TransferExtras,
+    /// The new basename or a mask, as in TransferAsRequest. The flag selects a mask.
+    pub name: Option<(std::ffi::OsString, bool)>,
+}
+
 /// An internal drop identifies an acknowledged model occurrence, never a display path.
 #[derive(Clone, Debug)]
 pub enum InternalDropDestination {
@@ -273,6 +290,8 @@ pub enum DragDropEvent {
         item_count: usize,
         destination: Arc<PathBuf>,
         intent: TransferIntent,
+        /// A Move to a network folder or without proof of a shared volume.
+        confirm_move: bool,
         /// Internal drops freeze this at release; external drops choose it at admission.
         verification: Option<TransferVerification>,
     },

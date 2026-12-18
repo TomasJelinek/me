@@ -70,14 +70,26 @@ part inside the archive lists that archive folder.
 - A GZIP, XZ, Bzip2 or Zstandard file that holds no TAR shows one member named
   `content`: the decompressed stream. The file name stored in a GZIP header is not
   used.
-- Links, special entries and unsafe names (absolute paths, `..` components,
-  backslashes, colons) are listed but cannot be read or copied out; the status line
-  of such a member says **Unreadable** and why.
+- **F5 preserves symbolic links** in TAR (including compressed TAR), ZIP and POSIX
+  7z archives. It copies the link itself, even if its target is missing or you did
+  not select the target. For a working library link, also select its versioned file.
+  A link stays **Unreadable** in the panel because opening it would follow its target.
+- Link targets must be relative and at most 4,095 bytes long. Leading `..` components
+  may climb as far as the destination folder. Copy refuses `..` after a name, absolute
+  paths, backslashes, colons and NUL bytes. Linux keeps the exact target bytes.
+  Windows requires a Unicode target and permission to create symbolic links. It
+  uses the archive's folders to distinguish directory links from file links.
+- Hard links and links from older archive workers have no symbolic target to copy.
+  For an unsupported or unsafe link, **Skip** continues with the other members.
+  Special entries and unsafe member names remain unavailable for extraction.
 - Dates: a ZIP member shows its NTFS or extended timestamp when the archive records
   one, and otherwise the recorded local time as it is, without a time zone
   conversion. TAR dates (including PAX times) and 7z dates are UTC and are shown in
   local time.
-- The status line for a focused file or folder shows the ordinary POSIX permissions
+- On Linux, extracting a new folder restores the setgid bit if recorded. For
+  example, a folder recorded as 2755 keeps group inheritance. A merge leaves
+  the existing folder's permissions alone. Files never receive set-ID bits.
+- The status line for a focused file or folder shows the POSIX permissions
   and DOS/Windows attributes the archive worker reports. Fields with no recorded
   value are omitted.
 

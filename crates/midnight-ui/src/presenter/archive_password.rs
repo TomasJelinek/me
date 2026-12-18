@@ -9,7 +9,7 @@
 //! tool window can move the pane while the dialog is open (Find's Go to file): the action
 //! goes on only while the pane still shows that session, and always on what it captured,
 //! never on the row under the cursor by then.
-use super::copy_dialog::CopyDraft;
+use super::copy_dialog::{CopyDraft, CopyDraftInput};
 use super::*;
 
 /// The message under the field after a refused password.
@@ -447,14 +447,17 @@ impl Presenter {
                 .as_deref()
                 .is_some_and(ArchiveNode::needs_password)
         };
-        let needed = if archive.selected.is_empty() {
-            (!panel.parent_cursor)
-                .then_some(panel.cursor)
-                .flatten()
+        // A dragged unmarked row can differ from both the cursor and the marks.
+        let CopyDraftInput::Archive(request) = &draft.input else {
+            return Some(draft);
+        };
+        let needed = if request.selected.is_empty() {
+            request
+                .fallback
                 .and_then(|id| panel.entry_by_id(id))
                 .is_some_and(needs)
         } else {
-            archive
+            request
                 .selected
                 .iter()
                 .filter_map(|id| panel.entry_by_id(*id))

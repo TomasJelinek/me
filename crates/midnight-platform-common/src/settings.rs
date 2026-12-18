@@ -1,8 +1,8 @@
 //! Portable preferences codec and atomic publication; native adapters own path/security policy.
 use midnight_core::{
-    AppIcon, Bookmark, BookmarkId, CommandHistoryEntry, DiskIoConcurrency, PaneTabPreferences,
-    PanelViewMode, PreferenceTheme, ShellFlavor, ShortcutBinding, SizeDisplay, UiDensity,
-    UserPreferences, WindowsShell,
+    AppIcon, Bookmark, BookmarkId, CommandHistoryEntry, DiskIoConcurrency, DropConfirmation,
+    PaneTabPreferences, PanelViewMode, PreferenceTheme, ShellFlavor, ShortcutBinding, SizeDisplay,
+    UiDensity, UserPreferences, WindowsShell,
 };
 use serde::{Deserialize, Serialize};
 use std::{
@@ -83,7 +83,7 @@ mod wheel_speed_tests;
 
 /// An aggregate storage bound, never a native path length restriction.
 pub const MAX_PREFERENCES_BYTES: usize = 4 * 1024 * 1024;
-const CURRENT_PREFERENCES_VERSION: u32 = 55;
+const CURRENT_PREFERENCES_VERSION: u32 = 56;
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -201,6 +201,13 @@ struct StoredPreferences {
         skip_serializing_if = "Option::is_none"
     )]
     keep_replaced_files: Option<bool>,
+    /// Schema 56 omits the default confirmation policy.
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    drop_confirmation: Option<String>,
     #[serde(
         default,
         deserialize_with = "present",
@@ -929,6 +936,13 @@ fn decode_preferences_impl(
         (55.., Some(true)) => true,
         _ => return Err(invalid("unexpected file recovery preference")),
     };
+    let drop_confirmation = match (stored.version, stored.drop_confirmation.as_deref()) {
+        (56, None) => return Err(invalid("missing schema 56 preferences")),
+        (_, None) => DropConfirmation::WhenAdvisable,
+        (56.., Some("always")) => DropConfirmation::Always,
+        (56.., Some("never")) => DropConfirmation::Never,
+        _ => return Err(invalid("unexpected drop confirmation preference")),
+    };
     let mask_selection = match (stored.version, stored.mask_selection) {
         (1..=CURRENT_PREFERENCES_VERSION, None) => {
             midnight_core::MaskSelectionPreferences::default()
@@ -1432,6 +1446,7 @@ fn decode_preferences_impl(
         striped_rows,
         review_metadata_changes,
         keep_replaced_files,
+        drop_confirmation,
         mask_selection,
         compare_directories,
         size_display,
@@ -1606,6 +1621,11 @@ fn encode_preferences_impl(preferences: UserPreferences) -> io::Result<Vec<u8>> 
     let schema_53 =
         plain_rows || !midnight_core::LEGACY_THUMBNAIL_SIZES.contains(&preferences.thumbnail_size);
     let direct_apply = !preferences.review_metadata_changes;
+    let drop_confirmation = match preferences.drop_confirmation {
+        DropConfirmation::Never => Some("never".to_owned()),
+        DropConfirmation::Always => Some("always".to_owned()),
+        DropConfirmation::WhenAdvisable => None,
+    };
     let theme_fields = theme_choices
         || compare_choices
         || comparison_text_choices
@@ -1616,7 +1636,8 @@ fn encode_preferences_impl(preferences: UserPreferences) -> io::Result<Vec<u8>> 
         || extra_columns
         || schema_53
         || direct_apply
-        || preferences.keep_replaced_files;
+        || preferences.keep_replaced_files
+        || drop_confirmation.is_some();
     // Later schemas keep the required comparator fields introduced in version 33.
     let comparator_fields = comparator_choices
         || thumbnailer_choices
@@ -1784,7 +1805,9 @@ fn encode_preferences_impl(preferences: UserPreferences) -> io::Result<Vec<u8>> 
         viewer: viewer_choices
             .then(|| viewers::StoredViewerPreferences::try_from(&preferences.viewer))
             .transpose()?,
-        version: if preferences.keep_replaced_files {
+        version: if drop_confirmation.is_some() {
+            56
+        } else if preferences.keep_replaced_files {
             55
         } else if direct_apply {
             54
@@ -1883,6 +1906,7 @@ fn encode_preferences_impl(preferences: UserPreferences) -> io::Result<Vec<u8>> 
         } else {
             10
         },
+        drop_confirmation,
         previews: store_previews.then_some(StoredPreviews {
             enabled: preferences.thumbnails_enabled,
             network: preferences.thumbnails_network,

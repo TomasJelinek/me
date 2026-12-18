@@ -105,6 +105,46 @@ fn archive(policy: TransferStartPolicy) -> ArchiveCopyRequest {
 }
 
 #[test]
+fn confirmed_drop_honors_dialog_choices_without_relaxing_external_link_restrictions() {
+    let source = paths(TransferStartPolicy::Immediate);
+    let options = DropTransferOptions {
+        token: DropToken(42),
+        id: OperationId(3),
+        destination: source.destination,
+        verification: TransferVerification::SizeAndSamples,
+        start_policy: TransferStartPolicy::WaitForEarlier,
+        metadata: TransferMetadataPolicy::PreserveTimesAndAttributes,
+        links: Some(CopyLinkPolicy::FollowDirectoryContents),
+        extras: TransferExtras {
+            extended_metadata: true,
+            ..Default::default()
+        },
+        name: Some(("*.txt".into(), true)),
+    };
+    for (origin, expected) in [
+        (CopyLinkPolicy::Reject, CopyLinkPolicy::Reject),
+        (
+            CopyLinkPolicy::Preserve,
+            CopyLinkPolicy::FollowDirectoryContents,
+        ),
+    ] {
+        let input = CopyInput::from_drop(
+            source.clipboard.clone(),
+            TransferIntent::Copy,
+            origin,
+            options.clone(),
+        );
+        input.validate().unwrap();
+        assert_eq!(input.links, expected);
+        assert!(input.preserve);
+        assert_eq!(input.extras, options.extras);
+        assert_eq!(input.start_policy, options.start_policy);
+        assert_eq!(input.name_mask.as_deref(), Some("*.txt"));
+        assert!(input.target_name.is_none());
+    }
+}
+
+#[test]
 fn every_leaf_route_preserves_its_start_policy_when_cloned_for_retry() {
     for policy in [
         TransferStartPolicy::Immediate,

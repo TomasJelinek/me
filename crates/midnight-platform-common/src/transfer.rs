@@ -127,7 +127,13 @@ impl VerifiedFileCopy {
     pub fn phase(&self) -> CopyPhase {
         self.phase
     }
-    /// Ask the provider to prepare this stage's written bytes for sync.
+    /// Waiting for siblings can outlive the last source read. Check the
+    /// container again during verification and immediately before publication.
+    pub fn mark_read_ahead(&mut self) {
+        self.source.mark_read_ahead();
+    }
+
+    /// Ask the provider to prepare this stage's written bytes for per-file sync.
     /// The Syncing step still checks durability, then rewinds for verification.
     pub fn prepare_writeback(&mut self, cancel: &Cancellation) -> Result<bool, FsError> {
         let path = &self.source.entry().item.path;

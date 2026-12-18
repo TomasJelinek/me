@@ -235,12 +235,17 @@ impl Presenter {
         }
     }
 
-    fn request_quick_search_close(&mut self, pane: PaneId, send: &dyn Fn(Command) -> bool) {
+    pub(super) fn request_quick_search_close(
+        &mut self,
+        pane: PaneId,
+        send: &dyn Fn(Command) -> bool,
+    ) {
         // Search results fed to the panel cover it and its own search.
-        if self.feed(pane).is_some() || self.panes[pane.index()].search.query.is_empty() {
-            return;
+        if let Some(feed) = self.feed_mut(pane) {
+            feed.projection.close_requested = !feed.projection.desired.query.is_empty();
+        } else if !self.panes[pane.index()].search.query.is_empty() {
+            self.panes[pane.index()].search.close_requested = true;
         }
-        self.panes[pane.index()].search.close_requested = true;
         self.flush_quick_search_closes(send);
     }
 
@@ -255,7 +260,11 @@ impl Presenter {
             return;
         }
         for pane in [PaneId::Left, PaneId::Right] {
-            if self.panes[pane.index()].search.close_requested {
+            if let Some(feed) = self.feed_mut(pane) {
+                if mem::take(&mut feed.projection.close_requested) {
+                    self.change_search_query(pane, "", send);
+                }
+            } else if self.panes[pane.index()].search.close_requested {
                 self.close_quick_search(pane, send);
             }
         }

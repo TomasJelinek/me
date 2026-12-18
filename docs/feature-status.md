@@ -305,7 +305,7 @@ How to read it:
   destinations are refused. A Move takes its sources only from ext, XFS, Btrfs, tmpfs and
   (0.7.0) F2FS with durable flushes.
 - **Open:** Linux creation times, a kept link's own times and hard links are not
-  preserved; Paste and drag and drop copy content and streams only, without times,
+  preserved; Paste and immediate drops copy content and streams only, without times,
   extended attributes or permissions (COPY-03). A Windows file's named streams (0.8.3: a
   download's `Zone.Identifier`) are copied and read back where the destination stores
   them, up to 64 streams and 16 MiB; a Move from another drive removes a source only
@@ -378,14 +378,22 @@ How to read it:
 
 ## Drag and drop and the clipboard
 
-- **Windows and Linux:** files dragged between the panels move on a proven same volume
-  and are copied otherwise (Ctrl forces Copy, Shift forces Move); drops from other
+- **Windows and Linux:** right-drag within the window to choose Copy, Move or
+  Options. **Ask before copying or moving** under **Options › General › Drag and drop**
+  controls when to confirm a drop. Confirmed drops use the
+  dialog's verification and metadata settings.
+
+- **Windows and Linux:** files dragged onto folders in either panel move on a proven
+  same volume and are copied otherwise (Ctrl forces Copy, Shift forces Move); drops from other
   applications are copied. A drag leaving the window goes to the other application at
   once; released within 0.4 s of the press it is cancelled there too. Windows uses OLE
   with a Shell data object and the Shell drag image, and takes drops from .NET programs;
   Linux uses XDND on X11 and XWayland and the window's own data device on native
   Wayland. External drags on Linux offer Copy only. The X11 file clipboard is
-  separate. Archive and Network rows say why they do not drag.
+  separate. Internal drops and clipboard copies preserve native symbolic
+  links. On Linux they also recreate named pipes without reading them. Archive items can be
+  extracted onto the outermost archive's own `..` row or a native panel's `..`.
+  Network rows cannot start a drag.
 - **Open:** native Wayland tests beyond
   [headless GNOME](verification/file-drag-drop.md#2026-12-17-gnome-wayland)
   are pending (PLAT-03). Drops from other applications land in a panel's current
@@ -404,7 +412,15 @@ How to read it:
   (literal, or a regular expression within each line), files modified within a period
   and identical files, in several search folders and inside archives through the
   installed archive plugins. A search keeps at most 100,000 results. Results sort by
-  column and offer Go to file, View, Edit, Open and Feed to panel. A mask typed as
+  column and offer Go to file, View, Edit, Open and Feed to panel. The latter
+  opens native results in a temporary virtual folder with Detailed, Brief and
+  Thumbnails views, sorting, filtering and operations on the original paths.
+  Back from an opened result returns to the list. Back from the list restores
+  the original folder. Only real locations are saved between sessions.
+  F8 and Delete
+  ask to move native results to the Trash. Shift+F8 and Shift+Delete ask for
+  permanent deletion. The viewer steps through the files in
+  the order shown when it opened. A mask typed as
   plain text finds the names that contain it. The Find Log window lists what failed
   and the limits reached while the search runs, with Focus and Copy.
 - **Open:** Find cannot start in a panel that shows an archive, and an archive inside
@@ -807,8 +823,8 @@ How to read it:
 ## Plugin interfaces
 
 - **Implemented:** the viewer C ABI 1.0 with plugin API 0.2.1 and SDK 0.2.4
-  (the version the bundled text viewers pin), the archive worker API 0.6.0 with
-  protocols 1 through 5, the native filesystem plugin ABI 1.5 with API and SDK 0.2.0,
+  (the version the bundled text viewers pin), the archive worker API 0.7.0 with
+  protocols 1 through 6, the native filesystem plugin ABI 1.5 with API and SDK 0.2.0,
   the image viewer API 0.5.2 with SDK 0.6.3, the web viewer API and SDK 0.4.1,
   the thumbnail API 0.1.3 with SDK 0.2.4 and the worker SDK 0.2.2.
   The text, source and Markdown viewers and the native and Network Neighborhood

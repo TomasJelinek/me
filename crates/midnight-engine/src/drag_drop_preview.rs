@@ -274,14 +274,14 @@ pub(super) fn validate(
                 "Hover preview cancelled.",
             ));
         }
-        let source = service.prepare_transfer_source(path, cancel)?;
+        let source =
+            service.prepare_transfer_source_with_links(path, CopyLinkPolicy::Preserve, cancel)?;
         source.revalidate(cancel)?;
         let entry = source.entry();
         if !matches!(entry.item.kind, EntryKind::File | EntryKind::Directory) {
-            return Err(error(
-                io::ErrorKind::Unsupported,
-                "Only ordinary files and directories can be dropped.",
-            ));
+            // The same no-follow leaf proof is required at release and by
+            // the copy job. A display kind alone never authorizes a special file.
+            crate::copy_operations::validate_native_leaf(source.as_ref(), cancel)?;
         }
         let identity = crate::copy_operations::copy_binding(source.as_ref()).ok_or_else(|| {
             error(

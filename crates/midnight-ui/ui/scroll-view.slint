@@ -142,6 +142,8 @@ component ScrollBar {
 // ListViews repeat its Flickable and bar bindings: change them together. Only
 // VScrollView keeps its content clear of its bar.
 export component ScrollView {
+    // File panels keep the last row clear of a horizontal scrollbar.
+    in property <bool> reserve-horizontal-bar;
     // A site reserving bar-column in its form may place that column in the right margin.
     in property <length> scrollbar-room;
     in property <bool> enabled: true;
@@ -177,7 +179,8 @@ export component ScrollView {
         // which no scroll view here exceeds.
         x: 0px; y: 0px;
         width: parent.width + min(root.bar-column, root.scrollbar-room);
-        height: parent.height;
+        height: root.reserve-horizontal-bar && horizontal-bar.shown
+            ? max(0px, parent.height - horizontal-bar.height) : parent.height;
         @children
     }
     vertical-bar := ScrollBar {
@@ -194,7 +197,7 @@ export component ScrollView {
     horizontal-bar := ScrollBar {
         width: vertical-bar.shown ? flickable.width - vertical-bar.width : parent.width;
         height: 14px;
-        y: flickable.height + flickable.y - self.height;
+        y: parent.height - self.height;
         x: flickable.x;
         horizontal: true;
         maximum: flickable.content-width - flickable.width;

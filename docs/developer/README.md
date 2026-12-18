@@ -293,8 +293,8 @@ listed boundaries are exact. See [source mappings](viewer-protocol.md#source-map
 ## Filesystem/provider API status
 
 The [archive worker API](filesystem-api.md) is the separate
-[`midnight-filesystem-api` package `0.6.0`](../../filesystem-api/midnight-filesystem-api/Cargo.toml),
-with [wire protocols 1 through 5](../../filesystem-api/PROTOCOL.md). Independent
+[`midnight-filesystem-api` package `0.7.0`](../../filesystem-api/midnight-filesystem-api/Cargo.toml),
+with [wire protocols 1 through 6](../../filesystem-api/PROTOCOL.md). Independent
 archive workers use the [worker SDK](worker-sdk.md) and bounded source/list/read
 messages through pipes. Browse/Read, panel navigation, persistent tabs, F3 content
 leases and verified F5 copy-out are implemented. Host-side extraction/copy-out

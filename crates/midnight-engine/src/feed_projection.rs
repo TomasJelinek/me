@@ -1,38 +1,16 @@
-//! No filesystem access: project immutable native Find rows on a bounded worker.
+//! Project the virtual search folder into a panel view on a bounded worker.
+use crate::search_results::{SearchResults, charge, check, invalid};
 use midnight_core::*;
 use midnight_platform_common::filter::CompiledPanelFilter;
 use std::{
     collections::{HashMap, HashSet},
-    io,
-    path::Path,
     sync::Arc,
 };
-
-fn invalid(message: &str) -> FsError {
-    FsError::from_io(
-        "project search results",
-        Path::new(""),
-        io::Error::new(io::ErrorKind::InvalidInput, message),
-    )
-}
-
-fn check(request: &FindFeedProjectionRequest) -> Result<(), FsError> {
-    if request.cancel.is_cancelled() {
-        return Err(FsError::from_io(
-            "project search results",
-            Path::new(""),
-            io::Error::new(
-                io::ErrorKind::Interrupted,
-                "Search result projection cancelled.",
-            ),
-        ));
-    }
-    Ok(())
-}
 
 pub(crate) fn project(
     request: &FindFeedProjectionRequest,
     locale: Option<&dyn LocaleService>,
+    native: Option<&dyn FindService>,
 ) -> Result<FindFeedProjection, FsError> {
     check(request)?;
     let limits = FindLimits::default();
@@ -50,13 +28,9 @@ pub(crate) fn project(
     let mut paths = HashSet::with_capacity(request.entries.len());
     for entry in request.entries.iter() {
         check(request)?;
-        bytes = bytes
-            .saturating_add(std::mem::size_of::<Entry>())
-            .saturating_add(entry.path.as_os_str().as_encoded_bytes().len())
-            .saturating_add(entry.name.as_encoded_bytes().len())
-            .saturating_add(entry.display_name.len());
-        if bytes > limits.max_retained_bytes
-            || entry.native_path().is_none()
+        charge(&mut bytes, entry)?;
+        if entry.native_path().is_none()
+            || !valid_find_path(&entry.path)
             || !matches!(entry.kind, EntryKind::File | EntryKind::Directory)
             || entry.id.0 == 0
             || source.insert(entry.id, entry).is_some()
@@ -67,6 +41,18 @@ pub(crate) fn project(
             ));
         }
     }
+    if let Some((old, new)) = &request.renamed
+        && (!paths.contains(old)
+            || old.file_name().is_none()
+            || new.file_name().is_none()
+            || new.as_os_str().as_encoded_bytes().contains(&0)
+            || old.parent() != new.parent())
+    {
+        return Err(invalid(
+            "A result can only be renamed within its original folder.",
+        ));
+    }
+    drop(paths);
     let mut selected = HashMap::with_capacity(request.visible.len());
     for (entry, mark) in request.visible.iter().zip(request.selected.iter()) {
         check(request)?;
@@ -80,6 +66,7 @@ pub(crate) fn project(
             ));
         }
     }
+    drop(source);
     let filter = CompiledPanelFilter::new(&request.options.filter)
         .map_err(|diagnostic| invalid(&diagnostic.message))?;
     let mask = request
@@ -87,35 +74,7 @@ pub(crate) fn project(
         .as_ref()
         .map(|mask| crate::mask_selection::compile(mask).map_err(|message| invalid(&message)))
         .transpose()?;
-    let mut removed = HashSet::new();
-    let mut removed_count = 0usize;
-    let mut removed_bytes = 0usize;
-    for batch in request.removed.iter() {
-        removed_count = removed_count.saturating_add(batch.len());
-        if removed_count > limits.max_results {
-            return Err(invalid("Too many removed search result paths."));
-        }
-        for path in batch.iter() {
-            check(request)?;
-            removed_bytes = removed_bytes.saturating_add(path.as_os_str().as_encoded_bytes().len());
-            if removed_bytes > limits.max_retained_bytes {
-                return Err(invalid("Removed paths exceed the retained byte budget."));
-            }
-            removed.insert(path.as_path());
-        }
-    }
-    let all_entries: Arc<[Entry]> = if removed.is_empty() {
-        request.entries.clone()
-    } else {
-        let mut retained = Vec::with_capacity(request.entries.len());
-        for entry in request.entries.iter() {
-            check(request)?;
-            if !entry.path.ancestors().any(|path| removed.contains(path)) {
-                retained.push(entry.clone());
-            }
-        }
-        retained.into()
-    };
+    let all_entries = SearchResults { native, locale }.read_directory(request)?;
     // Reuse Find's locale ordering and aggregate 16 MiB key budget. These temporary
     // identities are positions for ordering only; output keeps each original EntryId.
     let mut matched = Vec::new();
@@ -131,7 +90,12 @@ pub(crate) fn project(
         let mut metadata = entry.metadata.clone();
         // A folder orders by its calculated total; a native folder length is none.
         if matches!(entry.kind, EntryKind::Directory | EntryKind::DirectoryLink) {
-            metadata.size = request.folder_sizes.get(&entry.id).copied();
+            metadata.size =
+                if request.refresh || request.renamed.is_some() || !request.removed.is_empty() {
+                    None
+                } else {
+                    request.folder_sizes.get(&entry.id).copied()
+                };
         }
         ordering.push(Arc::new(FindResult {
             id: FindResultId(ordering.len() as u64 + 1),
@@ -158,6 +122,8 @@ pub(crate) fn project(
         &request.cancel,
         &mut crate::find_sort::KeyCache::default(),
     )?;
+    let query = unicase::UniCase::unicode(&request.options.query).to_folded_case();
+    let mut matches = Vec::new();
     let mut entries = Vec::with_capacity(matched.len());
     let mut marks = Vec::with_capacity(matched.len());
     let mut selected_count = 0usize;
@@ -165,6 +131,15 @@ pub(crate) fn project(
     for id in order.ids.iter() {
         check(request)?;
         let entry = matched[id.0 as usize - 1];
+        if !query.is_empty() {
+            match crate::search::entry_prefix_end(entry, &query, &|| request.cancel.is_cancelled())
+            {
+                Ok(Some(end)) => matches.push((entries.len(), end)),
+                Ok(None) if request.options.filter_matches => continue,
+                Ok(None) => {}
+                Err(()) => return Err(invalid("Quick search cancelled.")),
+            }
+        }
         let mut mark = selected.get(&entry.id).copied().unwrap_or(false);
         if selected.contains_key(&entry.id)
             && let (Some(mask), Some(matcher)) = (&request.mask, &mask)
@@ -196,6 +171,7 @@ pub(crate) fn project(
         selected_count,
         selected_bytes,
         cursor,
+        matches: matches.into(),
     })
 }
 

@@ -22,10 +22,10 @@ impl<R: Read, W: Write> Transport for Pipes<R, W> {
         self.receive()
     }
     fn receive(&mut self) -> io::Result<Message> {
-        api::read_message_with_protocol(&mut self.input, Protocol::V5)
+        api::read_message_with_protocol(&mut self.input, Protocol::V6)
     }
     fn send(&mut self, message: &Message) -> io::Result<()> {
-        api::write_message_with_protocol(&mut self.output, Protocol::V5, message)
+        api::write_message_with_protocol(&mut self.output, Protocol::V6, message)
     }
 }
 #[derive(Clone)]

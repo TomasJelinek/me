@@ -18,6 +18,8 @@ pub const MAX_BATCH: usize = 128;
 pub const MAX_PASSWORD: usize = 1024;
 /// Protocol 4: the most bytes of a compression method's name in `Unreadable::Compression`.
 pub const MAX_METHOD_NAME: usize = 64;
+/// Protocol 6 bounds the raw target of a symbolic link in bytes.
+pub const MAX_LINK_TARGET: u64 = 4095;
 
 /// Select the installed worker's protocol explicitly; legacy helpers always use V1.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -33,27 +35,39 @@ pub enum Protocol {
     V4 = 4,
     /// Protocol 4 with recorded member attributes in directory listings.
     V5 = 5,
+    /// Protocol 5 with symbolic link targets and directory setgid for copy-out.
+    V6 = 6,
 }
 
 impl Protocol {
     /// Protocols with host-owned staging and policy-ready containment.
     pub fn supports_staging(self) -> bool {
-        matches!(self, Self::V2 | Self::V3 | Self::V4 | Self::V5)
+        matches!(self, Self::V2 | Self::V3 | Self::V4 | Self::V5 | Self::V6)
     }
 
     /// Protocols with acknowledged request-local member cancellation (protocol 3 and later).
     pub fn cancels_members(self) -> bool {
-        matches!(self, Self::V3 | Self::V4 | Self::V5)
+        matches!(self, Self::V3 | Self::V4 | Self::V5 | Self::V6)
     }
 
     /// Protocols with recorded POSIX permissions and DOS/Windows attributes.
     pub fn supports_attributes(self) -> bool {
-        matches!(self, Self::V5)
+        matches!(self, Self::V5 | Self::V6)
+    }
+
+    /// POSIX bits a listing may carry for this kind. Only a directory can
+    /// request group inheritance. A file can never request set-ID execution.
+    pub fn unix_mode_mask(self, kind: Kind) -> u16 {
+        match (self, kind) {
+            (Self::V6, Kind::Directory) => 0o2777,
+            (Self::V5 | Self::V6, _) => 0o777,
+            _ => 0,
+        }
     }
 
     /// Protocols with member encryption, unreadability reasons and `Unlock`.
     pub fn supports_passwords(self) -> bool {
-        matches!(self, Self::V4 | Self::V5)
+        matches!(self, Self::V4 | Self::V5 | Self::V6)
     }
 }
 
@@ -66,6 +80,7 @@ impl TryFrom<u16> for Protocol {
             3 => Ok(Self::V3),
             4 => Ok(Self::V4),
             5 => Ok(Self::V5),
+            6 => Ok(Self::V6),
             _ => Err(invalid()),
         }
     }
@@ -99,8 +114,11 @@ pub enum Format {
 pub enum Kind {
     Directory = 1,
     File = 2,
+    /// A link without an available symbolic target, including a hard link.
     Link = 3,
     Other = 4,
+    /// Protocol 6 only. A `Read` stages the link's raw target without following it.
+    SymbolicLink = 5,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -127,7 +145,7 @@ pub enum ErrorCode {
 /// without these attributes. The host chooses which bits can be restored.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Attributes {
-    /// Ordinary POSIX permission bits (0777).
+    /// POSIX permissions (0777) and, for protocol 6 directories, setgid (02000).
     pub unix_mode: Option<u16>,
     /// DOS/Windows file attributes.
     pub windows: Option<u32>,
@@ -143,6 +161,7 @@ pub struct Node {
     pub kind: Kind,
     /// The length the archive's directory records, also for a member that is not
     /// readable (protocol 4 workers report it whenever the directory has one).
+    /// For `Kind::SymbolicLink` this is the exact target length in 1..=MAX_LINK_TARGET.
     pub size: Option<u64>,
     pub readable: bool,
     /// UTC when the archive records an offset, otherwise a timezone-free civil time.

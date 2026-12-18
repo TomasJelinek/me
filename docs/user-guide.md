@@ -205,7 +205,9 @@ yet.
 **Preserve times and attributes** in the initial Copy, Move or extraction dialog gives
 every copied file and folder its source's created, modified and accessed times and its
 attributes. On Windows this includes Read-only, Hidden, System, Archive and Not content
-indexed. On Linux it includes permissions without set-ID bits. Linux cannot set the
+indexed. On Linux it includes ordinary permissions. New folders extracted from
+archives also keep the recorded setgid bit for group inheritance, even with this
+option off. Files never receive set-ID bits from the archive. Linux cannot set the
 creation time. Folders get their metadata after their contents are written, and Read-only
 comes after verification. An archive member keeps the times and attributes its archive
 supplies. Compressed and Encrypted stay as the destination folder decides. Ownership,
@@ -230,7 +232,7 @@ store a time or attribute, the job keeps the copy and asks once whether to **Con
 item in its details and ends "Completed with warnings". FAT and exFAT drives
 store times more coarsely (FAT: modified time in 2-second steps, the access date only),
 which is not a warning. Where a drive records when folders are read (Windows does so on
-smaller drives), a folder's access time is when Copy read it. Paste and drag and drop
+smaller drives), a folder's access time is when Copy read it. Paste and drops that start immediately
 copy content and alternate data streams, and ask as above before leaving data behind.
 See [the transfer capabilities and implementation limits](developer/transfers.md).
 On Windows, you can copy files and folders to, from and within a local FAT32 or exFAT
@@ -253,6 +255,13 @@ The initial Copy or Move dialog also offers **Verify entire copied file with SHA
 Clearing it checks the destination's exact length and the first, middle and last 64 KiB. Files up to
 192 KiB are checked in full. Both checkboxes start on and remember the choices used
 the last time a job was started.
+
+On supported local Linux drives, Copy saves new files to disk together at the
+end of the job, including when you copy from an archive. Each file is verified
+before it appears. Wait for the job to finish before disconnecting a drive.
+Cancelling also waits for writes already made. If the final flush fails, the
+files stay in place and the job reports the error. Keep your originals until
+you have checked the copies.
 
 Copy/Move pauses for supported Retry/Skip/Cancel decisions on I/O errors, including
 an unavailable destination or a full disk. Retry preserves the verification policy
@@ -325,26 +334,51 @@ until cleared there; Jobs also opens each job's progress window.
 See [operation progress behavior and limits](developer/operation-progress.md)
 and [error recovery](verification/2026-11-08-transfer-errors.md).
 
-Mouse file dragging uses the same verified copy queue for drops into either panel's
-displayed directory. A floating message confirms the drop went to Jobs and shows its
-result when it finishes. Each message lasts three seconds. Open **Jobs** to follow a
-drop's progress or review its result later in the session. Conflicts and other
-decisions still open a prompt. In flat panels, ordinary file rows and image tiles
-target the panel's current folder; folder rows target that folder. The empty space
-under the rows and the strip beside them at the list's right edge, where the scrollbar runs, also
-target the current folder, so a folder full of subfolders still takes a drop into
-itself; the parent row `..` takes the items into the parent of the panel's folder
-(not in an archive or the Network view). Dragging a selected row keeps
-the selected group; dragging an unselected row targets that item. You can drop
-into the other panel or another application. The panel where the drag started
-rejects the drop, including on its subfolders, even after you leave the window
-and return; only its `..` row takes it, which moves or copies the items one folder up.
+Drag a file or folder onto a folder in either panel. Drop on `..` to go one
+level up. Hold Ctrl to copy and leave the original in place. Dragging a selected
+row takes the selected group. Dragging an unselected row takes just that item.
+
+Immediate drops within or between panels and copies with Ctrl+C and Ctrl+V preserve
+symbolic links, including links inside folders. Relative links keep their target
+text, so they may point somewhere different after the transfer.
+
+On Linux, Copy recreates a named pipe (FIFO) as an empty pipe. Move renames
+it on the same filesystem or recreates it when crossing filesystems. Neither
+operation reads pipe data. Unix sockets and device nodes cannot be copied.
+
+In the other flat panel, you can also drop on a file, an image tile, the empty
+space below the rows or the strip beside the scrollbar to target the current
+folder. Those areas in the source panel reject a drop. Once a drag passes to
+another application, returning to the source panel also cancels the drop.
+
+**Drag with the right mouse button** and release over a destination to choose
+**Copy here**, **Move here**, **Options…** or **Cancel**. Options opens the
+initial dialog for the action shown beside it. Hold Ctrl during the drag for
+Copy options or Shift for Move options. Archive members can only be copied.
+Press Escape or click outside the menu to cancel. A normal right-click still
+opens the item's context menu.
+
+Under **Options › General › Drag and drop**, use **Ask before copying or moving**
+to choose when to confirm a transfer before it starts.
+
+- **For moves to another drive or network folder** (default) also asks when
+  Midnight Explorer cannot tell whether both folders are on the same volume.
+  An ordinary drag between volumes copies the items.
+- **Always** asks before starting any drop into Midnight Explorer, including
+  archive extraction and incoming copies from other applications.
+- **Never** starts immediately unless you choose **Options…** yourself.
+
+Overwrite questions and progress work the same with all three settings.
+Drops use the same verified copy queue and progress window as F5 and F6.
+You can pause or cancel a transfer in its window and keep working in the panels.
+The window closes automatically on success. A quick transfer may finish before
+the window appears. Open **Jobs** to review the result later in the session.
 
 Dragging files to and from other applications is on by default on Windows, X11,
 XWayland and GNOME Wayland (including Ubuntu). Linux offers Copy only between
 applications. On native Wayland, start with `MIDNIGHT_WAYLAND_DND=0` to limit
 dragging to the panels or `MIDNIGHT_WAYLAND_DND=1` to enable external dragging
-on other desktops. A drag that leaves the window goes to the
+on other desktops. A left-button drag that leaves the window goes to the
 application under the pointer at once, which shows what a drop there would do; Windows
 targets also see the Shell's drag image with the item count. Internal drops move on a
 proven same volume and otherwise copy; Ctrl forces Copy and Shift forces Move. A drag
@@ -352,8 +386,14 @@ released less than 0.4 s after the button press is cancelled wherever it ends, i
 another application too. Incoming native drops copy into the panel's current folder
 and retain sources. The receiving application performs transfers out. If it requests
 source removal that Midnight Explorer cannot honor or does not confirm the drop,
-Midnight Explorer shows a three-second floating message. Items in
-an archive or the Network view cannot be dragged; copy archive items with F5.
+Midnight Explorer shows a three-second floating message.
+
+At the root of an archive, drag a folder onto its own `..` row to extract it
+beside the archive. You can also drop archive items onto `..` in a native panel
+to extract into that panel's parent folder. Archive drops always copy and
+[preserve supported symbolic links](archive-formats.md#members-and-dates).
+A parent inside an archive is read-only. Use F5 for other destinations.
+Archive and Network items cannot be dragged to other applications.
 See [drag and drop controls](keyboard-shortcuts.md#drag-and-drop)
 and the [native boundary](../SECURITY.md#file-drag-and-drop).
 
@@ -1621,8 +1661,8 @@ moved. Hover over a row icon to see its action and available keyboard shortcut.
   it never leaves an empty band below the column header. A wheel notch glides
   the whole rows nearest to the text viewer's notch (which follows the system's
   lines per notch) and stops on a row; touchpad scrolling and its momentum glide
-  like the text viewer's, after which the Details and Brief lists settle gently
-  on the nearest row (the thumbnail grid keeps its position). With Windows
+  like the text viewer's. Detailed settles on the nearest row. Brief scrolls
+  horizontally, and Thumbnails keeps its exact vertical position. With Windows
   animation effects turned off, wheel scrolling and the settling happen at once.
   Windows keeps its own touchpad momentum; on Linux, which reports
   none after the lift, a touchpad flick keeps
@@ -1776,15 +1816,49 @@ moved. Hover over a row icon to see its action and available keyboard shortcut.
   same contents. **Search inside archives** also matches archive
   members, in every archive however large, until the search ends or you press Stop
   (Go to file opens the archive at the member; archives inside archives are not
-  opened), and **Feed to panel** shows
-  the results as a list in the panel, where View, Edit, Copy, Move, Delete and
-  marks act on the real files and Backspace returns to the folder. Its headings
-  sort the list by their column (a second click turns the direction, and an arrow
-  shows it) and the edge after a heading resizes its column, as in the result list. The result
+  opened).
+
+  **Feed to panel** opens the found files and folders in a temporary **Virtual**
+  folder in the panel that opened Find. The status counts archive members left
+  out. Choose Detailed, Brief or Thumbnails, type to search, or sort by a heading.
+  The **Folder** column in Detailed view distinguishes files with the same name.
+  **Actions affect the originals**, including rename, edit, move and delete.
+  Double-click a file or press Enter to open it with the system's normal handler
+  and keep the results open. Double-click a folder to enter it. Press **Alt+Left**
+  or **Backspace**, click **Back**, or open **..** there to return to the same
+  results with the folder focused and your marks intact. **Alt+Right** revisits
+  the folder. If you browse deeper, choose **Search results** in the Back menu.
+  To see a result in its original folder, click it once, then click **Show in
+  other panel** in the results path bar, beside **Go to file**. In a narrow
+  panel, use the icon immediately left of **×**. Press Esc first if quick
+  search covers the buttons. The other panel clears its quick search, opens
+  the containing folder and focuses the item. If a visibility setting or panel
+  filter hides the item, the status line explains why. Your results and marks
+  stay in place. If the other panel had its own results, use Back there to
+  restore them.
+  **Go to file** or Ctrl+Page Down uses the results panel itself to reveal a
+  file or enter a folder. You can drag results out.
+  For Paste or creating a file or folder, choose a real destination first.
+
+  Ctrl+R refreshes the captured paths and drops missing items. Run Find again
+  to include new matches. From the results themselves, Backspace, Alt+Left or
+  **Back to folder** closes the list and returns to the original folder. Each
+  panel keeps one temporary list. Switching tabs or feeding new results discards
+  it. Saved tabs always reopen real locations.
+
+  In the Find window, the result
   list selects several results (Ctrl+click, Shift+click, Shift with the cursor
   keys, Space, Insert, Ctrl+A, Ctrl+D); Ctrl+C and the list's context menu copy
   their full paths, names or row details, the status line counts them and their
-  size, and Feed to panel brings them marked into the panel. A search keeps at most
+  size, and Feed to panel brings them marked into the panel. To move selected files
+  and folders to the Trash, right-click a selected result and choose **Delete**, or
+  press **F8** or **Delete**. To bypass the Trash, choose **Permanently delete**
+  or press **Shift+F8** or **Shift+Delete**. This cannot be undone.
+  With no selection, the keys act on the
+  cursor's result. Deselect archive members first. Review the
+  confirmation in the main window. **F3** opens the current file. The viewer's
+  **Previous file** and **Next file** buttons follow the order shown when it opened,
+  skipping folders and archive members. A search keeps at most
   100,000 results. Beside **Search folders**, **Add** adds a folder and **Remove** removes
   the chosen folder from the search list. The Help icon at the bottom left (F1) explains
   the match modes, folder and content filters, advanced options and result actions.
@@ -1901,6 +1975,9 @@ moved. Hover over a row icon to see its action and available keyboard shortcut.
   bytes to copy, the share done and the time remaining. Archive contents stay read-only. XZ, Bzip2 and
   Zstandard streams and their TAR variants are supported by the archive plugin
   alongside ZIP, 7z, GZIP and TAR.
+- F5 [preserves relative symbolic links](archive-formats.md#members-and-dates)
+  without following them. Select the target too if you want both the link and
+  the file it points to. Windows needs permission to create symbolic links.
 - Password-protected ZIP (ZipCrypto, WinZip AES) and 7z (AES-256) archives open with
   their password. It is asked once, when F3, Enter or F5 first needs it, and kept in
   memory only until the archive is closed: when no panel tab, viewer or copy uses the
@@ -1977,10 +2054,14 @@ moved. Hover over a row icon to see its action and available keyboard shortcut.
   panel filter leaves it out.
 - Panel view picker: independent Brief, Detailed and large-icon Thumbnails modes
   (Alt+2, Alt+3 and Alt+5 in the active panel).
-  Brief fills columns downward. Left/Right changes columns. Each panel measures
-  up to 192 names in the current font. Each column gets room for its typical names
-  first. Columns with longer names can use spare space up to 320 logical pixels
-  each. A single column uses the full panel. Scrolling keeps the widths steady.
+  Brief fills each column from top to bottom and adds columns to the right
+  until every entry has a place. It scrolls only horizontally. Use the wheel,
+  touchpad or bottom scrollbar to see more columns. Left/Right moves the cursor
+  between columns and brings the focused column into view.
+  Each panel measures up to 192 names in the current font and keeps column
+  widths steady while scrolling. Brief ignores unusually wide names (at most
+  5% of the sample) when sizing columns. When a name does not fit, Brief keeps
+  its beginning and ending visible where space allows.
   Hover over a shortened name to see it in full. Thumbnails uses
   Left/Right between cells and Up/Down between grid rows. Page Up/Down moves a
   visible page. Active prefix search retains its existing match navigation.

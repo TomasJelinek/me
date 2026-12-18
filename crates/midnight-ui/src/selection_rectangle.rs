@@ -15,9 +15,9 @@ pub(crate) struct Grid {
     pub row_height: f32,
 }
 impl Grid {
-    fn shape(&self) -> Result<(usize, usize), &'static str> {
+    fn bands(&self) -> Result<usize, &'static str> {
         if self.columns == 0
-            || self.columns > SelectionRanges::MAX_SPANS
+            || (self.mode != 1 && self.columns > SelectionRanges::MAX_SPANS)
             || self.page_rows == 0
             || self.parent > 1
             || self.parent > self.count
@@ -28,20 +28,11 @@ impl Grid {
         {
             return Err("Selection rectangle layout is unavailable");
         }
-        let page = self
-            .columns
-            .checked_mul(self.page_rows)
-            .ok_or("Selection rectangle layout is too large")?;
-        let bands = if self.mode == 1 && self.count > 0 {
-            let complete = (self.count - 1) / page;
-            complete
-                .checked_mul(self.page_rows)
-                .and_then(|n| n.checked_add(self.page_rows.min(self.count - complete * page)))
-                .ok_or("Selection rectangle layout is too large")?
+        Ok(if self.mode == 1 {
+            self.page_rows.min(self.count)
         } else {
             self.count.div_ceil(self.columns)
-        };
-        Ok((page, bands))
+        })
     }
 
     fn column_at(&self, x: f32) -> usize {
@@ -62,7 +53,7 @@ impl Grid {
     }
 
     fn hit_at(&self, point: (f32, f32)) -> Result<Option<usize>, &'static str> {
-        let (page, _) = self.shape()?;
+        let bands = self.bands()?;
         if !point.0.is_finite()
             || !point.1.is_finite()
             || point.0 < 0.0
@@ -73,15 +64,13 @@ impl Grid {
         }
         let column = self.column_at(point.0);
         let band = (point.1 / self.row_height).floor() as usize;
+        if band >= bands {
+            return Ok(None);
+        }
         let row = if self.mode == 1 {
-            (band / self.page_rows)
-                .checked_mul(page)
-                .and_then(|p| {
-                    column
-                        .checked_mul(self.page_rows)
-                        .and_then(|c| p.checked_add(c))
-                })
-                .and_then(|p| p.checked_add(band % self.page_rows))
+            column
+                .checked_mul(self.page_rows)
+                .and_then(|base| base.checked_add(band))
         } else {
             band.checked_mul(self.columns)
                 .and_then(|p| p.checked_add(column))
@@ -95,7 +84,7 @@ impl Grid {
         from: (f32, f32),
         to: (f32, f32),
     ) -> Result<SelectionRanges, &'static str> {
-        let (page_size, bands) = self.shape()?;
+        let bands = self.bands()?;
         if ![from.0, from.1, to.0, to.1].into_iter().all(f32::is_finite) {
             return Err("Selection rectangle position is unavailable");
         }
@@ -146,41 +135,15 @@ impl Grid {
                     )?;
                 }
             }
+        } else if first_band == 0 && last_band + 1 == self.page_rows {
+            output.push(
+                first_column * self.page_rows,
+                (last_column + 1) * self.page_rows - 1,
+            )?;
         } else {
-            let last_page = last_band / self.page_rows;
-            let mut page = first_band / self.page_rows;
-            while page <= last_page {
-                let start = if page == first_band / self.page_rows {
-                    first_band % self.page_rows
-                } else {
-                    0
-                };
-                let end = if page == last_page {
-                    last_band % self.page_rows
-                } else {
-                    self.page_rows - 1
-                };
-                if all_columns && start == 0 && end == self.page_rows - 1 {
-                    let complete_end = if last_band % self.page_rows == self.page_rows - 1 {
-                        last_page
-                    } else {
-                        last_page.saturating_sub(1)
-                    };
-                    output.push(
-                        page * page_size,
-                        complete_end
-                            .saturating_add(1)
-                            .saturating_mul(page_size)
-                            .saturating_sub(1),
-                    )?;
-                    page = complete_end + 1;
-                } else {
-                    for column in first_column..=last_column {
-                        let base = page * page_size + column * self.page_rows;
-                        output.push(base + start, base + end)?;
-                    }
-                    page += 1;
-                }
+            for column in first_column..=last_column {
+                let base = column * self.page_rows;
+                output.push(base + first_band, base + last_band)?;
             }
         }
         SelectionRanges::new(extent, output.values)

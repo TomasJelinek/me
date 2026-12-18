@@ -9,8 +9,8 @@ Movement of six logical pixels on either axis starts the rectangle (`selection_b
 the marked set, Shift adds, Ctrl toggles and Ctrl+Shift adds. Modifiers are captured
 on pointer down. Only visible delegates repaint during the gesture; release sends
 one backend selection action. A refused queue restores original marks and displays
-the selection queue error. The timer scrolls near vertical edges while retaining
-the anchor's content coordinates.
+the selection queue error. The timer scrolls at the left and right edges in Brief and at the top and
+bottom in other views. The anchor stays in content coordinates.
 
 Escape, lost pointer ownership, host/panel focus changes, modal input, navigation,
 sorting/filter changes, another selection action and changed layout cancel the
@@ -22,7 +22,8 @@ streaming and pending search/selection work do not expose an unstable source.
 
 `SelectionRanges` validates at most 4096 (`MAX_SPANS`) sorted nonoverlapping inclusive spans
 against a captured source extent. Details/Thumbnails map row-major cells; Brief
-maps column-major cells inside vertically stacked pages. Parent navigation rows
+maps each column directly to a contiguous run of entries, starting at
+its column index times the number of whole rows that fit. Parent navigation rows
 are excluded. Contiguous large rectangles compact; too many separated spans report
 the explicit range budget without partially committing a rectangle.
 

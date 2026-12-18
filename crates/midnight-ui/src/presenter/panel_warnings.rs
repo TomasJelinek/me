@@ -199,7 +199,14 @@ impl Presenter {
         else {
             return;
         };
-        let entry = if let Some(view) = p.tree_view() {
+        let feed = self.feed(pane);
+        let entry = if let Some(feed) = feed {
+            feed.index
+                .by_id
+                .get(&EntryId(id))
+                .and_then(|row| feed.entries.get(*row))
+                .filter(|_| !tree_error)
+        } else if let Some(view) = p.tree_view() {
             view.index
                 .row_positions
                 .get(&TreeRowId(id))
@@ -211,7 +218,9 @@ impl Presenter {
                 .get(&EntryId(id))
                 .and_then(|index| p.entries.get(*index))
         };
-        let Some(entry) = entry.filter(|entry| p.row_identity(entry) == identity) else {
+        let Some(entry) = entry.filter(|entry| {
+            feed.map_or_else(|| p.row_identity(entry), |feed| feed.row_identity(entry)) == identity
+        }) else {
             return;
         };
         if tree_error {
@@ -243,7 +252,8 @@ impl Presenter {
             self.show_folder_error(&message, &path, content);
             return;
         }
-        let Some(size) = p.folder_size(entry).filter(|size| size.errors > 0) else {
+        let size = feed.map_or_else(|| p.folder_size(entry), |feed| feed.sizes.size(entry));
+        let Some(size) = size.filter(|size| size.errors > 0) else {
             return;
         };
         let Some(report) = size.warnings.clone() else {

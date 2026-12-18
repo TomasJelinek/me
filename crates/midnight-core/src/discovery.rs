@@ -70,9 +70,8 @@ impl OperationDiscovery {
                     self.bytes = None;
                 }
             }
-            // A link that the transfer keeps as a link writes no content bytes (a link it
-            // follows is discovered as what it points to, a file or a folder), and an entry
-            // of another kind is never copied. Neither makes the byte total unknown.
+            // Preserved links and named pipes have no content bytes. A followed
+            // link is discovered as its target, a file or a folder.
             EntryKind::Symlink | EntryKind::DirectoryLink | EntryKind::Other => {}
         }
     }

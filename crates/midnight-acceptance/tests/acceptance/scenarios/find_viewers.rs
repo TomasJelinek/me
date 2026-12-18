@@ -1,6 +1,6 @@
 //! Viewers opened from Find through the installed viewers (a staged process, see
 //! `viewers_stage`): View, F3 and Alt+F3 in the results open the selected file (Markdown
-//! rendered, or its plain text), and only that file: Space does not walk to another one;
+//! rendered, or its plain text), then Space and Backspace walk the results in order;
 //! a viewer keeps the content it captured when the file changes afterwards (a new View
 //! of the changed result is refused);
 //! F3 and Alt+F3 in a fed list open the focused result, and Space and Backspace walk the
@@ -65,7 +65,7 @@ fn run(context: &mut Context) -> Result<(), String> {
     findings.check("from a fed list", from_feed(&mut app, context, &root));
     find::reset(&mut app);
     app.shutdown()?;
-    context.note("View, F3 and Alt+F3 from Find results and F3, Alt+F3, Space and Backspace from a fed list, through the installed viewers");
+    context.note("View, F3 and Alt+F3 through the installed viewers, with Space and Backspace in both Find results and a fed list");
     findings.into_result()
 }
 
@@ -112,12 +112,21 @@ fn from_results(app: &mut App, context: &mut Context, root: &Path) -> Result<(),
             rows.len()
         ));
     }
-    // View: the selected text file, and only it (Space walks no further).
+    find::wait_names(
+        app,
+        &window,
+        &["notes.md", "other.txt", "plain.txt", "third.txt"],
+        "Name ascending",
+    )?;
     select_result(app, &window, "plain.txt", None)?;
     let before = support::viewers_opened(app);
     tools::click_last(w, "View")?;
     let viewing = opened(app, before, "View on plain.txt", "plain viewer text", false)?;
     let caption = viewing.window.get_caption().to_string();
+    if !caption.contains("plain.txt") {
+        viewing.close(app)?;
+        return Err(format!("Unexpected caption for plain.txt: {caption:?}"));
+    }
     app.screenshot_window(
         context,
         &viewing.software,
@@ -154,25 +163,22 @@ fn from_results(app: &mut App, context: &mut Context, root: &Path) -> Result<(),
             "hovering the viewer's Next match shows the tooltip texts {tips:?}, not \"Next match (F3)\""
         ));
     }
-    viewing.click_content(app);
-    input::key(viewing.slint(), Key::Space);
-    app.idle(Duration::from_millis(500));
-    let after = (viewing.window.get_caption().to_string(), viewing.text());
     viewing.close(app)?;
-    if !caption.contains("plain.txt")
-        || after.0 != caption
-        || !after.1.contains("plain viewer text")
-    {
-        return Err(format!(
-            "the viewer of a Find result: caption {caption:?}; after Space {:?}",
-            after.0
-        ));
-    }
     // F3 renders Markdown; Alt+F3 shows its source.
     select_result(app, &window, "notes.md", None)?;
     let before = support::viewers_opened(app);
     input::key(w, Key::F3);
-    opened(app, before, "F3 on notes.md", "Find notes", true)?.close(app)?;
+    let viewing = opened(app, before, "F3 on notes.md", "Find notes", true)?;
+    viewing.click_content(app);
+    input::key(viewing.slint(), Key::Space);
+    viewing.wait(app, "Space to show the next Find result", STEP, |window| {
+        window.get_accessible_text().contains("other viewer text")
+    })?;
+    input::key(viewing.slint(), Key::Backspace);
+    viewing.wait(app, "Backspace to return to notes.md", STEP, |window| {
+        window.get_markdown_mode() && window.get_accessible_text().contains("Find notes")
+    })?;
+    viewing.close(app)?;
     let before = support::viewers_opened(app);
     input::chord(w, &[Key::Alt], Key::F3);
     let viewing = opened(app, before, "Alt+F3 on notes.md", "# Find notes", false)?;

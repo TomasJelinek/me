@@ -343,7 +343,7 @@ fn an_idle_bridge_arms_no_timer_and_a_row_drag_polls_quickly_until_it_ends() {
     assert!(
         fixture
             .window
-            .invoke_row_drag(0, row as i32, identity, 10.0, 10.0)
+            .invoke_row_drag(0, row as i32, identity, 10.0, 10.0, false)
     );
     assert_eq!(fixture.interval(), ACTIVE_POLL, "a gesture polls quickly");
     // A full queue refuses the cancellation; it is retried at the quick cadence.

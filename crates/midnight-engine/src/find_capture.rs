@@ -30,12 +30,48 @@ impl CapturedFindFile for Capture {
         &self.owned.result.entry
     }
     fn validate(&self, cancel: &Cancellation) -> Result<(), FsError> {
-        self.check(cancel)?;
-        find_worker::validate_result(self.owned.service.as_ref(), self.entry(), cancel)?;
-        self.check(cancel)
+        self.validate_entry(self.entry(), cancel)
+    }
+
+    fn sibling(&self, id: FindResultId) -> Option<Arc<FindResult>> {
+        let slot = usize::try_from(id.0.checked_sub(1)?).ok()?;
+        let state = self
+            .owned
+            .state
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        if self.owned.lifetime.is_cancelled()
+            || state.owner != Some((self.request.session, self.request.generation))
+        {
+            return None;
+        }
+        state
+            .results
+            .get(slot)
+            .filter(|result| {
+                result.id == id && result.archive.is_none() && result.entry.kind == EntryKind::File
+            })
+            .cloned()
+    }
+
+    fn validate_sibling(&self, id: FindResultId, cancel: &Cancellation) -> Result<(), FsError> {
+        let result = self.sibling(id).ok_or_else(|| {
+            find_error(
+                &self.entry().path,
+                io::ErrorKind::Interrupted,
+                "The file is no longer available in this search.",
+            )
+        })?;
+        self.validate_entry(&result.entry, cancel)
     }
 }
 impl Capture {
+    fn validate_entry(&self, entry: &FindEntry, cancel: &Cancellation) -> Result<(), FsError> {
+        self.check(cancel)?;
+        find_worker::validate_result(self.owned.service.as_ref(), entry, cancel)?;
+        self.check(cancel)
+    }
+
     fn check(&self, cancel: &Cancellation) -> Result<(), FsError> {
         let state = self
             .owned

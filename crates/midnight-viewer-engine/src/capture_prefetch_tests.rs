@@ -76,7 +76,7 @@ fn spawn(fixture: &Fixture, len: usize, current: usize) -> Prefetch {
     let focused = (fixture.capture)(current, &Arc::default()).unwrap();
     assert_eq!(fixture.captures.recv().unwrap(), current);
     Prefetch::spawn(
-        len,
+        Some(len),
         current,
         Some(focused),
         fixture.capture.clone(),
@@ -162,7 +162,7 @@ fn dropping_the_handle_stops_an_idle_actor() {
     let signal = DropSignal(dropped);
     let (woken, _wakes) = mpsc::sync_channel(1);
     let prefetch = Prefetch::spawn(
-        1,
+        Some(1),
         0,
         None,
         Arc::new(move |_, _| {
@@ -184,7 +184,7 @@ fn closed_window_and_failing_captures_never_leave_the_worker_waiting() {
     let (woken, wakes) = mpsc::sync_channel(4);
     let wake: Wake = Arc::new(move || woken.try_send(()).is_ok());
     let failing = Prefetch::spawn(
-        3,
+        Some(3),
         0,
         None,
         Arc::new(|index, _| panic!("provider fault for {index}")),
@@ -199,7 +199,7 @@ fn closed_window_and_failing_captures_never_leave_the_worker_waiting() {
     );
     drop(failing);
     let closed = Prefetch::spawn(
-        3,
+        Some(3),
         0,
         None,
         Arc::new(|_, _| panic!("a closed window captures nothing")),
@@ -209,4 +209,26 @@ fn closed_window_and_failing_captures_never_leave_the_worker_waiting() {
     .unwrap();
     let sequence = closed.request(1);
     assert_eq!(served(&closed, sequence, &wakes).unwrap_err(), STOPPED);
+}
+
+#[test]
+fn returning_to_a_find_result_requests_fresh_authority_even_if_its_file_is_unchanged() {
+    let fixture = fixture(2);
+    let prefetch = Prefetch::spawn(
+        None,
+        0,
+        None,
+        fixture.capture.clone(),
+        Arc::default(),
+        fixture.wake.clone(),
+    )
+    .unwrap();
+    let open = |index| {
+        let sequence = prefetch.request(index);
+        served(&prefetch, sequence, &fixture.wakes).unwrap()
+    };
+    let first = open(0);
+    open(1);
+    let revisited = open(0);
+    assert_ne!(first.revision(), revisited.revision());
 }

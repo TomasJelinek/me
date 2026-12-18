@@ -12,7 +12,7 @@ impl Presenter {
 
     pub(crate) fn is_saved_hot_path(&self, pane: PaneId) -> bool {
         let displayed = &self.panes[pane.index()];
-        if displayed.network_request || self.bookmarks().is_empty() {
+        if self.feed(pane).is_some() || displayed.network_request || self.bookmarks().is_empty() {
             return false;
         }
         let archive = displayed
@@ -65,7 +65,7 @@ impl Presenter {
     }
 
     pub(crate) fn capture_bookmark_location(&self, pane: PaneId, name: String) -> Option<Bookmark> {
-        if self.panes[pane.index()].network_request {
+        if self.feed(pane).is_some() || self.panes[pane.index()].network_request {
             return None;
         }
         let displayed = &self.panes[pane.index()];

@@ -4,7 +4,7 @@ use midnight_platform_common::icon_scale;
 
 /// Edges drawn at 100 % to 225 %: rows of 20 and 24 px, location buttons, tiles of
 /// 64 to 96 px, and the largest tile.
-const EDGES: [u16; 8] = [16, 20, 32, 45, 96, 144, 216, 256];
+const EDGES: [u16; 10] = [16, 20, 32, 45, 64, 80, 96, 144, 216, 256];
 
 fn keys() -> Vec<IconKey> {
     let current = std::env::current_dir().unwrap();
@@ -123,6 +123,30 @@ fn large_icons_carry_detail_of_their_own_not_an_enlarged_small_bitmap() {
 }
 
 #[test]
+fn overwrite_icons_at_125_and_150_percent_use_full_size_shell_artwork() {
+    let _qualification = native_qualification();
+    let services = WindowsFileSystem::new(None);
+    for key in [IconKey::file(), IconKey::folder()] {
+        for edge in [80, 96] {
+            assert_eq!(services.icon_edge(edge), edge);
+            let pixels = services
+                .load_icon(&key.clone().sized(edge))
+                .unwrap()
+                .unwrap();
+            assert_eq!(
+                (pixels.width, pixels.height),
+                (u32::from(edge), u32::from(edge))
+            );
+            assert!(
+                pixels.source_edge >= u32::from(edge),
+                "{key:?} at {edge}px was enlarged from {}px",
+                pixels.source_edge
+            );
+        }
+    }
+}
+
+#[test]
 fn artwork_without_a_jumbo_image_is_drawn_from_the_largest_true_bitmap() {
     let _qualification = native_qualification();
     // An icon file with one 32 px frame. The Shell keeps it in the jumbo list as the
@@ -149,8 +173,12 @@ fn artwork_without_a_jumbo_image_is_drawn_from_the_largest_true_bitmap() {
     let _com = ComGuard::initialize(COINIT_MULTITHREADED as u32).unwrap();
     // The icon file itself, as the Shell lists it: only this test passes a real path.
     let image = shell_image(&wide, 0, 0).expect("system image of the icon file");
-    let rgba = lists::render(image, 216).expect("rendered");
-    let visible = |x: usize, y: usize| rgba.as_chunks::<4>().0[y * 216 + x][3] != 0;
+    let pixels = lists::render(image, 216).expect("rendered");
+    assert!(
+        pixels.source_edge < 216,
+        "the jumbo canvas is not the artwork size"
+    );
+    let visible = |x: usize, y: usize| pixels.rgba.as_chunks::<4>().0[y * 216 + x][3] != 0;
     assert!(
         visible(200, 200) && visible(108, 108) && visible(5, 5),
         "the artwork fills the tile instead of a corner of it"

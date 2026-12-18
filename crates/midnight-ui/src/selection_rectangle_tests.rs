@@ -38,19 +38,14 @@ fn details_and_thumbnail_rectangles_skip_parent_and_keep_grid_holes() {
 }
 
 #[test]
-fn brief_rectangle_uses_column_major_pages_and_partial_last_page() {
+fn brief_rectangle_stops_at_column_height_and_skips_empty_cells() {
+    let g = grid(1, 7, 26);
     assert_eq!(
-        spans(grid(1, 3, 28), (105.0, 150.0), (190.0, 650.0)),
-        vec![(4, 6), (15, 17)]
+        spans(g.clone(), (110.0, 150.0), (150.0, 650.0)),
+        vec![(8, 10), (12, 14)]
     );
-    assert_eq!(
-        spans(grid(1, 3, 28), (0.0, 400.0), (300.0, 800.0)),
-        vec![(11, 22)]
-    );
-    assert_eq!(
-        spans(grid(1, 3, 28), (0.0, 800.0), (300.0, 1200.0)),
-        vec![(23, 26)]
-    );
+    assert!(spans(g.clone(), (0.0, 400.0), (300.0, 800.0)).is_empty());
+    assert_eq!(spans(g, (260.0, 0.0), (300.0, 400.0)), vec![(23, 24)]);
 }
 
 #[test]
@@ -73,7 +68,7 @@ fn huge_full_width_drag_compacts_and_sparse_drag_stops_at_explicit_budget() {
     );
     let g = grid(2, 3, 30_000_000);
     assert!(g.ranges((105.0, 0.0), (190.0, 1_000_000_000.0)).is_err());
-    let g = grid(1, 3, 30_000_000);
+    let g = grid(1, 7_500_000, 30_000_000);
     assert_eq!(
         spans(g, (0.0, 0.0), (300.0, 1_000_000_000.0)),
         vec![(0, 29_999_998)]
@@ -103,7 +98,7 @@ fn point_hit_uses_same_column_major_and_row_major_layout_and_rejects_gutters() {
         ..grid.clone()
     };
     assert_eq!(brief.row_at((250.0, 65.0)), Some(13));
-    assert_eq!(brief.row_at((250.0, 205.0)), Some(30));
+    assert_eq!(brief.row_at((250.0, 205.0)), None);
     let thumbs = super::Grid {
         mode: 2,
         columns: 2,
@@ -113,14 +108,11 @@ fn point_hit_uses_same_column_major_and_row_major_layout_and_rejects_gutters() {
 }
 
 #[test]
-fn brief_hits_and_ranges_follow_unequal_edges_on_every_page() {
-    let mut g = grid(1, 3, 28);
+fn brief_hits_and_ranges_follow_unequal_edges() {
+    let mut g = grid(1, 3, 12);
     g.edges = vec![160.0, 225.0, 300.0];
     assert_eq!(g.row_at((159.0, 50.0)), Some(0));
     assert_eq!(g.row_at((160.0, 50.0)), Some(4));
-    assert_eq!(g.row_at((225.0, 450.0)), Some(20));
-    assert_eq!(
-        spans(g, (225.0, 650.0), (160.0, 150.0)),
-        vec![(4, 6), (15, 17)]
-    );
+    assert_eq!(g.row_at((225.0, 50.0)), Some(8));
+    assert_eq!(spans(g, (225.0, 650.0), (160.0, 150.0)), vec![(4, 6)]);
 }

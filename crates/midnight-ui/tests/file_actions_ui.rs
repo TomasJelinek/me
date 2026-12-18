@@ -419,7 +419,7 @@ fn actual_right_click_preserves_group_and_fallback_copy_uses_captured_selection(
         h.ui.window.invoke_view_mode(0, mode);
         h.draw();
         h.commands.borrow_mut().clear();
-        let point = h.row(2);
+        let point = ui::root_position(&h.ui.window, "a.txt", AccessibleRole::ListItem);
         h.right(point, true);
         h.draw();
         h.right(point, false);
@@ -612,6 +612,166 @@ fn copy_conflict_native_choices_cancel_and_later_keep_exact_job_identity() {
     );
     h.ui.click("Cancel job");
     assert!(matches!(h.decision(id, version), CopyChoice::Cancel));
+}
+
+#[test]
+fn overwrite_cards_never_enlarge_row_icons() {
+    let mut h = conflicts::Harness::new();
+    let key = IconKey::for_path(std::path::Path::new("original.txt"), EntryKind::File);
+    let row = [237, 11, 199, 255];
+    h.state.borrow_mut().apply(Event::IconLoaded {
+        key: key.clone().sized(20),
+        pixels: Arc::new(IconPixels::new(20, 20, row.repeat(400)).unwrap()),
+    });
+    h.open(1, true, false);
+    let pixels = modeless::render(&h.ui.child(), 700, 400, "overwrite-before-icon");
+    assert!(
+        !pixels.iter().any(|p| [p.r, p.g, p.b] == row[..3]),
+        "a list row bitmap must never be stretched across the 64px card"
+    );
+    let sync = |h: &conflicts::Harness, accept: bool| {
+        let sent = RefCell::new(Vec::new());
+        h.state.borrow_mut().sync_conflict_icons(
+            &h.ui.window.get_copy_token(),
+            h.ui.window.invoke_visible_conflict_edge(),
+            &|command| {
+                let Command::SetConflictIcons(keys) = command else {
+                    panic!("expected only a conflict icon request")
+                };
+                sent.borrow_mut().push(keys);
+                accept
+            },
+        );
+        sent.into_inner()
+    };
+    let normal = key.clone().sized(64);
+    for accept in [false, true] {
+        assert_eq!(
+            sync(&h, accept),
+            [vec![normal.clone()]],
+            "same type on both cards"
+        );
+    }
+    assert!(sync(&h, true).is_empty());
+    let marker = [17, 211, 183, 255];
+    let deliver = |key: IconKey, color: [u8; 4]| {
+        let size = u32::from(key.size);
+        h.state.borrow_mut().apply(Event::ConflictIconLoaded {
+            key,
+            pixels: Arc::new(
+                IconPixels::new(size, size, color.repeat((size * size) as usize)).unwrap(),
+            ),
+        });
+        h.ui.window.invoke_refresh_decision_windows();
+    };
+    deliver(normal.clone(), marker);
+    let child = h.ui.child();
+    let pixels = modeless::render(&child, 700, 400, "overwrite-sharp-icons");
+    assert_eq!(
+        pixels
+            .iter()
+            .filter(|p| [p.r, p.g, p.b] == marker[..3])
+            .count(),
+        2 * 64 * 64
+    );
+    // The main window remains on the original monitor.
+    for (scale_factor, size) in [(1.25, 80), (1.5, 96), (2.0, 128)] {
+        child
+            .window()
+            .dispatch_event(WindowEvent::ScaleFactorChanged { scale_factor });
+        assert_eq!(sync(&h, true), [vec![key.clone().sized(size)]]);
+        deliver(key.clone().sized(size), marker);
+        deliver(normal.clone(), row);
+        let width = (700.0 * scale_factor) as usize;
+        let height = (400.0 * scale_factor) as usize;
+        let mut dense = vec![slint::Rgb8Pixel::default(); width * height];
+        child.window().request_redraw();
+        child.window().dispatch_event(WindowEvent::Resized {
+            size: slint::LogicalSize::new(700.0, 400.0),
+        });
+        child.draw_if_needed(|renderer| {
+            renderer.render(&mut dense, width);
+        });
+        assert_eq!(
+            dense
+                .iter()
+                .filter(|p| [p.r, p.g, p.b] == marker[..3])
+                .count(),
+            2 * usize::from(size).pow(2),
+            "both cards at {scale_factor}x"
+        );
+    }
+    child
+        .window()
+        .dispatch_event(WindowEvent::ScaleFactorChanged { scale_factor: 1.0 });
+    h.ui.click("Skip");
+    assert_eq!(sync(&h, true), [Vec::<IconKey>::new()]);
+    h.open(2, false, true);
+    assert_eq!(sync(&h, true), [vec![IconKey::folder().sized(64)]]);
+}
+
+#[test]
+fn overwrite_cards_reject_enlarged_shell_bitmaps_in_the_cache_and_on_delivery() {
+    let mut h = conflicts::Harness::new();
+    let key = IconKey::for_path(std::path::Path::new("original.txt"), EntryKind::File);
+    let marker = [237, 11, 199, 255];
+    let enlarged = |size| {
+        let mut pixels =
+            IconPixels::new(size, size, marker.repeat((size * size) as usize)).unwrap();
+        pixels.source_edge = 48;
+        Arc::new(pixels)
+    };
+    h.state.borrow_mut().apply(Event::IconLoaded {
+        key: key.clone().sized(96),
+        pixels: enlarged(96),
+    });
+    h.open(1, true, false);
+    let check = |name| {
+        let pixels = modeless::render(&h.ui.child(), 700, 400, name);
+        assert!(
+            !pixels.iter().any(|p| [p.r, p.g, p.b] == marker[..3]),
+            "{name}"
+        );
+    };
+    check("overwrite-enlarged-tile");
+    h.state
+        .borrow_mut()
+        .sync_conflict_icons(&h.ui.window.get_copy_token(), 64, &|_| true);
+    h.state.borrow_mut().apply(Event::ConflictIconLoaded {
+        key: key.sized(64),
+        pixels: enlarged(64),
+    });
+    h.ui.window.invoke_refresh_decision_windows();
+    check("overwrite-enlarged-reply");
+}
+
+#[test]
+fn overwrite_cards_filter_large_previews_before_drawing() {
+    let mut h = conflicts::Harness::new();
+    h.open(1, true, false);
+    let token = h.ui.window.invoke_visible_copy_conflict();
+    let rows = h
+        .state
+        .borrow_mut()
+        .thumbnail_targets_with_conflict([(0, 0); 2], ["", ""], &token);
+    // At 4:1 reduction, nearest-neighbour rendering would sample one solid
+    // colour. A filtered card shows the average of both stripes.
+    let rgba = [240, 0, 160, 255, 0, 200, 200, 255].repeat(256 * 128 / 2);
+    assert!(h.state.borrow_mut().receive_thumbnail_at_resolution(
+        &rows[0].identity,
+        0,
+        256,
+        128,
+        256,
+        &rgba
+    ));
+    h.ui.window.invoke_refresh_decision_windows();
+    let pixels = modeless::render(&h.ui.child(), 700, 400, "overwrite-filtered-preview");
+    let blended = pixels
+        .iter()
+        .filter(|p| p.r.abs_diff(120) <= 2 && p.g.abs_diff(100) <= 2 && p.b.abs_diff(180) <= 2)
+        .count();
+    assert!(blended >= 56 * 32, "only {blended} blended pixels");
 }
 
 #[test]

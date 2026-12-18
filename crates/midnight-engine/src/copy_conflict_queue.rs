@@ -198,7 +198,7 @@ impl Job {
         let source_kind = work.entry().item.kind;
         // A link replaces a file or another link (never a folder): Move by its own
         // native rename or recreation, Copy by a recoverable link publication.
-        let replaceable = if link_job::is_link_kind(source_kind) {
+        let replaceable = if link_job::is_leaf_kind(source_kind) {
             matches!(target_kind, EntryKind::File | EntryKind::Symlink)
                 && if self.move_work.is_some() {
                     capabilities.recoverable_replacement || native_replacement
@@ -286,7 +286,7 @@ impl Job {
                 !work.force_prompt
                     && work.copy.is_none()
                     && work.link.is_none()
-                    && !link_job::is_link_kind(work.entry.item.kind)
+                    && !link_job::is_leaf_kind(work.entry.item.kind)
                     && work
                         .source
                         .as_ref()
